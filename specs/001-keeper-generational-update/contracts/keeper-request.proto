@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package routerbalancing.keeper.v1;
+
+// Data plane: một RPC cho mỗi public request. Capability nằm trong gRPC metadata,
+// không nằm trong message và không được log.
+service KeeperRequestService {
+  rpc Execute(RequestEnvelope) returns (stream ResponseFrame);
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+  rpc SetPriority(SetPriorityRequest) returns (SetPriorityResponse);
+}
+
+enum ProxyEndpoint {
+  PROXY_ENDPOINT_UNSPECIFIED = 0;
+  PROXY_ENDPOINT_CHAT = 1;
+  PROXY_ENDPOINT_RESPONSES = 2;
+}
+
+enum RequestPriority {
+  REQUEST_PRIORITY_UNSPECIFIED = 0;
+  REQUEST_PRIORITY_NORMAL = 1;
+  REQUEST_PRIORITY_HIGH = 2;
+  REQUEST_PRIORITY_HIGHEST = 3;
+}
+
+message RequestEnvelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string request_id = 3;
+  string generation_id = 4;
+  uint64 ownership_revision = 5;
+  uint64 internal_attempt = 6;
+  ProxyEndpoint endpoint = 7;
+  bytes body = 8;
+  RequestPriority priority = 9;
+  map<string, string> public_headers = 10;
+  uint64 admission_order = 11;
+  bool ever_dispatched = 12; // Luôn false khi submit mới/withdraw từ Holding; không reset khi park.
+}
+
+message Accepted {
+  bool is_stream = 1;
+  string model = 2;
+  string client_key_id = 3; // ID sau khi Keeper validate; không phải secret.
+}
+
+message ResponseStarted {
+  int32 status = 1;
+  string content_type = 2;
+  map<string, string> headers = 3; // Chỉ allowlist public headers.
+}
+
+message BodyChunk {
+  bytes data = 1;
+}
+
+enum TerminalKind {
+  TERMINAL_KIND_UNSPECIFIED = 0;
+  TERMINAL_KIND_COMPLETED = 1;
+  TERMINAL_KIND_FAILED = 2;
+  TERMINAL_KIND_CANCELLED = 3;
+}
+
+message Terminal {
+  TerminalKind kind = 1;
+  int32 status = 2;
+  string content_type = 3;
+  bytes error_body = 4;
+  string failure_kind = 5;
+}
+
+message ResponseFrame {
+  string request_id = 1;
+  string generation_id = 2;
+  uint64 ownership_revision = 3;
+  uint64 internal_attempt = 4;
+  uint64 sequence = 5;
+  oneof payload {
+    Accepted accepted = 6;
+    ResponseStarted response_started = 7;
+    BodyChunk body_chunk = 8;
+    Terminal terminal = 9;
+  }
+}
+
+message CancelRequest {
+  string request_id = 1;
+  string generation_id = 2;
+  uint64 ownership_revision = 3;
+}
+
+message CancelResponse {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    RESULT_CANCELLED = 1;
+    RESULT_NOT_CANCELLABLE = 2;
+    RESULT_NOT_FOUND = 3;
+    RESULT_STALE_OWNER = 4;
+  }
+  Result result = 1;
+}
+
+message SetPriorityRequest {
+  string request_id = 1;
+  string generation_id = 2;
+  uint64 ownership_revision = 3;
+  RequestPriority priority = 4;
+}
+
+message SetPriorityResponse {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    RESULT_UPDATED = 1;
+    RESULT_NOT_UPDATABLE = 2;
+    RESULT_NOT_FOUND = 3;
+    RESULT_STALE_OWNER = 4;
+  }
+  Result result = 1;
+}
