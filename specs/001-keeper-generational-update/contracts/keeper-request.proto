@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package routerbalancing.keeper.v1;
 
+option csharp_namespace = "RouterBalancing.Contracts.Keeper.V1";
+
 // Data plane: một RPC cho mỗi public request. Capability nằm trong gRPC metadata,
 // không nằm trong message và không được log.
 service KeeperRequestService {

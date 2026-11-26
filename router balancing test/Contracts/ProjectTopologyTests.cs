@@ -15,7 +15,9 @@ public sealed class ProjectTopologyTests
         var project = File.ReadAllText(projectPath);
         Assert.Contains("Google.Protobuf", project);
         Assert.Contains("Grpc.Tools", project);
+        Assert.Contains("Grpc.Core.Api", project);
         Assert.Contains("Protos", project);
+        Assert.Contains("ProtoRoot=\"Protos\"", project);
     }
 
     [Fact]
@@ -66,6 +68,28 @@ public sealed class ProjectTopologyTests
         {
             Assert.Contains("<OutputType>Exe</OutputType>", File.ReadAllText(projectPath));
         }
+    }
+
+    [Fact]
+    public void ProtoContracts_ArePresentAndVersioned()
+    {
+        var protoDirectory = Path.Combine(FindRepoRoot(), "src", "RouterBalancing.Contracts", "Protos");
+        var requestPath = Path.Combine(protoDirectory, "keeper-request.proto");
+        var controlPath = Path.Combine(protoDirectory, "generation-control.proto");
+
+        Assert.True(File.Exists(requestPath), $"Missing contract: {requestPath}");
+        Assert.True(File.Exists(controlPath), $"Missing contract: {controlPath}");
+
+        foreach (var path in new[] { requestPath, controlPath })
+        {
+            var proto = File.ReadAllText(path);
+            Assert.Contains("syntax = \"proto3\";", proto);
+            Assert.Contains("package routerbalancing.keeper.v1;", proto);
+            Assert.Contains("option csharp_namespace = \"RouterBalancing.Contracts.Keeper.V1\";", proto);
+        }
+
+        Assert.Contains("service KeeperRequestService", File.ReadAllText(requestPath));
+        Assert.Contains("service KeeperControlService", File.ReadAllText(controlPath));
     }
 
     private static string FindRepoRoot()
