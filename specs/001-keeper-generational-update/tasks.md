@@ -34,7 +34,7 @@ description: "Task list for Keeper generational update implementation"
 
 **⚠️ CRITICAL**: Chưa có single-generation parity thì không bắt đầu user story handoff.
 
-- [ ] T008 Tạo throwaway real-process spike trong `scratch/keeper-handoff-spike/` với fake provider và ghi kết quả connection continuity, Holding barrier, cancellation, rollback và >100 requests vào `specs/001-keeper-generational-update/spike-results.md`; xoá spike sau khi ghi bằng chứng.
+- [X] T008 Tạo throwaway real-process spike trong `scratch/keeper-handoff-spike/` với fake provider và ghi kết quả connection continuity, Holding barrier, cancellation, rollback và >100 requests vào `specs/001-keeper-generational-update/spike-results.md`; xoá spike sau khi ghi bằng chứng.
 - [ ] T009 [P] Viết RED contract/compatibility/authorization tests trong `router balancing test/Contracts/KeeperProtocolTests.cs` cho exact-major, additive minor, unknown enum, message limits và mọi unary/streaming RPC authorization.
 - [ ] T010 Implement protected bootstrap và named-pipe security trong `src/RouterBalancing.Keeper/Hosting/KeeperBootstrap.cs` cùng `src/RouterBalancing.SocketOwner/Generations/GenerationProcessSupervisor.cs`: current-user pipes, per-generation capability qua stdin, process-start identity và secret-free errors.
 - [ ] T011 [P] Viết RED transport tests trong `router balancing test/SocketOwner/KeeperTransportTests.cs` cho response sequence, public cancellation, slow reader, finite buffers và multiple HTTP/2 connections.
