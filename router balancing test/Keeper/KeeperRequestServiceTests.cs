@@ -17,6 +17,7 @@ using RouterBalancing.Core.Server;
 using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Keeper.Requests;
+using RouterBalancing.Keeper.Generations;
 using KeeperRequestService = RouterBalancing.Keeper.Requests.KeeperRequestService;
 
 namespace router_balancing_test.Keeper;
@@ -105,6 +106,7 @@ public sealed class KeeperRequestServiceTests : IDisposable
         builder.Services.AddSingleton<IDbContextFactory<RouterBalancingDbContext>>(_db.CreateFactory());
         builder.Services.AddSingleton<IClientKeyService>(_clientKeys);
         ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
+        builder.Services.AddSingleton<ResponseFinalizationTracker>();
         builder.Services.AddSingleton(upstream);
         builder.Services.AddSingleton<KeeperRequestService>();
         _app = builder.Build();

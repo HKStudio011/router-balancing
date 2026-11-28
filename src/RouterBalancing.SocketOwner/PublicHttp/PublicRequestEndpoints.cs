@@ -89,7 +89,7 @@ public static class PublicRequestEndpoints
             return;
         }
 
-        var generation = registry.Current;
+        var generation = registry.Ingress;
         var requestId = NewRequestId();
         var envelope = new RequestEnvelope
         {
@@ -111,6 +111,7 @@ public static class PublicRequestEndpoints
         }
 
         context.Response.Headers["X-Request-Id"] = requestId;
+        context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
         var state = new PublicResponseState();
         try
         {

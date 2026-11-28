@@ -58,14 +58,14 @@ description: "Task list for Keeper generational update implementation"
 
 ### Tests for User Story 1 (RED trước implementation)
 
-- [ ] T019 [P] [US1] Viết RED real-process tests trong `router balancing test/Processes/HandoffContinuityTests.cs` cho old queued/in-flight/finalizing, cùng public connection IDs, streaming sequence và non-streaming outcome.
-- [ ] T020 [P] [US1] Viết RED seal/race tests trong `router balancing test/Handoff/GenerationSealTests.cs` cho retry/requeue, slot exit trước response finalization, stale certificate và execution slot exit trước terminal outcome.
+- [X] T019 [P] [US1] Viết RED real-process tests trong `router balancing test/Processes/HandoffContinuityTests.cs` cho old queued/in-flight/finalizing, cùng public connection IDs, streaming sequence và non-streaming outcome.
+- [X] T020 [P] [US1] Viết RED seal/race tests trong `router balancing test/Handoff/GenerationSealTests.cs` cho retry/requeue, slot exit trước response finalization, stale certificate và execution slot exit trước terminal outcome.
 
 ### Implementation for User Story 1
 
-- [ ] T021 [US1] Implement old `CloseIngress → DrainingIngress` tiếp tục dispatch và response finalization tracking trong `src/RouterBalancing.Keeper/Generations/KeeperLifecycle.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`.
-- [ ] T022 [US1] Implement atomic `TrySeal` và drain certificate trong `src/RouterBalancing.Keeper/Generations/KeeperLifecycle.cs` theo `data-model.md`: `Drain Certificate.HandoffId`, `Drain Certificate.HandoffEpoch`, `Drain Certificate.GenerationId`, `Drain Certificate.SealedEpoch`, `Drain Certificate.certificate revision`; certificate chỉ phát khi Q/F/B/response-finalization đều xong.
-- [ ] T023 [US1] Implement durable dispatch commit, `Activate(new)` và old retirement trong `src/RouterBalancing.SocketOwner/Handoff/GenerationHandoffCoordinator.cs` cùng `src/RouterBalancing.SocketOwner/Generations/GenerationProcessSupervisor.cs`; missing ack reconcile forward và old chỉ exit sau finalization.
+- [X] T021 [US1] Implement old `CloseIngress → DrainingIngress` tiếp tục dispatch và response finalization tracking trong `src/RouterBalancing.Keeper/Generations/KeeperLifecycle.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`.
+- [X] T022 [US1] Implement atomic `TrySeal` và drain certificate trong `src/RouterBalancing.Keeper/Generations/KeeperLifecycle.cs` theo `data-model.md`: `Drain Certificate.HandoffId`, `Drain Certificate.HandoffEpoch`, `Drain Certificate.GenerationId`, `Drain Certificate.SealedEpoch`, `Drain Certificate.certificate revision`; certificate chỉ phát khi Q/F/B/response-finalization đều xong.
+- [X] T023 [US1] Implement durable dispatch commit, `Activate(new)` và old retirement trong `src/RouterBalancing.SocketOwner/Handoff/GenerationHandoffCoordinator.cs` cùng `src/RouterBalancing.SocketOwner/Generations/GenerationProcessSupervisor.cs`; missing ack reconcile forward và old chỉ exit sau finalization.
 
 **Checkpoint**: US1 pass real-process continuity tests; old generation không còn bất kỳ work/response dependency nào khi retire.
 

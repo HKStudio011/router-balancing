@@ -34,7 +34,9 @@ public sealed class GenerationClient : IDisposable
 public sealed class GenerationClientRegistry : IDisposable
 {
     private readonly object _sync = new();
+    private readonly Dictionary<Guid, GenerationClient> _generations = [];
     private GenerationClient? _current;
+    private GenerationClient? _ingress;
     private long _admissionOrder;
     private bool _disposed;
 
@@ -44,13 +46,55 @@ public sealed class GenerationClientRegistry : IDisposable
     /// <summary>Pipe của generation hiện tại.</summary>
     public string? CurrentPipe { get; }
 
-    /// <summary>Generation đang nhận public requests.</summary>
+    /// <summary>Generation đang giữ dispatch lease.</summary>
     public GenerationClient Current
     {
         get
         {
             lock (_sync)
                 return _current ?? throw new InvalidOperationException("No generation is registered.");
+        }
+    }
+
+    /// <summary>Generation đang nhận public requests mới.</summary>
+    public GenerationClient Ingress
+    {
+        get
+        {
+            lock (_sync)
+                return _ingress ?? Current;
+        }
+    }
+
+    /// <summary>Đọc generation theo runtime identity.</summary>
+    public GenerationClient Get(Guid generationId)
+    {
+        lock (_sync)
+            return _generations.TryGetValue(generationId, out var generation)
+                ? generation
+                : throw new InvalidOperationException($"Generation {generationId} is not registered.");
+    }
+
+    /// <summary>Chuyển ingress sang generation mới mà không đổi dispatch owner.</summary>
+    public void SetIngress(Guid generationId)
+    {
+        lock (_sync) _ingress = Get(generationId);
+    }
+
+    /// <summary>Chuyển dispatch lease sang generation mới.</summary>
+    public void SetDispatchOwner(Guid generationId)
+    {
+        lock (_sync) _current = Get(generationId);
+    }
+
+    /// <summary>Retire và dispose generation sau khi đã sealed.</summary>
+    public void Retire(Guid generationId)
+    {
+        lock (_sync)
+        {
+            if (_generations.Remove(generationId, out var generation)) generation.Dispose();
+            if (_current?.Id == generationId) _current = null;
+            if (_ingress?.Id == generationId) _ingress = null;
         }
     }
 
@@ -77,8 +121,9 @@ public sealed class GenerationClientRegistry : IDisposable
 
             lock (_sync)
             {
-                _current?.Dispose();
-                _current = candidate;
+                _generations[generationId] = candidate;
+                _current ??= candidate;
+                _ingress ??= candidate;
             }
         }
         catch
@@ -98,8 +143,10 @@ public sealed class GenerationClientRegistry : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _current?.Dispose();
+            foreach (var generation in _generations.Values) generation.Dispose();
+            _generations.Clear();
             _current = null;
+            _ingress = null;
         }
     }
 }

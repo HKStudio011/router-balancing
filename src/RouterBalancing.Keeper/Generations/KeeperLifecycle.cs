@@ -3,9 +3,22 @@ using RouterBalancing.Core.Engine;
 
 namespace RouterBalancing.Keeper.Generations;
 
-/// <summary>Lifecycle skeleton của Keeper: standby/active trước khi thêm full handoff states.</summary>
-public sealed class KeeperLifecycle(IRequestQueue queue, IExecutionList executions)
+/// <summary>Lifecycle của Keeper: standby/active/drain/seal trước khi retire.</summary>
+public sealed class KeeperLifecycle
 {
+    private readonly IRequestQueue _queue;
+    private readonly IExecutionList _executions;
+    private readonly ResponseFinalizationTracker _responseTracker;
+
+    /// <summary>Tạo lifecycle với queue/execution và response finalization tracker.</summary>
+    public KeeperLifecycle(IRequestQueue queue, IExecutionList executions,
+        ResponseFinalizationTracker? responseTracker = null)
+    {
+        _queue = queue;
+        _executions = executions;
+        _responseTracker = responseTracker ?? new ResponseFinalizationTracker();
+    }
+
     /// <summary>Trạng thái hiện tại.</summary>
     public GenerationStatus.Types.State State { get; private set; } = GenerationStatus.Types.State.Starting;
 
@@ -23,6 +36,24 @@ public sealed class KeeperLifecycle(IRequestQueue queue, IExecutionList executio
         DispatchAllowed = false;
     }
 
+    /// <summary>Mở ingress ở Holding, vẫn không có dispatch authority.</summary>
+    public Task<GenerationStatus> OpenIngress(HandoffCommand command)
+    {
+        State = GenerationStatus.Types.State.HoldingIngress;
+        ReadyForIngress = true;
+        DispatchAllowed = false;
+        return Task.FromResult(GetStatus(command.GenerationId));
+    }
+
+    /// <summary>Đóng ingress của old generation nhưng vẫn drain queue hiện có.</summary>
+    public Task<GenerationStatus> CloseIngress(HandoffCommand command)
+    {
+        State = GenerationStatus.Types.State.DrainingIngress;
+        ReadyForIngress = false;
+        DispatchAllowed = true;
+        return Task.FromResult(GetStatus(command.GenerationId));
+    }
+
     /// <summary>Cho phép generation phục vụ ở Active.</summary>
     public void Activate()
     {
@@ -31,16 +62,54 @@ public sealed class KeeperLifecycle(IRequestQueue queue, IExecutionList executio
         DispatchAllowed = true;
     }
 
-    /// <summary>Snapshot queue/execution theo lifecycle hiện tại.</summary>
+    /// <summary>Cho phép old generation quay lại Active khi rollback trước commit.</summary>
+    public Task<GenerationStatus> Reactivate(HandoffCommand command)
+    {
+        Activate();
+        return Task.FromResult(GetStatus(command.GenerationId));
+    }
+
+    /// <summary>
+    /// Seal tại quiescent point: queue/execution/response/scheduler đều xong và ingress đã đóng.
+    /// NotReady không thay đổi dispatcher nên old vẫn drain tiếp.
+    /// </summary>
+    public Task<SealResponse> TrySeal(HandoffCommand command)
+    {
+        var canSeal = State == GenerationStatus.Types.State.DrainingIngress
+            && _queue.Snapshot().Count == 0
+            && _executions.TotalInFlight == 0
+            && _responseTracker.UnsettledCount == 0;
+        if (canSeal)
+        {
+            State = GenerationStatus.Types.State.Sealed;
+            DispatchAllowed = false;
+        }
+
+        return Task.FromResult(new SealResponse
+        {
+            Sealed = canSeal,
+            Certificate = new DrainCertificate
+            {
+                HandoffId = command.HandoffId,
+                HandoffEpoch = command.HandoffEpoch,
+                GenerationId = command.GenerationId,
+                SealedEpoch = command.HandoffEpoch,
+                CertificateRevision = command.CommandRevision,
+            },
+            CurrentStatus = GetStatus(command.GenerationId),
+        });
+    }
+
+    /// <summary>Snapshot queue/execution/response theo lifecycle hiện tại.</summary>
     public GenerationStatus GetStatus(string generationId) => new()
     {
         GenerationId = generationId,
         State = State,
         ReadyForIngress = ReadyForIngress,
         DispatchAllowed = DispatchAllowed,
-        PendingCount = queue.Snapshot().Count,
-        InFlightCount = executions.TotalInFlight,
-        UnsettledResponseCount = executions.TotalInFlight,
+        PendingCount = _queue.Snapshot().Count,
+        InFlightCount = _executions.TotalInFlight,
+        UnsettledResponseCount = _responseTracker.UnsettledCount,
         SchedulerActivityCount = 0,
         StatusRevision = 0,
     };

@@ -35,6 +35,7 @@ public static class KeeperGrpcHost
             options.ListenNamedPipe(pipeName, listen => listen.Protocols = HttpProtocols.Http2);
         });
         builder.Services.AddGrpc(options => options.EnableDetailedErrors = detailedErrors);
+        builder.Services.AddSingleton<Generations.ResponseFinalizationTracker>();
         return builder;
     }
 

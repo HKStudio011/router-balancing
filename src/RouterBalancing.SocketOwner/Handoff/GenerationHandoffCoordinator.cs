@@ -1,0 +1,82 @@
+using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.SocketOwner.Generations;
+
+namespace RouterBalancing.SocketOwner.Handoff;
+
+/// <summary>Điều phối old/new generation qua prepare, ingress cutover, seal và activation.</summary>
+public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry)
+{
+    private HandoffSession? _session;
+    private ulong _epoch;
+
+    /// <summary>Session hiện tại, null khi chưa prepare.</summary>
+    public HandoffSession? Current => _session;
+
+    /// <summary>Start và validate new generation ở Holding trước khi đổi ingress.</summary>
+    public async Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName)
+    {
+        if (_session is not null && _session.State != HandoffLifecycleState.Committed)
+            throw new InvalidOperationException("Another handoff is already in progress.");
+
+        await registry.RegisterAsync(newGenerationId, newPipeName);
+        _session = new HandoffSession(Guid.NewGuid(), ++_epoch, oldGenerationId, newGenerationId);
+        _session.MarkReady();
+    }
+
+    /// <summary>Chuyển request mới sang new Holding; old tiếp tục drain.</summary>
+    public async Task CutoverAsync()
+    {
+        var session = RequireSession();
+        var newGeneration = registry.Get(session.NewGenerationId);
+        var oldGeneration = registry.Get(session.OldGenerationId);
+        var command = Command(session, session.NewGenerationId.ToString());
+        await newGeneration.Control.OpenIngressAsync(command);
+        registry.SetIngress(session.NewGenerationId);
+        command.GenerationId = session.OldGenerationId.ToString();
+        await oldGeneration.Control.CloseIngressAsync(command);
+        session.BeginIngressCutover();
+    }
+
+    /// <summary>Seal old rồi commit dispatch lease cho new và retire old.</summary>
+    public async Task ActivateAsync()
+    {
+        var session = RequireSession();
+        var oldGeneration = registry.Get(session.OldGenerationId);
+        var newGeneration = registry.Get(session.NewGenerationId);
+        var command = Command(session, session.OldGenerationId.ToString());
+        var seal = await oldGeneration.Control.TrySealAsync(command);
+        if (!seal.Sealed)
+            throw new InvalidOperationException("Old generation has not reached quiescence.");
+
+        session.BeginActivation(new DrainCertificate(
+            Guid.Parse(seal.Certificate.HandoffId), seal.Certificate.HandoffEpoch,
+            Guid.Parse(seal.Certificate.GenerationId), seal.Certificate.SealedEpoch,
+            seal.Certificate.CertificateRevision));
+        session.CommitActivation();
+        registry.SetDispatchOwner(session.NewGenerationId);
+        command.GenerationId = session.NewGenerationId.ToString();
+        command.CommandRevision++;
+        await newGeneration.Control.ActivateAsync(new ActivateRequest
+        {
+            Command = command,
+            OldDrainCertificate = seal.Certificate,
+            ActivationRevision = command.CommandRevision,
+        });
+
+        command.GenerationId = session.OldGenerationId.ToString();
+        await oldGeneration.Control.ShutdownAsync(command);
+        registry.Retire(session.OldGenerationId);
+        session.Complete();
+    }
+
+    private HandoffSession RequireSession() =>
+        _session ?? throw new InvalidOperationException("No handoff has been prepared.");
+
+    private static HandoffCommand Command(HandoffSession session, string generationId) => new()
+    {
+        HandoffId = session.HandoffId.ToString(),
+        HandoffEpoch = session.HandoffEpoch,
+        GenerationId = generationId,
+        CommandRevision = 1,
+    };
+}

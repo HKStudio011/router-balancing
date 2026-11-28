@@ -3,6 +3,7 @@ using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Keeper.Generations;
 using KeeperRequestGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperRequestService;
 using CoreProxyEndpoint = RouterBalancing.Core.Engine.ProxyEndpoint;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
@@ -23,6 +24,7 @@ public sealed class KeeperRequestService(
     ILogService log,
     ITraceFeed trace,
     IApiMonitorStore monitor,
+    ResponseFinalizationTracker responseTracker,
     ClientKeyAuthCache authCache,
     IClientKeyRateLimiter rateLimiter,
     IClientKeyService clientKeys,
@@ -86,6 +88,7 @@ public sealed class KeeperRequestService(
         var coreEndpoint = request.Endpoint == ContractsProxyEndpoint.Responses
             ? CoreProxyEndpoint.Responses
             : CoreProxyEndpoint.Chat;
+        responseTracker.Increment();
         var context = new DefaultHttpContext
         {
             RequestServices = services,
@@ -114,9 +117,16 @@ public sealed class KeeperRequestService(
                     await frameBody.WriteAcceptedAsync(accepted);
                 });
         });
-        var middleware = new ApiKeyMiddleware(next, authCache, rateLimiter, clientKeys, log);
-        await middleware.InvokeAsync(context);
-        await frameBody.CompleteAsync(cancellationToken.IsCancellationRequested);
+        try
+        {
+            var middleware = new ApiKeyMiddleware(next, authCache, rateLimiter, clientKeys, log);
+            await middleware.InvokeAsync(context);
+            await frameBody.CompleteAsync(cancellationToken.IsCancellationRequested);
+        }
+        finally
+        {
+            responseTracker.Decrement();
+        }
     }
 }
 

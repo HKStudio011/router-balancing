@@ -1,18 +1,30 @@
 using Grpc.Core;
+using Microsoft.Extensions.Hosting;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Core.Engine;
 using KeeperControlGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperControlService;
 using ContractsRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
-using Microsoft.Extensions.Hosting;
-using RouterBalancing.Core.Engine;
 
 namespace RouterBalancing.Keeper.Generations;
 
-/// <summary>Control plane tối thiểu cho single-generation handshake và observability.</summary>
-public sealed class KeeperControlService(IRequestQueue queue, IExecutionList executions,
-    IHostApplicationLifetime lifetime)
-    : KeeperControlGrpc.KeeperControlServiceBase
+/// <summary>Control plane cho handshake, queue observability và generation lifecycle.</summary>
+public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServiceBase
 {
+    private readonly IRequestQueue _queue;
+    private readonly IHostApplicationLifetime _lifetime;
+    private readonly KeeperLifecycle _lifecycle;
+
+    /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
+    public KeeperControlService(IRequestQueue queue, IExecutionList executions,
+        ResponseFinalizationTracker responseTracker, IHostApplicationLifetime lifetime)
+    {
+        _queue = queue;
+        _lifetime = lifetime;
+        _lifecycle = new KeeperLifecycle(queue, executions, responseTracker);
+        _lifecycle.Activate();
+    }
+
     /// <summary>Negotiate protocol và execute capability của single generation.</summary>
     public override Task<HandshakeResponse> Handshake(HandshakeRequest request, ServerCallContext context)
     {
@@ -22,16 +34,39 @@ public sealed class KeeperControlService(IRequestQueue queue, IExecutionList exe
             Compatible = compatible,
             ProtocolMajor = 1,
             ProtocolMinor = 0,
-            Capabilities = { "execute" },
+            Capabilities = { "execute", "hold", "seal", "activate", "withdraw" },
             RejectionReason = compatible ? string.Empty : "Unsupported protocol major.",
         });
     }
+
+    /// <summary>Đưa new generation vào Holding, nhận request nhưng chưa dispatch.</summary>
+    public override Task<GenerationStatus> OpenIngress(HandoffCommand request, ServerCallContext context) =>
+        _lifecycle.OpenIngress(request);
+
+    /// <summary>Đóng ingress old nhưng tiếp tục drain queue.</summary>
+    public override Task<GenerationStatus> CloseIngress(HandoffCommand request, ServerCallContext context) =>
+        _lifecycle.CloseIngress(request);
+
+    /// <summary>Seal old tại quiescent point.</summary>
+    public override Task<SealResponse> TrySeal(HandoffCommand request, ServerCallContext context) =>
+        _lifecycle.TrySeal(request);
+
+    /// <summary>Mở dispatch cho new generation sau drain certificate.</summary>
+    public override Task<GenerationStatus> Activate(ActivateRequest request, ServerCallContext context)
+    {
+        _lifecycle.Activate();
+        return Task.FromResult(_lifecycle.GetStatus(request.Command.GenerationId));
+    }
+
+    /// <summary>Reactivate old khi rollback trước commit.</summary>
+    public override Task<GenerationStatus> Reactivate(HandoffCommand request, ServerCallContext context) =>
+        _lifecycle.Reactivate(request);
 
     /// <summary>Danh sách request còn trong priority queue cho UI relay.</summary>
     public override Task<QueuedList> ListQueued(StatusRequest request, ServerCallContext context)
     {
         var result = new QueuedList();
-        result.Requests.AddRange(queue.Snapshot().Select(r => new QueuedReply
+        result.Requests.AddRange(_queue.Snapshot().Select(r => new QueuedReply
         {
             Id = r.Id,
             Model = r.Model,
@@ -49,7 +84,7 @@ public sealed class KeeperControlService(IRequestQueue queue, IExecutionList exe
     /// <summary>Đọc một request còn trong queue theo id.</summary>
     public override Task<QueuedReply> GetQueued(QueuedLookup request, ServerCallContext context)
     {
-        var found = queue.Snapshot().FirstOrDefault(r => r.Id == request.RequestId);
+        var found = _queue.Snapshot().FirstOrDefault(r => r.Id == request.RequestId);
         return Task.FromResult(found is null
             ? new QueuedReply { Found = false }
             : new QueuedReply
@@ -69,22 +104,11 @@ public sealed class KeeperControlService(IRequestQueue queue, IExecutionList exe
     /// <summary>Dừng process sau khi generation đã được phép retire.</summary>
     public override Task<Acknowledgement> Shutdown(HandoffCommand request, ServerCallContext context)
     {
-        _ = Task.Run(lifetime.StopApplication);
+        _ = Task.Run(_lifetime.StopApplication);
         return Task.FromResult(new Acknowledgement { Accepted = true });
     }
 
     /// <summary>Trả snapshot queue/execution của generation hiện tại.</summary>
     public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
-        Task.FromResult(new GenerationStatus
-        {
-            GenerationId = request.GenerationId,
-            State = GenerationStatus.Types.State.Active,
-            ReadyForIngress = true,
-            DispatchAllowed = true,
-            PendingCount = queue.Snapshot().Count,
-            InFlightCount = executions.TotalInFlight,
-            UnsettledResponseCount = executions.TotalInFlight,
-            SchedulerActivityCount = 0,
-            StatusRevision = 0,
-        });
+        Task.FromResult(_lifecycle.GetStatus(request.GenerationId));
 }

@@ -117,6 +117,13 @@ public sealed class HandoffSession
         State = HandoffLifecycleState.Completing;
     }
 
+    /// <summary>Hoàn tất handoff sau khi old generation đã retire.</summary>
+    public void Complete()
+    {
+        EnsureState(HandoffLifecycleState.Completing);
+        State = HandoffLifecycleState.Committed;
+    }
+
     /// <summary>Bắt đầu rollback chỉ khi activation chưa commit.</summary>
     public void BeginRollback()
     {
