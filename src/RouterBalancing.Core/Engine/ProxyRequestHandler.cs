@@ -45,14 +45,18 @@ public sealed class ProxyRequestHandler(
     /// </summary>
     /// <param name="ctx">HttpContext của request gốc.</param>
     /// <param name="protocol">Protocol của endpoint đang xử lý.</param>
-    public async Task<PreparedProxyRequest?> PrepareAsync(HttpContext ctx, IProxyProtocol protocol)
+    public Task<PreparedProxyRequest?> PrepareAsync(HttpContext ctx, IProxyProtocol protocol) =>
+        PrepareAsync(new HttpProxyRequestContext(ctx), protocol);
+
+    /// <summary>Buffer và validate request qua transport-neutral context.</summary>
+    public async Task<PreparedProxyRequest?> PrepareAsync(IProxyRequestContext ctx, IProxyProtocol protocol)
     {
         var ct = ctx.RequestAborted;
 
         byte[] body;
         using (var buffer = new MemoryStream())
         {
-            await ctx.Request.Body.CopyToAsync(buffer, ct);
+            await ctx.RequestBody.CopyToAsync(buffer, ct);
             body = buffer.ToArray();
         }
 
@@ -93,7 +97,12 @@ public sealed class ProxyRequestHandler(
     /// <param name="accountId">TK đã chọn lúc TryEnter — dùng đúng id này, không resolve lại (D-B6).</param>
     /// <param name="protocol">Protocol của endpoint — quyết định path/rewrite/tee (spec v1-responses §3.2).</param>
     /// <param name="ct">Token — dùng <c>ctx.RequestAborted</c> để disconnect cắt stream.</param>
-    public async Task<DispatchOutcome> ForwardAsync(HttpContext ctx, Provider provider, Model model,
+    public Task<DispatchOutcome> ForwardAsync(HttpContext ctx, Provider provider, Model model,
+        byte[] body, long accountId, IProxyProtocol protocol, CancellationToken ct) =>
+        ForwardAsync(new HttpProxyRequestContext(ctx), provider, model, body, accountId, protocol, ct);
+
+    /// <summary>Forward request qua transport-neutral context.</summary>
+    public async Task<DispatchOutcome> ForwardAsync(IProxyRequestContext ctx, Provider provider, Model model,
         byte[] body, long accountId, IProxyProtocol protocol, CancellationToken ct)
     {
         // `!`: endpoint set ctx.Items[RequestId] TRƯỚC enqueue (ProxyApp) — ForwardAsync chỉ
@@ -444,7 +453,7 @@ public sealed class ProxyRequestHandler(
     /// <item>Còn lại → giữ nguyên outcome của <see cref="ClassifyFatal"/>.</item>
     /// </list>
     /// </summary>
-    private DispatchOutcome RefineOpencodeGate(HttpContext ctx, Provider provider,
+    private DispatchOutcome RefineOpencodeGate(IProxyRequestContext ctx, Provider provider,
         DispatchOutcome outcome, byte[] errorBody, string? contentType, TimeSpan? retryAfter)
     {
         if (!OpenCodeFreeFingerprint.IsApplicable(provider)
@@ -521,7 +530,7 @@ public sealed class ProxyRequestHandler(
 
     // Tách helper để 2 nhánh (2xx/passthrough) ghi Info đúng 1 lần, không trùng chữ ký log;
     // convert sang Write để gắn RequestId/ClientKeyId (spec §7) — Message giữ nguyên
-    private void LogForwarded(HttpContext ctx, Provider provider, Model model,
+    private void LogForwarded(IProxyRequestContext ctx, Provider provider, Model model,
         HttpResponseMessage response, Stopwatch stopwatch) =>
         log.Write(new LogEntry
         {
@@ -555,7 +564,7 @@ public sealed class ProxyRequestHandler(
     // Trên lane OpenCode free, nguyên nhân thường là official tool không có bản tương ứng phía
     // client vì sidecar (Go) đã alias-restore tên tool trong response. Ghi Warning kèm RequestId
     // để correlate ngay trong log; mỗi tên chỉ cảnh báo MỘT lần (không spam theo chunk/occurrence).
-    private void WarnOnUnknownToolCalls(HttpContext ctx, Provider provider, byte[] body,
+    private void WarnOnUnknownToolCalls(IProxyRequestContext ctx, Provider provider, byte[] body,
         string? responseBody)
     {
         if (string.IsNullOrEmpty(responseBody)) return;
@@ -735,7 +744,11 @@ public sealed class ProxyRequestHandler(
     };
 
     /// <summary>Ghi JSON lỗi OpenAI-style — tái dùng cho endpoint (validate, resolve, cancel).</summary>
-    internal static async Task WriteErrorAsync(HttpContext ctx, int status, string message,
+    internal static Task WriteErrorAsync(HttpContext ctx, int status, string message,
+        string type, string? param, string? code) =>
+        WriteErrorAsync(new HttpProxyRequestContext(ctx), status, message, type, param, code);
+
+    internal static async Task WriteErrorAsync(IProxyRequestContext ctx, int status, string message,
         string type, string? param, string? code)
     {
         // Response đã commit (stream SSE giữa chừng) — không được append JSON lỗi vào stream

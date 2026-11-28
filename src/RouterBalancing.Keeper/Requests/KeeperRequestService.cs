@@ -1,0 +1,242 @@
+using System.Text;
+using Google.Protobuf;
+using Grpc.Core;
+using Microsoft.AspNetCore.Http;
+using RouterBalancing.Contracts.Keeper.V1;
+using KeeperRequestGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperRequestService;
+using CoreProxyEndpoint = RouterBalancing.Core.Engine.ProxyEndpoint;
+using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
+using ContractsRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
+using ContractsProxyEndpoint = RouterBalancing.Contracts.Keeper.V1.ProxyEndpoint;
+using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Security;
+using RouterBalancing.Core.Server;
+
+namespace RouterBalancing.Keeper.Requests;
+
+/// <summary>Đưa public request qua cùng API-key middleware, queue và dispatcher hiện có.</summary>
+public sealed class KeeperRequestService(
+    IRequestQueue queue,
+    IExecutionList executions,
+    ProxyRequestHandler handler,
+    ILogService log,
+    ITraceFeed trace,
+    IApiMonitorStore monitor,
+    ClientKeyAuthCache authCache,
+    IClientKeyRateLimiter rateLimiter,
+    IClientKeyService clientKeys,
+    IRequestCancelService cancelService,
+    IRequestPriorityService priorityService,
+    IServiceProvider services) : KeeperRequestGrpc.KeeperRequestServiceBase
+{
+    private static readonly HashSet<string> PublicHeaderAllowlist = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "authorization", "x-api-key", "x-priority", "openai-beta",
+    };
+
+    /// <summary>Hủy request còn trong queue bằng cùng RequestCancelService của engine.</summary>
+    public override Task<CancelResponse> Cancel(CancelRequest request, ServerCallContext context)
+    {
+        var result = cancelService.Cancel(request.RequestId);
+        return Task.FromResult(new CancelResponse
+        {
+            Result = result switch
+            {
+                RequestCancelResult.Cancelled => CancelResponse.Types.Result.Cancelled,
+                RequestCancelResult.NotCancellable => CancelResponse.Types.Result.NotCancellable,
+                _ => CancelResponse.Types.Result.NotFound,
+            },
+        });
+    }
+
+    /// <summary>Đổi priority request còn trong queue bằng cùng RequestPriorityService.</summary>
+    public override Task<SetPriorityResponse> SetPriority(SetPriorityRequest request, ServerCallContext context)
+    {
+        var priority = request.Priority switch
+        {
+            ContractsRequestPriority.Highest => CoreRequestPriority.Highest,
+            ContractsRequestPriority.High => CoreRequestPriority.High,
+            _ => CoreRequestPriority.Normal,
+        };
+        var result = priorityService.SetPriority(request.RequestId, priority);
+        return Task.FromResult(new SetPriorityResponse
+        {
+            Result = result switch
+            {
+                RequestPriorityResult.Updated => SetPriorityResponse.Types.Result.Updated,
+                RequestPriorityResult.NotUpdatable => SetPriorityResponse.Types.Result.NotUpdatable,
+                _ => SetPriorityResponse.Types.Result.NotFound,
+            },
+        });
+    }
+
+    /// <summary>Execute request qua transport-neutral entry point để test không cần ServerCallContext.</summary>
+    public override Task Execute(RequestEnvelope request, IServerStreamWriter<ResponseFrame> responseStream,
+        ServerCallContext context) => ExecuteAsync(request, responseStream, context.CancellationToken);
+
+    /// <summary>Validate, xác thực và chạy request tới terminal frames.</summary>
+    public async Task ExecuteAsync(RequestEnvelope request, IServerStreamWriter<ResponseFrame> responseStream,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(responseStream);
+        RequestEnvelopeValidator.Validate(request);
+
+        var coreEndpoint = request.Endpoint == ContractsProxyEndpoint.Responses
+            ? CoreProxyEndpoint.Responses
+            : CoreProxyEndpoint.Chat;
+        var context = new DefaultHttpContext
+        {
+            RequestServices = services,
+            RequestAborted = cancellationToken,
+        };
+        context.Request.Body = new MemoryStream(request.Body.ToArray(), writable: false);
+        context.Request.Path = coreEndpoint == CoreProxyEndpoint.Responses
+            ? "/v1/responses"
+            : "/v1/chat/completions";
+        foreach (var header in request.PublicHeaders)
+        {
+            if (PublicHeaderAllowlist.Contains(header.Key))
+                context.Request.Headers[header.Key] = header.Value;
+        }
+        context.Items[ClientKeyItems.RequestId] = request.RequestId;
+
+        var frameBody = new FrameResponseBody(request, responseStream, context);
+        context.Response.Body = frameBody;
+
+        var next = new RequestDelegate(async _ =>
+        {
+            await ProxyApp.RunQueueFirstAsync(context, queue, executions, handler, log, trace, monitor,
+                ProxyProtocols.For(coreEndpoint), coreEndpoint,
+                async accepted =>
+                {
+                    await frameBody.WriteAcceptedAsync(accepted);
+                });
+        });
+        var middleware = new ApiKeyMiddleware(next, authCache, rateLimiter, clientKeys, log);
+        await middleware.InvokeAsync(context);
+        await frameBody.CompleteAsync(cancellationToken.IsCancellationRequested);
+    }
+}
+
+/// <summary>Chuyển response stream của engine thành versioned response frames.</summary>
+internal sealed class FrameResponseBody : Stream
+{
+    private static readonly byte[] KeepAlive = ": keep-alive\n\n"u8.ToArray();
+    private readonly RequestEnvelope _request;
+    private readonly IServerStreamWriter<ResponseFrame> _writer;
+    private readonly DefaultHttpContext _context;
+    private ulong _sequence;
+    private bool _responseStarted;
+
+    internal FrameResponseBody(RequestEnvelope request, IServerStreamWriter<ResponseFrame> writer,
+        DefaultHttpContext context)
+    {
+        _request = request;
+        _writer = writer;
+        _context = context;
+    }
+
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => 0;
+    public override long Position { get; set; }
+
+    internal async Task WriteAcceptedAsync(ProxyRequestAccepted accepted)
+    {
+        await WriteFrameAsync(new ResponseFrame
+        {
+            Accepted = new Accepted
+            {
+                IsStream = accepted.IsStream,
+                Model = accepted.Model,
+                ClientKeyId = accepted.ClientKeyId?.ToString() ?? string.Empty,
+            },
+        });
+    }
+
+    internal async Task CompleteAsync(bool cancelled)
+    {
+        await EnsureResponseStartedAsync();
+        await WriteFrameAsync(new ResponseFrame
+        {
+            Terminal = new Terminal
+            {
+                Kind = cancelled ? TerminalKind.Cancelled
+                    : _context.Response.StatusCode >= 400 ? TerminalKind.Failed
+                    : TerminalKind.Completed,
+                Status = _context.Response.StatusCode,
+                ContentType = _context.Response.ContentType ?? string.Empty,
+                ErrorBody = ByteString.CopyFromUtf8(_request.RequestId),
+            },
+        });
+    }
+
+    public override async Task WriteAsync(byte[] buffer, int offset, int count,
+        CancellationToken cancellationToken)
+    {
+        await WriteAsync(new ReadOnlyMemory<byte>(buffer, offset, count), cancellationToken);
+    }
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer,
+        CancellationToken cancellationToken = default)
+    {
+        if (buffer.Span.SequenceEqual(KeepAlive))
+            return; // Socket Owner tạo public keep-alive độc lập với Keeper lifetime.
+
+        await EnsureResponseStartedAsync();
+        if (buffer.Length > 0)
+        {
+            await WriteFrameAsync(new ResponseFrame
+            {
+                BodyChunk = new BodyChunk { Data = ByteString.CopyFrom(buffer.Span) },
+            });
+        }
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) =>
+        WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+    public override void WriteByte(byte value) => Write([value], 0, 1);
+
+    public override void Flush()
+    {
+    }
+
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) { }
+
+    private async Task EnsureResponseStartedAsync()
+    {
+        if (_responseStarted) return;
+        _responseStarted = true;
+        await WriteFrameAsync(new ResponseFrame
+        {
+            ResponseStarted = new ResponseStarted
+            {
+                Status = _context.Response.StatusCode,
+                ContentType = _context.Response.ContentType ?? string.Empty,
+                Headers =
+                {
+                    ["cache-control"] = _context.Response.Headers.CacheControl.ToString(),
+                    ["x-accel-buffering"] = _context.Response.Headers["X-Accel-Buffering"].ToString(),
+                },
+            },
+        });
+    }
+
+    private Task WriteFrameAsync(ResponseFrame frame)
+    {
+        frame.RequestId = _request.RequestId;
+        frame.GenerationId = _request.GenerationId;
+        frame.OwnershipRevision = _request.OwnershipRevision;
+        frame.InternalAttempt = _request.InternalAttempt;
+        frame.Sequence = _sequence++;
+        return _writer.WriteAsync(frame);
+    }
+}

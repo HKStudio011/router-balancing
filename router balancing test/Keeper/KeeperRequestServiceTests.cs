@@ -1,0 +1,180 @@
+using System.Net;
+using System.Text;
+using System.Threading.Channels;
+using Google.Protobuf;
+using Grpc.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Core.Domain;
+using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Security;
+using RouterBalancing.Core.Server;
+using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Storage;
+using RouterBalancing.Keeper.Requests;
+using KeeperRequestService = RouterBalancing.Keeper.Requests.KeeperRequestService;
+
+namespace router_balancing_test.Keeper;
+
+/// <summary>Kiểm tra Execute thật qua queue/engine và response frames.</summary>
+public sealed class KeeperRequestServiceTests : IDisposable
+{
+    private readonly TestDb _db = new();
+    private readonly AppSettingsService _settings;
+    private readonly LogService _log;
+    private readonly ClientKeyService _clientKeys;
+    private readonly DpapiSecretProtector _protector = new();
+    private WebApplication? _app;
+
+    public KeeperRequestServiceTests()
+    {
+        DbInitializer.Initialize(_db.CreateFactory());
+        var factory = _db.CreateFactory();
+        _settings = new AppSettingsService(factory);
+        _log = new LogService(factory);
+        _clientKeys = new ClientKeyService(factory);
+    }
+
+    [Fact]
+    public async Task Execute_StreamingRequest_AcceptsBeforeContentAndSkipsInternalKeepAlive()
+    {
+        var upstream = new GatedUpstream();
+        var service = await StartAsync(upstream);
+        var writer = new FrameWriter();
+        var execute = service.ExecuteAsync(Envelope("stream-request", stream: true), writer, CancellationToken.None);
+
+        var accepted = await writer.NextAsync();
+        Assert.Equal(ResponseFrame.PayloadOneofCase.Accepted, accepted.PayloadCase);
+        Assert.True(accepted.Accepted.IsStream);
+        Assert.Equal("stream-request", accepted.RequestId);
+        Assert.Equal(0UL, accepted.Sequence);
+
+        await upstream.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, upstream.Calls);
+        Assert.DoesNotContain(writer.Frames, frame => frame.PayloadCase == ResponseFrame.PayloadOneofCase.BodyChunk);
+        upstream.Release();
+        await execute.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.DoesNotContain(writer.Frames, frame => frame.PayloadCase == ResponseFrame.PayloadOneofCase.BodyChunk
+            && frame.BodyChunk.Data.ToStringUtf8().Contains("keep-alive"));
+        Assert.Contains(writer.Frames, frame => frame.PayloadCase == ResponseFrame.PayloadOneofCase.BodyChunk);
+        Assert.Equal(TerminalKind.Completed, writer.Frames[^1].Terminal.Kind);
+        Assert.Equal(writer.Frames.Select(frame => frame.Sequence).ToArray(),
+            writer.Frames.Select(frame => frame.Sequence).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task Execute_InvalidRequest_DoesNotAcceptOrReturnFakeSuccess()
+    {
+        var service = await StartAsync(new GatedUpstream());
+        var writer = new FrameWriter();
+
+        await service.ExecuteAsync(Envelope("invalid-request", stream: false, body: "not-json"), writer,
+            CancellationToken.None);
+
+        Assert.DoesNotContain(writer.Frames, frame => frame.PayloadCase == ResponseFrame.PayloadOneofCase.Accepted);
+        var started = Assert.Single(writer.Frames, frame => frame.PayloadCase == ResponseFrame.PayloadOneofCase.ResponseStarted);
+        Assert.Equal(400, started.ResponseStarted.Status);
+        Assert.Equal(TerminalKind.Failed, writer.Frames[^1].Terminal.Kind);
+    }
+
+    private async Task<KeeperRequestService> StartAsync(IUpstreamClient upstream)
+    {
+        using var db = _db.CreateFactory().CreateDbContext();
+        db.Providers.Add(new Provider
+        {
+            Name = "keeper-provider",
+            BaseUrl = "https://api.openai.com",
+            Type = ProviderType.OpenAI,
+            MaxConcurrent = 1,
+            Models = { new Model { ModelId = "m1", Enabled = true } },
+            Accounts = { new ProviderAccount { Name = "a1", Enabled = true, ApiKeyEncrypted = _protector.Protect("sk-live") } },
+        });
+        db.SaveChanges();
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<IAppSettingsService>(_settings);
+        builder.Services.AddSingleton<ILogService>(_log);
+        builder.Services.AddSingleton<IDbContextFactory<RouterBalancingDbContext>>(_db.CreateFactory());
+        builder.Services.AddSingleton<IClientKeyService>(_clientKeys);
+        ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
+        builder.Services.AddSingleton(upstream);
+        builder.Services.AddSingleton<KeeperRequestService>();
+        _app = builder.Build();
+        await _app.StartAsync();
+        return _app.Services.GetRequiredService<KeeperRequestService>();
+    }
+
+    private static RequestEnvelope Envelope(string id, bool stream, string? body = null) => new()
+    {
+        ProtocolMajor = 1,
+        RequestId = id,
+        GenerationId = Guid.NewGuid().ToString(),
+        InternalAttempt = 1,
+        Endpoint = RouterBalancing.Contracts.Keeper.V1.ProxyEndpoint.Chat,
+        Priority = RouterBalancing.Contracts.Keeper.V1.RequestPriority.Normal,
+        AdmissionOrder = 1,
+        Body = ByteString.CopyFromUtf8(body ?? $"{{\"model\":\"m1\",\"messages\":[{{\"role\":\"user\"}}],\"stream\":{stream.ToString().ToLowerInvariant()}}}"),
+    };
+
+    public void Dispose()
+    {
+        _app?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _log.Dispose();
+        _settings.Dispose();
+        _db.Dispose();
+    }
+}
+
+internal sealed class GatedUpstream : IUpstreamClient
+{
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal int Calls;
+    internal Task Entered => _entered.Task;
+    internal void Release() => _release.TrySetResult();
+
+    public async Task<HttpResponseMessage> PostAsync(Provider provider, string apiKey, string path,
+        byte[] body, string idempotencyKey, CancellationToken ct)
+    {
+        System.Threading.Interlocked.Increment(ref Calls);
+        _entered.TrySetResult();
+        await _release.Task;
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
+        };
+    }
+}
+
+internal sealed class FrameWriter : IServerStreamWriter<ResponseFrame>
+{
+    public WriteOptions? WriteOptions { get; set; }
+
+    private readonly Channel<ResponseFrame> _channel = Channel.CreateUnbounded<ResponseFrame>();
+    private readonly List<ResponseFrame> _frames = [];
+    internal IReadOnlyList<ResponseFrame> Frames
+    {
+        get { lock (_frames) return _frames.ToList(); }
+    }
+
+    public Task WriteAsync(ResponseFrame message)
+    {
+        lock (_frames) _frames.Add(message);
+        if (!_channel.Writer.TryWrite(message)) throw new InvalidOperationException("Frame channel closed");
+        return Task.CompletedTask;
+    }
+
+    internal async Task<ResponseFrame> NextAsync()
+    {
+        await _channel.Reader.WaitToReadAsync();
+        return await _channel.Reader.ReadAsync();
+    }
+}

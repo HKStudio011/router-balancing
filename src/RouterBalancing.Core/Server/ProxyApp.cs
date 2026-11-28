@@ -19,6 +19,9 @@ using RouterBalancing.Core.Usage;
 
 namespace RouterBalancing.Core.Server;
 
+/// <summary>Thông tin accepted được phát sau khi request đã validate và enqueue thành công.</summary>
+public sealed record ProxyRequestAccepted(bool IsStream, string Model, long? ClientKeyId);
+
 /// <summary>
 /// Cấu hình WebApplication cho proxy — tách khỏi ProxyHost để integration test
 /// dựng cùng pipeline qua TestServer (spec 3A §2.1), tránh 2 nơi diverge.
@@ -213,15 +216,15 @@ public static class ProxyApp
     /// <param name="endpoint">Đích lưu trong <see cref="ProxyRequest"/> — dispatcher resolve protocol theo giá trị này.</param>
     internal static async Task RunQueueFirstAsync(HttpContext ctx, IRequestQueue queue,
         IExecutionList executions, ProxyRequestHandler handler, ILogService log, ITraceFeed trace,
-        IApiMonitorStore monitor, IProxyProtocol protocol, ProxyEndpoint endpoint)
+        IApiMonitorStore monitor, IProxyProtocol protocol, ProxyEndpoint endpoint,
+        Func<ProxyRequestAccepted, Task>? onAccepted = null)
     {
         // Sinh id TRƯỚC prepare — trả X-Request-Id để client đối chiếu với GET /v1/requests (spec §3.6)
-        string id;
-        do
+        string id = ClientKeyItems.RequestIdOf(ctx) ?? RequestId.New();
+        while (queue.Contains(id) || executions.Contains(id))
         {
             id = RequestId.New();
         }
-        while (queue.Contains(id) || executions.Contains(id));
         ctx.Response.Headers["X-Request-Id"] = id;
         ctx.Items[ClientKeyItems.RequestId] = id;
 
@@ -271,6 +274,11 @@ public static class ProxyApp
             Priority: request.Priority,
             Endpoint: endpoint.ToString().ToLowerInvariant(),
             ClientKeyId: ClientKeyItems.IdOf(ctx)));
+        if (onAccepted is not null)
+        {
+            await onAccepted(new ProxyRequestAccepted(prepared.IsStream, request.Model,
+                ClientKeyItems.IdOf(ctx)));
+        }
 
         // Đăng ký SAU Enqueue: dispatcher đã Take thì TryRemove false → serve tự cắt stream (spec §3.4)
         ctx.RequestAborted.Register(() =>
