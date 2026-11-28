@@ -38,6 +38,12 @@ public sealed class GenerationClientRegistry : IDisposable
     private long _admissionOrder;
     private bool _disposed;
 
+    /// <summary>Tạo registry với pipe hiện tại cho fixture hoặc production launcher.</summary>
+    public GenerationClientRegistry(string? currentPipe = null) => CurrentPipe = currentPipe;
+
+    /// <summary>Pipe của generation hiện tại.</summary>
+    public string? CurrentPipe { get; }
+
     /// <summary>Generation đang nhận public requests.</summary>
     public GenerationClient Current
     {

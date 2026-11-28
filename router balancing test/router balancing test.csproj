@@ -65,6 +65,7 @@
     <Compile Include="..\RouterBalancing.Updater\AppDirProcessKiller.cs" Link="Update\AppDirProcessKiller.cs" />
     <Compile Include="..\RouterBalancing.Updater\RestartManager.cs" Link="Update\RestartManager.cs" />
     <Compile Include="..\RouterBalancing.Updater\LockDiagnostics.cs" Link="Update\LockDiagnostics.cs" />
+    <Compile Include="..\router-balancing\Services\SocketOwnerProxyHost.cs" Link="SocketOwner\SocketOwnerProxyHost.cs" />
   </ItemGroup>
 
 </Project>

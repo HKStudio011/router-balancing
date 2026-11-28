@@ -11,6 +11,8 @@ service KeeperControlService {
   rpc OpenIngress(HandoffCommand) returns (GenerationStatus);
   rpc CloseIngress(HandoffCommand) returns (GenerationStatus);
   rpc GetStatus(StatusRequest) returns (GenerationStatus);
+  rpc ListQueued(StatusRequest) returns (QueuedList);
+  rpc GetQueued(QueuedLookup) returns (QueuedReply);
   rpc TrySeal(HandoffCommand) returns (SealResponse);
   rpc Activate(ActivateRequest) returns (GenerationStatus);
   rpc Reactivate(HandoffCommand) returns (GenerationStatus);
@@ -18,6 +20,21 @@ service KeeperControlService {
   rpc InvalidateConfiguration(ConfigurationRevision) returns (Acknowledgement);
   rpc WatchEvents(EventsRequest) returns (stream KeeperEvent);
   rpc Shutdown(HandoffCommand) returns (Acknowledgement);
+}
+
+message QueuedLookup {
+  string request_id = 1;
+}
+
+message QueuedReply {
+  string id = 1;
+  string model = 2;
+  RequestPriority priority = 3;
+  bool found = 4;
+}
+
+message QueuedList {
+  repeated QueuedReply requests = 1;
 }
 
 message HandshakeRequest {

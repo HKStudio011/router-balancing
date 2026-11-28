@@ -100,6 +100,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\src\RouterBalancing.Core\RouterBalancing.Core.csproj" />
+        <ProjectReference Include="..\src\RouterBalancing.SocketOwner\RouterBalancing.SocketOwner.csproj" />
     </ItemGroup>
 
 </Project>

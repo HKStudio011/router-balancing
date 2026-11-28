@@ -2,6 +2,7 @@ using RouterBalancing.Core.Security;
 
 namespace router_balancing_test.Services;
 
+[Collection("SingleInstance")]
 public class SingleInstanceGuardTests : IDisposable
 {
     public SingleInstanceGuardTests() => SingleInstanceGuard.Release();

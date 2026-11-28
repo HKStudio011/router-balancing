@@ -1,48 +1,68 @@
 namespace RouterBalancing.Core.Security;
 
-/// <summary>
-/// Chặn mở app lần 2: named mutex giữ nguyên qua vòng đời process;
-/// instance thứ 2 nhận false và thoát — tránh 2 Kestrel giành port/tray trùng.
-/// </summary>
+/// <summary>Vai trò cần single-instance riêng; Keeper generations không dùng mutex này.</summary>
+public enum AgentRole
+{
+    /// <summary>Legacy single-process app.</summary>
+    LegacyApp,
+
+    /// <summary>MAUI UI.</summary>
+    Ui,
+
+    /// <summary>Socket Owner ổn định.</summary>
+    SocketOwner,
+}
+
+/// <summary>Named mutex theo role, cho phép UI + Socket Owner + nhiều Keeper generations.</summary>
 public static class SingleInstanceGuard
 {
-    // DEBUG: mutex tên riêng — instance debug chạy song song app Release đã cài
-    // (mỗi bên giữ mutex của mình, không Environment.Exit oan)
 #if DEBUG
     private const string MutexName = "router-balancing-single-instance-debug";
 #else
     private const string MutexName = "router-balancing-single-instance";
 #endif
-    private static Mutex? _mutex;
+    private static readonly Dictionary<AgentRole, Mutex> Mutexes = [];
     private static readonly object Sync = new();
 
-    /// <summary>True nếu đây là instance đầu tiên; false nếu mutex đã tồn tại (instance khác).</summary>
-    public static bool TryAcquire()
+    /// <summary>True nếu role này là instance đầu tiên; false nếu mutex role đã tồn tại.</summary>
+    public static bool TryAcquire(AgentRole role = AgentRole.LegacyApp)
     {
         lock (Sync)
         {
-            if (_mutex is not null) return false;
-
-            // initiallyOwned=false: chỉ giữ quyền sở hữu object mutex, không cần lock tức thì
-            var mutex = new Mutex(initiallyOwned: false, MutexName, out var createdNew);
+            if (Mutexes.ContainsKey(role)) return false;
+            var suffix = role switch
+            {
+                AgentRole.Ui => "-ui",
+                AgentRole.SocketOwner => "-owner",
+                _ => string.Empty,
+            };
+            var mutex = new Mutex(initiallyOwned: false, MutexName + suffix, out var createdNew);
             if (!createdNew)
             {
                 mutex.Dispose();
                 return false;
             }
-            // Giữ reference tĩnh — nếu để GC thu, mutex bị giải và instance khác vào được
-            _mutex = mutex;
+            Mutexes[role] = mutex;
             return true;
         }
     }
 
-    /// <summary>Giải mutex — chỉ dùng trong test.</summary>
+    /// <summary>Giải mutex của một role.</summary>
+    public static void Release(AgentRole role)
+    {
+        lock (Sync)
+        {
+            if (Mutexes.Remove(role, out var mutex)) mutex.Dispose();
+        }
+    }
+
+    /// <summary>Giải toàn bộ role mutex — dùng trong test.</summary>
     public static void Release()
     {
         lock (Sync)
         {
-            _mutex?.Dispose();
-            _mutex = null;
+            foreach (var mutex in Mutexes.Values) mutex.Dispose();
+            Mutexes.Clear();
         }
     }
 }

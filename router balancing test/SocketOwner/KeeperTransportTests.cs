@@ -135,7 +135,6 @@ internal sealed class ProbeRequestService : KeeperRequestService.KeeperRequestSe
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Probe request {request.RequestId}: {ex}");
             throw;
         }
     }
