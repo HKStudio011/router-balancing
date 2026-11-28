@@ -1,5 +1,7 @@
 using Grpc.Net.Client;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.SocketOwner.Handoff;
+using RouterBalancing.SocketOwner.Requests;
 
 namespace RouterBalancing.SocketOwner.Generations;
 
@@ -35,13 +37,28 @@ public sealed class GenerationClientRegistry : IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<Guid, GenerationClient> _generations = [];
+    private readonly Dictionary<Guid, HoldingCapacityLimiter> _holdingCapacities = [];
+    private readonly int _holdingRequestLimit;
+    private readonly long _holdingBufferedByteLimit;
     private GenerationClient? _current;
     private GenerationClient? _ingress;
     private long _admissionOrder;
     private bool _disposed;
 
-    /// <summary>Tạo registry với pipe hiện tại cho fixture hoặc production launcher.</summary>
-    public GenerationClientRegistry(string? currentPipe = null) => CurrentPipe = currentPipe;
+    /// <summary>Tạo registry với pipe hiện tại và giới hạn Holding hữu hạn.</summary>
+    public GenerationClientRegistry(string? currentPipe = null,
+        int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
+        long holdingBufferedByteLimit = HoldingCapacityLimiter.MaxBufferedBytes)
+    {
+        if (holdingRequestLimit <= 0) throw new ArgumentOutOfRangeException(nameof(holdingRequestLimit));
+        if (holdingBufferedByteLimit <= 0) throw new ArgumentOutOfRangeException(nameof(holdingBufferedByteLimit));
+        CurrentPipe = currentPipe;
+        _holdingRequestLimit = holdingRequestLimit;
+        _holdingBufferedByteLimit = holdingBufferedByteLimit;
+    }
+
+    /// <summary>Ownership registry dùng chung cho request controls và controlled rollback.</summary>
+    public ClientExchangeRegistry Exchanges { get; } = new();
 
     /// <summary>Pipe của generation hiện tại.</summary>
     public string? CurrentPipe { get; }
@@ -75,10 +92,33 @@ public sealed class GenerationClientRegistry : IDisposable
                 : throw new InvalidOperationException($"Generation {generationId} is not registered.");
     }
 
-    /// <summary>Chuyển ingress sang generation mới mà không đổi dispatch owner.</summary>
-    public void SetIngress(Guid generationId)
+    /// <summary>Chuyển ingress nguyên tử; new Holding nhận một capacity limiter riêng.</summary>
+    public void SetIngress(Guid generationId, bool holding = false)
     {
-        lock (_sync) _ingress = Get(generationId);
+        lock (_sync)
+        {
+            var generation = Get(generationId);
+            if (holding)
+                _holdingCapacities[generationId] = new HoldingCapacityLimiter(
+                    _holdingRequestLimit, _holdingBufferedByteLimit);
+            else
+                _holdingCapacities.Remove(generationId);
+            _ingress = generation;
+        }
+    }
+
+    /// <summary>Chọn generation, reserve Holding capacity và cấp admission order như một operation.</summary>
+    public GenerationAdmission Admit(long bodyBytes)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_sync)
+        {
+            var generation = _ingress ?? Current;
+            _holdingCapacities.TryGetValue(generation.Id, out var capacity);
+            capacity?.TryAcquire(bodyBytes);
+            var order = checked((ulong)++_admissionOrder);
+            return new GenerationAdmission(generation, order, capacity, bodyBytes);
+        }
     }
 
     /// <summary>Chuyển dispatch lease sang generation mới.</summary>
@@ -87,12 +127,19 @@ public sealed class GenerationClientRegistry : IDisposable
         lock (_sync) _current = Get(generationId);
     }
 
+    /// <summary>Chỉ bỏ Holding cap cho admission mới sau khi new đã acknowledge Active.</summary>
+    public void MarkActive(Guid generationId)
+    {
+        lock (_sync) _holdingCapacities.Remove(generationId);
+    }
+
     /// <summary>Retire và dispose generation sau khi đã sealed.</summary>
     public void Retire(Guid generationId)
     {
         lock (_sync)
         {
             if (_generations.Remove(generationId, out var generation)) generation.Dispose();
+            _holdingCapacities.Remove(generationId);
             if (_current?.Id == generationId) _current = null;
             if (_ingress?.Id == generationId) _ingress = null;
         }
@@ -145,6 +192,7 @@ public sealed class GenerationClientRegistry : IDisposable
             _disposed = true;
             foreach (var generation in _generations.Values) generation.Dispose();
             _generations.Clear();
+            _holdingCapacities.Clear();
             _current = null;
             _ingress = null;
         }

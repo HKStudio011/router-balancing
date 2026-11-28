@@ -9,14 +9,16 @@ public sealed class KeeperLifecycle
     private readonly IRequestQueue _queue;
     private readonly IExecutionList _executions;
     private readonly ResponseFinalizationTracker _responseTracker;
+    private readonly KeeperDispatchGate _dispatchGate;
 
-    /// <summary>Tạo lifecycle với queue/execution và response finalization tracker.</summary>
+    /// <summary>Tạo lifecycle với queue/execution, response tracker và dispatch fence.</summary>
     public KeeperLifecycle(IRequestQueue queue, IExecutionList executions,
-        ResponseFinalizationTracker? responseTracker = null)
+        ResponseFinalizationTracker? responseTracker = null, KeeperDispatchGate? dispatchGate = null)
     {
         _queue = queue;
         _executions = executions;
         _responseTracker = responseTracker ?? new ResponseFinalizationTracker();
+        _dispatchGate = dispatchGate ?? new KeeperDispatchGate(new DrainGate());
     }
 
     /// <summary>Trạng thái hiện tại.</summary>
@@ -34,6 +36,7 @@ public sealed class KeeperLifecycle
         State = GenerationStatus.Types.State.HoldingStandby;
         ReadyForIngress = true;
         DispatchAllowed = false;
+        _dispatchGate.Hold();
     }
 
     /// <summary>Mở ingress ở Holding, vẫn không có dispatch authority.</summary>
@@ -42,6 +45,7 @@ public sealed class KeeperLifecycle
         State = GenerationStatus.Types.State.HoldingIngress;
         ReadyForIngress = true;
         DispatchAllowed = false;
+        _dispatchGate.Hold();
         return Task.FromResult(GetStatus(command.GenerationId));
     }
 
@@ -51,6 +55,7 @@ public sealed class KeeperLifecycle
         State = GenerationStatus.Types.State.DrainingIngress;
         ReadyForIngress = false;
         DispatchAllowed = true;
+        _dispatchGate.Allow();
         return Task.FromResult(GetStatus(command.GenerationId));
     }
 
@@ -60,6 +65,7 @@ public sealed class KeeperLifecycle
         State = GenerationStatus.Types.State.Active;
         ReadyForIngress = true;
         DispatchAllowed = true;
+        _dispatchGate.Allow();
     }
 
     /// <summary>Cho phép old generation quay lại Active khi rollback trước commit.</summary>
@@ -83,6 +89,7 @@ public sealed class KeeperLifecycle
         {
             State = GenerationStatus.Types.State.Sealed;
             DispatchAllowed = false;
+            _dispatchGate.Hold();
         }
 
         return Task.FromResult(new SealResponse

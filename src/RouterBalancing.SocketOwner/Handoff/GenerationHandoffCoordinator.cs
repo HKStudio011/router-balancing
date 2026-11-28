@@ -30,8 +30,11 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         var newGeneration = registry.Get(session.NewGenerationId);
         var oldGeneration = registry.Get(session.OldGenerationId);
         var command = Command(session, session.NewGenerationId.ToString());
-        await newGeneration.Control.OpenIngressAsync(command);
-        registry.SetIngress(session.NewGenerationId);
+        var status = await newGeneration.Control.OpenIngressAsync(command);
+        if (status.State != GenerationStatus.Types.State.HoldingIngress
+            || !status.ReadyForIngress || status.DispatchAllowed)
+            throw new InvalidOperationException("New generation is not ready for Holding ingress.");
+        registry.SetIngress(session.NewGenerationId, holding: true);
         command.GenerationId = session.OldGenerationId.ToString();
         await oldGeneration.Control.CloseIngressAsync(command);
         session.BeginIngressCutover();
@@ -62,6 +65,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             OldDrainCertificate = seal.Certificate,
             ActivationRevision = command.CommandRevision,
         });
+        registry.MarkActive(session.NewGenerationId);
 
         command.GenerationId = session.OldGenerationId.ToString();
         await oldGeneration.Control.ShutdownAsync(command);

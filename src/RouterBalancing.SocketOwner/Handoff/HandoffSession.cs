@@ -133,6 +133,39 @@ public sealed class HandoffSession
         State = HandoffLifecycleState.RollingBack;
     }
 
+    /// <summary>Kết thúc controlled rollback sau khi toàn bộ request đủ điều kiện đã được reassign.</summary>
+    public void CompleteRollback()
+    {
+        EnsureState(HandoffLifecycleState.RollingBack);
+        State = HandoffLifecycleState.Aborted;
+    }
+
+    /// <summary>Fail closed khi request/dispatch state không đủ bằng chứng để replay.</summary>
+    public void RequireRecovery(string reason)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(reason);
+        FailureReason = reason;
+        State = HandoffLifecycleState.RecoveryRequired;
+    }
+
+    /// <summary>Reconcile missing activation ack bằng trạng thái authoritative của new generation.</summary>
+    public void ReconcileActivation(Contracts.Keeper.V1.GenerationStatus newStatus)
+    {
+        ArgumentNullException.ThrowIfNull(newStatus);
+        EnsureState(HandoffLifecycleState.Completing);
+        if (ActivationCommittedAt is null)
+            throw new InvalidOperationException("Activation has not been committed.");
+        if (newStatus.GenerationId != NewGenerationId.ToString()
+            || newStatus.State != Contracts.Keeper.V1.GenerationStatus.Types.State.Active
+            || !newStatus.DispatchAllowed)
+        {
+            RequireRecovery("Activation outcome could not be confirmed from the new generation.");
+            return;
+        }
+
+        Complete();
+    }
+
     private void EnsureState(HandoffLifecycleState expected)
     {
         if (State != expected)

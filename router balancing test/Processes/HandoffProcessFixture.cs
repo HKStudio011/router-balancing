@@ -32,7 +32,8 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly DpapiSecretProtector _protector = new();
     private readonly List<WebApplication> _apps = [];
 
-    internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream)
+    internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
+        int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests)
     {
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
@@ -41,7 +42,7 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         _settings = new AppSettingsService(factory);
         _log = new LogService(factory);
         _clientKeys = new ClientKeyService(factory);
-        Registry = new GenerationClientRegistry();
+        Registry = new GenerationClientRegistry(holdingRequestLimit: holdingRequestLimit);
         Coordinator = new GenerationHandoffCoordinator(Registry);
     }
 

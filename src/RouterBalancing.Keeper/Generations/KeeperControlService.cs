@@ -17,11 +17,12 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
     public KeeperControlService(IRequestQueue queue, IExecutionList executions,
-        ResponseFinalizationTracker responseTracker, IHostApplicationLifetime lifetime)
+        ResponseFinalizationTracker responseTracker, DrainGate drainGate, IHostApplicationLifetime lifetime)
     {
         _queue = queue;
         _lifetime = lifetime;
-        _lifecycle = new KeeperLifecycle(queue, executions, responseTracker);
+        _lifecycle = new KeeperLifecycle(queue, executions, responseTracker,
+            new KeeperDispatchGate(drainGate));
         _lifecycle.Activate();
     }
 

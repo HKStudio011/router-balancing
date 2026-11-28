@@ -133,7 +133,7 @@ internal sealed class ProbeRequestService : KeeperRequestService.KeeperRequestSe
         {
             await ExecuteCore(request, responseStream, context);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             throw;
         }

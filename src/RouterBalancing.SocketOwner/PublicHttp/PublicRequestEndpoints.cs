@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.SocketOwner.Requests;
 
 namespace RouterBalancing.SocketOwner.PublicHttp;
 
@@ -89,32 +90,40 @@ public static class PublicRequestEndpoints
             return;
         }
 
-        var generation = registry.Ingress;
-        var requestId = NewRequestId();
-        var envelope = new RequestEnvelope
-        {
-            ProtocolMajor = 1,
-            RequestId = requestId,
-            GenerationId = generation.Id.ToString(),
-            OwnershipRevision = 0,
-            InternalAttempt = 1,
-            Endpoint = endpoint,
-            Body = ByteString.CopyFrom(buffer.ToArray()),
-            Priority = ParsePriority(context.Request.Headers["X-Priority"].ToString()),
-            AdmissionOrder = registry.NextAdmissionOrder(),
-            EverDispatched = false,
-        };
-        foreach (var header in context.Request.Headers)
-        {
-            if (PublicHeaderAllowlist.Contains(header.Key))
-                envelope.PublicHeaders.Add(header.Key, header.Value.ToString());
-        }
-
-        context.Response.Headers["X-Request-Id"] = requestId;
-        context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
         var state = new PublicResponseState();
+        GenerationAdmission? admission = null;
+        ClientExchange? exchange = null;
         try
         {
+            admission = registry.Admit(buffer.Length);
+            var generation = admission.Generation;
+            var requestId = NewRequestId();
+            exchange = new ClientExchange(requestId, generation.Id, endpoint, buffer.ToArray(),
+                ParsePriority(context.Request.Headers["X-Priority"].ToString()),
+                admission.AdmissionOrder, DateTimeOffset.UtcNow);
+            exchange.StartInternalAttempt();
+            registry.Exchanges.Register(exchange);
+            var envelope = new RequestEnvelope
+            {
+                ProtocolMajor = 1,
+                RequestId = exchange.RequestId,
+                GenerationId = exchange.GenerationId.ToString(),
+                OwnershipRevision = exchange.OwnershipRevision,
+                InternalAttempt = exchange.InternalAttempt,
+                Endpoint = exchange.Endpoint,
+                Body = ByteString.CopyFrom(exchange.Body),
+                Priority = exchange.Priority,
+                AdmissionOrder = exchange.AdmissionOrder,
+                EverDispatched = exchange.EverDispatched,
+            };
+            foreach (var header in context.Request.Headers)
+            {
+                if (PublicHeaderAllowlist.Contains(header.Key))
+                    envelope.PublicHeaders.Add(header.Key, header.Value.ToString());
+            }
+
+            context.Response.Headers["X-Request-Id"] = requestId;
+            context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
             var call = generation.Requests.Execute(envelope, cancellationToken: context.RequestAborted);
             Task<bool>? moveNext = null;
             while (!state.Terminal)
@@ -131,9 +140,16 @@ public static class PublicRequestEndpoints
                 moveNext = null;
                 var frame = call.ResponseStream.Current;
                 if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.Accepted)
+                {
+                    exchange.Accept(frame.Accepted.IsStream);
                     await PublicResponseMapper.AcceptAsync(context, frame.Accepted, state);
+                }
                 else
+                {
+                    if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.ResponseStarted)
+                        exchange.MarkResponseStarted();
                     await PublicResponseMapper.WriteFrameAsync(context, frame, state);
+                }
             }
         }
         catch (RpcException ex)
@@ -141,12 +157,17 @@ public static class PublicRequestEndpoints
             if (!state.Started)
                 await WriteErrorAsync(context, MapStatus(ex.StatusCode), ex.Status.Detail);
         }
+        finally
+        {
+            if (exchange is not null) registry.Exchanges.Remove(exchange);
+            admission?.Dispose();
+        }
     }
 
     private static int MapStatus(StatusCode status) => status switch
     {
         StatusCode.InvalidArgument => 400,
-        StatusCode.ResourceExhausted => 413,
+        StatusCode.ResourceExhausted => 429,
         StatusCode.Unauthenticated => 401,
         StatusCode.PermissionDenied => 403,
         StatusCode.NotFound => 404,
@@ -166,6 +187,8 @@ public static class PublicRequestEndpoints
     private static async Task WriteErrorAsync(HttpContext context, int status, string message)
     {
         context.Response.StatusCode = status;
+        if (status == StatusCodes.Status429TooManyRequests)
+            context.Response.Headers.RetryAfter = "1";
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(JsonSerializer.Serialize(new
         {
