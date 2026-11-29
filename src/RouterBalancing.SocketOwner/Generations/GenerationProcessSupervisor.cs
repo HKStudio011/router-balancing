@@ -31,6 +31,33 @@ public static class GenerationProcessSupervisor
             DateTime.UtcNow.Ticks, startInfo);
     }
 
+    /// <summary>Start process và trao bootstrap qua stdin rồi đóng input; capability không vào command line.</summary>
+    public static async Task<GenerationProcessHandle> StartAsync(GenerationLaunch launch)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        var process = Process.Start(launch.StartInfo)
+            ?? throw new InvalidOperationException("Keeper process could not be started.");
+        try
+        {
+            await WriteBootstrapAsync(process.StandardInput.BaseStream, launch);
+            process.StandardInput.Close();
+            return new GenerationProcessHandle(launch.GenerationId, process);
+        }
+        catch
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Process đã exit sau bootstrap failure.
+            }
+            process.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Ghi bootstrap dưới dạng JSON vào stdin; không log capability.</summary>
     public static async Task WriteBootstrapAsync(Stream input, GenerationLaunch launch)
     {

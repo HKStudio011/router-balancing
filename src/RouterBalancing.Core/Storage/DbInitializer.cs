@@ -13,6 +13,15 @@ public static class DbInitializer
     // Spec §2: identifier ≤50 ký tự — SQLite không enforce HasMaxLength(50) nên phải cắt ngay khi backfill.
     private const int MaxIdentifierLength = 50;
 
+    /// <summary>Handoff chỉ chạy khi hai generations cùng expand-only schema major.</summary>
+    public static void EnsureHandoffSchemaCompatible(int currentMajor, int requiredMajor)
+    {
+        if (currentMajor <= 0 || requiredMajor <= 0)
+            throw new ArgumentOutOfRangeException(nameof(currentMajor));
+        if (currentMajor != requiredMajor)
+            throw new InvalidOperationException("Breaking schema changes require the maintenance update flow.");
+    }
+
     /// <summary>Tạo factory theo đường dẫn chuẩn rồi migrate — tiện cho app startup.</summary>
     /// <param name="legacyKeyProtector">Cần để giải mã apiKey cũ trong settings sang bảng ClientKeys.</param>
     public static void Initialize(ISecretProtector? legacyKeyProtector = null)

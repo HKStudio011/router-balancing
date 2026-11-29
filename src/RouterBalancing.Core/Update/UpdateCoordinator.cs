@@ -33,7 +33,7 @@ public interface IAppShutdown
 }
 
 /// <summary>
-/// Orchestrator luồng cập nhật (spec §6.2/§7): tải zip → chờ in-flight drain về 0
+/// LEGACY-ONLY orchestrator (spec §6.2/§7): tải zip → chờ in-flight drain về 0
 /// (dispatcher đã ngưng nhận request mới qua <see cref="DrainGate"/>) → ghi queue-snapshot
 /// → khởi chạy updater → thoát app. Mọi nhánh huỷ/thất bại đều gọi
 /// <see cref="DrainGate.CancelDrain"/> để dispatcher không bao giờ park vĩnh viễn.

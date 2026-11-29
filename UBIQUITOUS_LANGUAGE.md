@@ -53,6 +53,19 @@ Dùng đúng các thuật ngữ dưới đây trong code, UI, test và tài li�
 | **Outbound proxy** | HTTP proxy dùng để gửi request ra ngoài, gán theo Provider/Account. | Proxy, upstream proxy |
 | **Cooldown** | Trạng thái tạm thời không dùng một **Outbound proxy** sau lỗi; UI hiện viền đứt + đếm ngược. | Down, ban, circuit open |
 
+## Generational update
+
+| Term | Definition | Aliases to avoid |
+| --- | --- | --- |
+| **Socket Owner** | Process ổn định sở hữu public connections, request ownership registry, ingress pointer và dispatch lease. | Connection proxy, UI host |
+| **Keeper generation** | Một headless Keeper có runtime `GenerationId` riêng, sở hữu queue/execution/response production của request được gán. | App instance, worker version |
+| **Holding** | Trạng thái new generation nhận/validate/enqueue/cancel/priority nhưng chưa được dispatch hoặc tạo upstream side effect. | Paused, draining |
+| **DrainingIngress** | Trạng thái old generation không nhận request mới nhưng vẫn dispatch queue hiện có tới quiescent. | Holding, stopped |
+| **Drain certificate** | Bằng chứng old đã quiescent tại serialized point, gắn đúng handoff/epoch/generation/revision. | Drain flag, empty queue |
+| **EverDispatched** | Bất biến `false → true` tại first dispatch commit; không reset khi park/requeue/reassign. | Queue-resident flag, retry count |
+| **Controlled rollback** | Withdraw và reassign chỉ request Pending có `EverDispatched=false` trước activation commit; unknown state phải `RecoveryRequired`. | Restore, replay, surrogate restore |
+| **Immutable generation** | App/Keeper payload tại `Generations/<release-id>` có manifest/hash và không bị overwrite khi stage/activate/cleanup release khác. | In-place update, flat update |
+
 ## Relationships
 
 - Một **Provider** sở hữu 1..N **ProviderAccount**; mỗi **ProviderAccount** thuộc đúng một **Provider**.

@@ -193,7 +193,7 @@ router balancing test/
 - `dotnet test "router balancing test/router balancing test.csproj" --nologo`
 - Real-process handoff suite và packaging suite trong `quickstart.md`.
 
-**Baseline note:** Lần baseline đầu trong worktree dừng trước test cases bằng Microsoft Testing Platform handshake mismatch (exit 1). Cần rerun isolated và phân biệt runner collision/environment issue trước implementation; không coi đây là test pass hoặc product test failure.
+**Verification note:** Baseline handshake mismatch được tách khỏi product failures; direct Microsoft Testing Platform runner là command chuẩn của feature này. Kết quả cuối và các giới hạn evidence được ghi trong `verification.md`.
 
 ## Complexity Tracking
 

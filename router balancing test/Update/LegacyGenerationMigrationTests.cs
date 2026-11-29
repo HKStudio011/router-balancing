@@ -1,0 +1,82 @@
+using RouterBalancing.Updater;
+
+namespace router_balancing_test.Update;
+
+/// <summary>Kiểm tra bridge từ flat legacy layout sang stable Owner/keeper layout.</summary>
+public sealed class LegacyGenerationMigrationTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "rb-migration-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Migration_StartsOwnerBeforeRepointingStableLauncher()
+    {
+        var legacy = CreateLegacy();
+        var coordinator = CreateCoordinator();
+        var calls = new List<string>();
+
+        await coordinator.MigrateAsync(
+            () => { calls.Add("owner"); return Task.CompletedTask; },
+            path => { calls.Add("repoint:" + path); return Task.CompletedTask; },
+            path => { calls.Add("rollback:" + path); return Task.CompletedTask; });
+
+        Assert.Equal(LegacyMigrationState.Completed, coordinator.State);
+        Assert.Equal("owner", calls[0]);
+        Assert.StartsWith("repoint:", calls[1]);
+        Assert.Equal("legacy", File.ReadAllText(legacy));
+        Assert.DoesNotContain(calls, call => call.StartsWith("rollback:"));
+    }
+
+    [Fact]
+    public async Task FailureBeforeActivation_KeepsLegacyLauncherAndPayload()
+    {
+        var legacy = CreateLegacy();
+        var coordinator = CreateCoordinator();
+        var repointed = false;
+        var rolledBack = false;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.MigrateAsync(
+            () => throw new InvalidOperationException("start failed"),
+            path => { repointed = true; return Task.CompletedTask; },
+            path => { rolledBack = true; return Task.CompletedTask; }));
+
+        Assert.Equal(LegacyMigrationState.RolledBack, coordinator.State);
+        Assert.False(repointed);
+        Assert.True(rolledBack);
+        Assert.Equal("legacy", File.ReadAllText(legacy));
+    }
+
+    [Fact]
+    public async Task RepointFailure_RestoresLegacyLauncherOffline()
+    {
+        CreateLegacy();
+        var coordinator = CreateCoordinator();
+        var stableLauncher = Path.Combine(_root, "router-balancing.exe");
+        File.WriteAllText(stableLauncher, "new-owner");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.MigrateAsync(
+            () => Task.CompletedTask,
+            path => throw new InvalidOperationException("repoint failed"),
+            path => { File.Copy(path, stableLauncher, overwrite: true); return Task.CompletedTask; }));
+
+        Assert.Equal(LegacyMigrationState.RolledBack, coordinator.State);
+        Assert.Equal("legacy", File.ReadAllText(stableLauncher));
+    }
+
+    private string CreateLegacy()
+    {
+        Directory.CreateDirectory(_root);
+        var legacyDirectory = Path.Combine(_root, "legacy");
+        Directory.CreateDirectory(legacyDirectory);
+        var executable = Path.Combine(legacyDirectory, "router-balancing.exe");
+        File.WriteAllText(executable, "legacy");
+        return executable;
+    }
+
+    private LegacyMigrationCoordinator CreateCoordinator() => new(
+        Path.Combine(_root, "legacy"), Path.Combine(_root, "legacy", "router-balancing.exe"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+}

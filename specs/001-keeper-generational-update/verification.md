@@ -1,0 +1,70 @@
+# Verification — Keeper Generational Update
+
+Ngày chạy: 2026-11-29. Worktree: `feat/keeper-generational-update`.
+
+## Build và full regression
+
+| Command | Exit | Kết quả |
+|---|---:|---|
+| `dotnet build router-balancing/router-balancing.csproj -f net10.0-windows10.0.19041.0 --nologo -v q` | 0 | 0 warnings, 0 errors |
+| `dotnet build src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
+| `dotnet build src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
+| `dotnet build RouterBalancing.Updater/RouterBalancing.Updater.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
+| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1698 passed, 0 failed, 0 skipped** (1m33s) |
+
+Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1698/1698 là kết quả được chấp nhận.
+
+## Focused acceptance evidence
+
+| Suite | Kết quả | Oracle chính |
+|---|---:|---|
+| `HandoffContinuityTests` | 2/2 | old stream + old queued hoàn tất trước new dispatch; cùng public connection |
+| `HandoffRollbackTests` | 10/10 | withdrawn request quay về old trên cùng response; ABA/unknown/dispatched không replay |
+| `GenerationSealTests` | 3/3 | response finalization gate, queued-work gate, missing activation ack reconcile forward |
+| `IngressCutoverTests` | 2/2 | single handoff, old-first barrier và observability counters |
+| `RequestControlOwnershipTests` | 4/4 | Holding cancel/priority, stale owner, active public abort |
+| `InternalAuthorizationTests` | 5/5 | unary/streaming capability, generation/role policy, log redaction |
+| `OwnerControlRelayTests` + `UiConfigurationParityTests` | 3/3 | aggregate queue/status, generation-tagged events, SQLite WAL writers |
+| `HoldingCapacityTests` | 5/5 | 256 queued requests, request 257/byte caps, public `503 + Retry-After` ở cap=2 |
+| `GenerationPackageTests` | 10/10 | manifest/hash/signature, traversal/symlink, immutable rename, journal, schema gate, broker |
+| `GenerationLifetimeTests` | 2/2 | stable launcher, registered process identity, unrelated process không bị kill |
+| `LegacyGenerationMigrationTests` | 3/3 | start-before-repoint, pre-activation failure, offline launcher rollback |
+| `QueueSnapshotRestorerTests` | 10/10 | legacy-only restore vẫn giữ behavior cũ |
+
+### Connection identity
+
+Continuity test được chạy với `RB_HANDOFF_EVIDENCE` và ghi file `continuity.json`:
+
+```json
+{"oldConnection":"0HNQE25M8H5GB","afterConnection":"0HNQE25M8H5GB","oldUpstreamCalls":2,"newUpstreamCalls":1}
+```
+
+Cùng một Kestrel `X-Connection-Id` tồn tại trước/sau handoff; không client retry. Full matrix khác ghi old=2, new=2, distinct request IDs=4 và `MaxActive=1` giữa hai fake upstreams.
+
+### Holding capacity
+
+- 256 `Execute` calls được Keeper accept thật và `GenerationStatus.PendingCount == 256`; `newUpstream.Calls == 0`.
+- Limiter unit test reject request 257 và phần body vượt tổng 256 MiB; mỗi message tối đa 32 MiB.
+- Public admission với cap=2 reject request thứ ba bằng `503 + Retry-After` và hai request đã nhận không bị đóng/dispatch sớm.
+- Public 256-stream test không được dùng làm evidence cuối vì nó đo giới hạn client/server sockets và gây starvation; không được tính là pass.
+
+### Activation/recovery journal
+
+`MissingActivationAck_ReconcilesForwardFromCommittedJournal` dùng server interceptor: Keeper đổi Active rồi làm mất ack. Owner đã ghi commit trước RPC, đọc `GetStatus(new)` và hoàn tất `Committed`; không reactivate/replay old.
+
+## Package smoke và hashes
+
+Publish script chạy hai lần với release IDs `smoke-a` và `smoke-b` từ pre-published test payloads. Hash của `smoke-a` trước và sau khi stage `smoke-b` không đổi:
+
+| File | SHA-256 trước = sau |
+|---|---|
+| `App/router-balancing.exe` | `12BB0AC7918717F34179751D007E9CE4D4DC3D7C58E51B0D9060CDEFA67EF11E` |
+| `Keeper/RouterBalancing.Keeper.exe` | `7C0252193848FCB44EEDC9BD23265F9423149DC08B111D3781DBDED27AC7EEBF` |
+| `bundle.json` | `B7BD7F19609584EE0ABA03DA8F5BE3A031FBEE476724FD22EB8E91AEBB4975AB` |
+
+## Phạm vi và giới hạn evidence
+
+- Handoff fixtures dùng thật Kestrel, HTTP connections và gRPC/named-pipe channels nhưng host trong test process. OS process continuity đã được chứng minh riêng ở throwaway spike (`spike-results.md`); chúng không được trình bày như cùng một coverage.
+- `GenerationLifetimeTests` start/stop tiến trình `pwsh` thật để kiểm tra registered identity và unrelated process; không giả định đó là Keeper smoke test.
+- Chưa chạy lại bằng actual released legacy binaries hoặc fault-inject disk-full vật lý. Bridge behavior được test bằng legacy executable sentinel và fault injection trước activation/repoint. Không ghi SC-001 cho lần migration đầu.
+- Không có real LLM/provider quota hoặc production `%AppData%/router-balancing` nào bị dùng.

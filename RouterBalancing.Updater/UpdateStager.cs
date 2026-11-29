@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.Updater;
 
@@ -12,6 +13,60 @@ namespace RouterBalancing.Updater;
 /// </summary>
 internal static class UpdateStager
 {
+    /// <summary>Trích vào unique directory, chặn traversal/reparse-point trước khi ghi payload.</summary>
+    internal static string ExtractToUniqueStaging(string zipPath, string stagingParent)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(zipPath);
+        ArgumentException.ThrowIfNullOrEmpty(stagingParent);
+        var parent = Path.GetFullPath(stagingParent);
+        Directory.CreateDirectory(parent);
+        var staging = Path.Combine(parent, ".staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            foreach (var entry in archive.Entries)
+            {
+                var attributes = unchecked((uint)entry.ExternalAttributes);
+                if ((attributes & 0xF0000000) == 0xA0000000)
+                    throw new InvalidDataException("Generation archive contains a symbolic link.");
+                var entryPath = entry.FullName.TrimEnd('/', '\\');
+                if (entryPath.Length == 0) continue;
+                var destination = GenerationBundleManifestLoader.SafePayloadPath(staging, entryPath);
+                if (string.IsNullOrEmpty(entry.Name))
+                {
+                    Directory.CreateDirectory(destination);
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                entry.ExtractToFile(destination, overwrite: false);
+            }
+            return staging;
+        }
+        catch
+        {
+            try { Directory.Delete(staging, recursive: true); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>Validate rồi atomic rename vào Generations/&lt;release-id&gt;; không overwrite release cũ.</summary>
+    internal static string CommitGeneration(string stagingDirectory, string generationsRoot, string releaseId)
+    {
+        GenerationBundleManifestLoader.ValidateReleaseId(releaseId);
+        var staging = Path.GetFullPath(stagingDirectory);
+        var root = Path.GetFullPath(generationsRoot);
+        if (!string.Equals(Path.GetPathRoot(staging), Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Generation staging must be on the same volume.");
+        var final = GenerationBundleManifestLoader.SafePayloadPath(root, releaseId);
+        if (Directory.Exists(final) || File.Exists(final))
+            throw new InvalidDataException("Generation release already exists and is immutable.");
+        GenerationPackageValidator.Validate(staging, releaseId, "win-x64");
+        Directory.CreateDirectory(root);
+        Directory.Move(staging, final);
+        return final;
+    }
+
     /// <summary>Thư mục staging chung dưới %TEMP% — dọn sạch bản cũ trước khi trích.</summary>
     internal static string ExtractToStaging(string zipPath)
     {

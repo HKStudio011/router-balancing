@@ -161,10 +161,11 @@ public sealed class GenerationClientRegistry : IDisposable
     }
 
     /// <summary>Handshake, validate rồi activate generation duy nhất.</summary>
-    public async Task RegisterAsync(Guid generationId, string pipeName)
+    public async Task RegisterAsync(Guid generationId, string pipeName, string? capability = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var channel = KeeperChannelFactory.Create(pipeName);
+        var channel = KeeperChannelFactory.Create(pipeName, capability,
+            capability is null ? null : generationId);
         var candidate = new GenerationClient(generationId, channel);
         try
         {

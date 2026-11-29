@@ -63,6 +63,17 @@ public sealed class HandoffContinuityTests
         var after = await afterTask;
         Assert.Equal(oldConnection, after.Headers.GetValues("X-Connection-Id").Single());
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        var evidencePath = Environment.GetEnvironmentVariable("RB_HANDOFF_EVIDENCE");
+        if (!string.IsNullOrEmpty(evidencePath))
+        {
+            await File.WriteAllTextAsync(evidencePath, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                oldConnection,
+                afterConnection = after.Headers.GetValues("X-Connection-Id").Single(),
+                oldUpstreamCalls = oldUpstream.Calls,
+                newUpstreamCalls = newUpstream.Calls,
+            }));
+        }
     }
 
     [Fact]

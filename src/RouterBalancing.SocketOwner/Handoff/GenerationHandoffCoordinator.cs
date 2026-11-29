@@ -4,7 +4,8 @@ using RouterBalancing.SocketOwner.Generations;
 namespace RouterBalancing.SocketOwner.Handoff;
 
 /// <summary>Điều phối old/new generation qua prepare, ingress cutover, seal và activation.</summary>
-public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry)
+public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry,
+    HandoffJournal? journal = null)
 {
     private HandoffSession? _session;
     private ulong _epoch;
@@ -56,21 +57,41 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             Guid.Parse(seal.Certificate.GenerationId), seal.Certificate.SealedEpoch,
             seal.Certificate.CertificateRevision));
         session.CommitActivation();
+        journal?.Record(session);
         registry.SetDispatchOwner(session.NewGenerationId);
         command.GenerationId = session.NewGenerationId.ToString();
         command.CommandRevision++;
-        await newGeneration.Control.ActivateAsync(new ActivateRequest
+        try
         {
-            Command = command,
-            OldDrainCertificate = seal.Certificate,
-            ActivationRevision = command.CommandRevision,
-        });
-        registry.MarkActive(session.NewGenerationId);
+            await newGeneration.Control.ActivateAsync(new ActivateRequest
+            {
+                Command = command,
+                OldDrainCertificate = seal.Certificate,
+                ActivationRevision = command.CommandRevision,
+            });
+        }
+        catch (Grpc.Core.RpcException)
+        {
+            var status = await newGeneration.Control.GetStatusAsync(new StatusRequest
+            {
+                GenerationId = session.NewGenerationId.ToString(),
+            });
+            session.ReconcileActivation(status);
+            if (session.State == HandoffLifecycleState.RecoveryRequired)
+                throw new InvalidOperationException(session.FailureReason);
+        }
+        await CompleteActivationAsync(session);
+    }
 
-        command.GenerationId = session.OldGenerationId.ToString();
+    private async Task CompleteActivationAsync(HandoffSession session)
+    {
+        registry.MarkActive(session.NewGenerationId);
+        var oldGeneration = registry.Get(session.OldGenerationId);
+        var command = Command(session, session.OldGenerationId.ToString());
         await oldGeneration.Control.ShutdownAsync(command);
         registry.Retire(session.OldGenerationId);
-        session.Complete();
+        if (session.State != HandoffLifecycleState.Committed) session.Complete();
+        journal?.Record(session);
     }
 
     /// <summary>Rút Pending khỏi new, tăng ownership revision và reactivate old trước commit.</summary>

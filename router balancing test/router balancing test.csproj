@@ -65,7 +65,13 @@
     <Compile Include="..\RouterBalancing.Updater\AppDirProcessKiller.cs" Link="Update\AppDirProcessKiller.cs" />
     <Compile Include="..\RouterBalancing.Updater\RestartManager.cs" Link="Update\RestartManager.cs" />
     <Compile Include="..\RouterBalancing.Updater\LockDiagnostics.cs" Link="Update\LockDiagnostics.cs" />
+    <Compile Include="..\RouterBalancing.Updater\GenerationPackageValidator.cs" Link="Update\GenerationPackageValidator.cs" />
+    <Compile Include="..\RouterBalancing.Updater\UnelevatedUpdateBroker.cs" Link="Update\UnelevatedUpdateBroker.cs" />
+    <Compile Include="..\RouterBalancing.Updater\GenerationInstallJournal.cs" Link="Update\GenerationInstallJournal.cs" />
+    <Compile Include="..\RouterBalancing.Updater\LegacyMigrationCoordinator.cs" Link="Update\LegacyMigrationCoordinator.cs" />
+    <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
     <Compile Include="..\router-balancing\Services\SocketOwnerProxyHost.cs" Link="SocketOwner\SocketOwnerProxyHost.cs" />
+    <Compile Include="..\router-balancing\Platforms\Windows\StartupRegistration.cs" Link="Update\StartupRegistration.cs" />
   </ItemGroup>
 
 </Project>

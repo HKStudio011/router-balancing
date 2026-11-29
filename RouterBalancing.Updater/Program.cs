@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using RouterBalancing.Updater;
 
+if (args.Length > 0 && args[0] == "--generation")
+    return RunGeneration(args);
+
 if (args is not ["--zip", _, "--pid", _, "--app-dir", _])
 {
     Console.Error.WriteLine("Usage: RouterBalancing.Updater --zip <zip-path> --pid <parent-pid> --app-dir <app-directory>");
@@ -103,6 +106,33 @@ finally
     if (stagingDir is not null && Directory.Exists(stagingDir))
     {
         try { Directory.Delete(stagingDir, recursive: true); } catch { }
+    }
+}
+
+/// <summary>Generation mode chỉ verify/stage/rename; unelevated broker quyết định Owner prepare.</summary>
+static int RunGeneration(string[] args)
+{
+    try
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var index = 1; index < args.Length; index += 2)
+        {
+            if (index + 1 >= args.Length) throw new ArgumentException("Generation arguments are incomplete.");
+            values.Add(args[index], args[index + 1]);
+        }
+        string Required(string name) => values.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value)
+            ? value : throw new ArgumentException($"Missing {name} argument.");
+        var zip = Required("--zip");
+        GenerationPackageValidator.ValidateSignature(zip, Required("--signature"), Required("--public-key"));
+        var staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
+        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), Required("--release-id"));
+        Console.WriteLine(final);
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Generation staging failed: {ex.Message}");
+        return 1;
     }
 }
 

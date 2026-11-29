@@ -1,3 +1,5 @@
+using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -31,10 +33,15 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly ClientKeyService _clientKeys;
     private readonly DpapiSecretProtector _protector = new();
     private readonly List<WebApplication> _apps = [];
+    private readonly bool _failNewActivationAck;
+    private readonly bool _useHttp2;
 
     internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
-        int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests)
+        int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
+        bool failNewActivationAck = false, bool useHttp2 = false)
     {
+        _failNewActivationAck = failNewActivationAck;
+        _useHttp2 = useHttp2;
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
         DbInitializer.Initialize(_db.CreateFactory());
@@ -43,13 +50,15 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         _log = new LogService(factory);
         _clientKeys = new ClientKeyService(factory);
         Registry = new GenerationClientRegistry(holdingRequestLimit: holdingRequestLimit);
-        Coordinator = new GenerationHandoffCoordinator(Registry);
+        HandoffJournalPath = _db.DbPath + ".handoff.json";
+        Coordinator = new GenerationHandoffCoordinator(Registry, new HandoffJournal(HandoffJournalPath));
     }
 
     internal GatedUpstream OldUpstream { get; }
     internal GatedUpstream NewUpstream { get; }
     internal GenerationClientRegistry Registry { get; }
     internal GenerationHandoffCoordinator Coordinator { get; }
+    internal string HandoffJournalPath { get; }
     internal Guid OldGenerationId { get; } = Guid.NewGuid();
     internal Guid NewGenerationId { get; } = Guid.NewGuid();
     internal string OldPipe { get; } = Guid.NewGuid().ToString("N");
@@ -89,13 +98,20 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
 
         var ownerBuilder = WebApplication.CreateSlimBuilder();
         ownerBuilder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(FreePort(),
-            listen => listen.Protocols = HttpProtocols.Http1AndHttp2));
+            listen => listen.Protocols = _useHttp2 ? HttpProtocols.Http2 : HttpProtocols.Http1AndHttp2));
         ownerBuilder.Logging.ClearProviders();
         var owner = ownerBuilder.Build();
         PublicRequestEndpoints.Map(owner, Registry);
         await owner.StartAsync();
         _apps.Add(owner);
-        Client = new HttpClient { BaseAddress = new Uri(owner.Urls.First()) };
+        Client = _useHttp2
+            ? new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true })
+            {
+                BaseAddress = new Uri(owner.Urls.First()),
+                DefaultRequestVersion = System.Net.HttpVersion.Version20,
+                DefaultVersionPolicy = System.Net.Http.HttpVersionPolicy.RequestVersionExact,
+            }
+            : new HttpClient { BaseAddress = new Uri(owner.Urls.First()) };
         StreamClient = new HttpClient(new HttpClientHandler { MaxConnectionsPerServer = 1 })
         {
             BaseAddress = new Uri(owner.Urls.First()),
@@ -106,6 +122,11 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     {
         var builder = WebApplication.CreateSlimBuilder();
         KeeperGrpcHost.ConfigureBuilder(builder, pipe);
+        if (_failNewActivationAck && pipe == NewPipe)
+        {
+            builder.Services.AddSingleton<ActivationAckFailureInterceptor>();
+            builder.Services.AddGrpc(options => options.Interceptors.Add<ActivationAckFailureInterceptor>());
+        }
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IAppSettingsService>(_settings);
         builder.Services.AddSingleton<ILogService>(_log);
@@ -141,5 +162,18 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         _log.Dispose();
         _settings.Dispose();
         _db.Dispose();
+        if (File.Exists(HandoffJournalPath)) File.Delete(HandoffJournalPath);
+    }
+}
+
+internal sealed class ActivationAckFailureInterceptor : Interceptor
+{
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
+        ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        var response = await continuation(request, context);
+        if (context.Method.EndsWith("/Activate", StringComparison.Ordinal))
+            throw new RpcException(new Status(StatusCode.Unavailable, "Simulated activation ack loss."));
+        return response;
     }
 }

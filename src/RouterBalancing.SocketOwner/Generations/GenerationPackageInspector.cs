@@ -1,0 +1,35 @@
+using System.Security.Cryptography;
+using RouterBalancing.Contracts.Generations;
+
+namespace RouterBalancing.SocketOwner.Generations;
+
+/// <summary>Owner độc lập revalidate package signature, final path và payload trước launch.</summary>
+public static class GenerationPackageInspector
+{
+    /// <summary>Validate final immutable path, ECDSA package signature và mọi file hash.</summary>
+    public static GenerationBundleManifest Validate(string finalDirectory, string generationsRoot,
+        string expectedReleaseId, string packagePath, string signaturePath, string publicKeyBase64)
+    {
+        GenerationBundleManifestLoader.ValidateReleaseId(expectedReleaseId);
+        var root = Path.GetFullPath(generationsRoot);
+        var expected = Path.GetFullPath(Path.Combine(root, expectedReleaseId));
+        if (!string.Equals(Path.GetFullPath(finalDirectory), expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Generation final path is outside the immutable layout.");
+        _ = GenerationBundleManifestLoader.SafePayloadPath(root, expectedReleaseId);
+        if (!File.Exists(packagePath) || !File.Exists(signaturePath))
+            throw new InvalidDataException("Generation package or signature is missing.");
+        try
+        {
+            var signature = Convert.FromBase64String(File.ReadAllText(signaturePath).Trim());
+            using var key = ECDsa.Create();
+            key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeyBase64), out _);
+            if (!key.VerifyHash(SHA256.HashData(File.ReadAllBytes(packagePath)), signature))
+                throw new InvalidDataException("Generation package signature is invalid.");
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
+            throw new InvalidDataException("Generation package signature is invalid.", ex);
+        }
+        return GenerationBundleManifestLoader.LoadAndValidate(finalDirectory, expectedReleaseId, "win-x64");
+    }
+}

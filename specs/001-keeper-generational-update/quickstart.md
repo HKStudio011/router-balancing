@@ -88,9 +88,9 @@ Suite phải bao phủ ma trận sau.
 
 ### C. Backpressure và capacity
 
-1. Giữ 256 requests trong G2 Holding.
+1. Giữ 256 requests trong G2 Holding qua Keeper transport.
 2. Kiểm tra tất cả thực sự nằm trong bounded Keeper queue, không tích vô hình trong transport.
-3. Gửi request 257 và một request làm vượt 256 MiB tổng bodies.
+3. Kiểm tra request 257 ở limiter và public overflow ở cap nhỏ để tránh biến acceptance test thành socket-exhaustion test.
 4. Pause public reader khi fake provider tạo nhiều frames, sau đó resume.
 
 Expected:

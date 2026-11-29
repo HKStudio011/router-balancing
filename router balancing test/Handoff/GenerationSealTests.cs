@@ -1,6 +1,7 @@
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Keeper.Generations;
+using RouterBalancing.SocketOwner.Handoff;
 using CoreEngine = RouterBalancing.Core.Engine;
 
 namespace router_balancing_test.Handoff;
@@ -47,6 +48,28 @@ public sealed class GenerationSealTests
 
         Assert.False(result.Sealed);
         Assert.Equal(GenerationStatus.Types.State.DrainingIngress, lifecycle.State);
+    }
+
+    [Fact]
+    public async Task MissingActivationAck_ReconcilesForwardFromCommittedJournal()
+    {
+        var oldUpstream = new router_balancing_test.Keeper.GatedUpstream();
+        var newUpstream = new router_balancing_test.Keeper.GatedUpstream();
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            oldUpstream, newUpstream, failNewActivationAck: true);
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+
+        await fixture.Coordinator.ActivateAsync();
+
+        Assert.Equal(HandoffLifecycleState.Committed, fixture.Coordinator.Current!.State);
+        Assert.Equal(fixture.NewGenerationId, fixture.Registry.Current.Id);
+        var status = await fixture.Registry.Current.Control.GetStatusAsync(new StatusRequest
+        {
+            GenerationId = fixture.NewGenerationId.ToString(),
+        });
+        Assert.True(status.DispatchAllowed);
+        Assert.Contains("Committed", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
     }
 
     private static HandoffCommand Command() => new()

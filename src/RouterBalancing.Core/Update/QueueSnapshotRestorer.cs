@@ -7,7 +7,7 @@ using RouterBalancing.Core.Logging;
 namespace RouterBalancing.Core.Update;
 
 /// <summary>
-/// Khôi phục <c>queue-snapshot.json</c> (được <see cref="QueueSnapshotStore"/> ghi trước khi
+/// LEGACY-ONLY: khôi phục <c>queue-snapshot.json</c> (được <see cref="QueueSnapshotStore"/> ghi trước khi
 /// app restart cài update) vào pipeline dispatcher khi proxy khởi động (spec §8) — request
 /// chưa dispatch sống sót qua restart, client retry không mất. Không có file → noop; mọi file
 /// đã thấy LUÔN bị xoá sau khi xử lý (kể cả corrupt/version lạ/lỗi bất ngờ) và

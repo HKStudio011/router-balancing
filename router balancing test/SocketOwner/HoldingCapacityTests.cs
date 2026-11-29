@@ -64,6 +64,45 @@ public sealed class HoldingCapacityTests
     }
 
     [Fact]
+    public async Task KeeperTransport_Accepts256HoldingRequestsWithoutDispatch()
+    {
+        var newUpstream = new GatedUpstream();
+        await using var fixture = new HandoffProcessFixture(new GatedUpstream(), newUpstream);
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        var keeper = fixture.Registry.Get(fixture.NewGenerationId).Requests;
+        var calls = Enumerable.Range(1, HoldingCapacityLimiter.MaxRequests)
+            .Select(index => keeper.Execute(new RouterBalancing.Contracts.Keeper.V1.RequestEnvelope
+            {
+                ProtocolMajor = 1,
+                RequestId = $"holding-{index}",
+                GenerationId = fixture.NewGenerationId.ToString(),
+                InternalAttempt = 1,
+                Endpoint = RouterBalancing.Contracts.Keeper.V1.ProxyEndpoint.Chat,
+                Priority = RouterBalancing.Contracts.Keeper.V1.RequestPriority.Normal,
+                AdmissionOrder = (ulong)index,
+                Body = Google.Protobuf.ByteString.CopyFromUtf8(
+                    "{\"model\":\"m1\",\"messages\":[{\"role\":\"user\"}],\"stream\":true}"),
+            })).ToArray();
+        foreach (var call in calls)
+        {
+            Assert.True(await call.ResponseStream.MoveNext());
+            Assert.Equal(RouterBalancing.Contracts.Keeper.V1.ResponseFrame.PayloadOneofCase.Accepted,
+                call.ResponseStream.Current.PayloadCase);
+        }
+
+        var status = await fixture.Registry.Get(fixture.NewGenerationId).Control.GetStatusAsync(
+            new RouterBalancing.Contracts.Keeper.V1.StatusRequest
+            {
+                GenerationId = fixture.NewGenerationId.ToString(),
+            });
+
+        Assert.Equal(HoldingCapacityLimiter.MaxRequests, status.PendingCount);
+        Assert.Equal(0, newUpstream.Calls);
+        foreach (var call in calls) call.Dispose();
+    }
+
+    [Fact]
     public void Release_RestoresCapacityWithoutGoingNegative()
     {
         var limiter = new HoldingCapacityLimiter();
