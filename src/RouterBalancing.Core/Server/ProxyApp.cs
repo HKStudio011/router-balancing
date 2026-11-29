@@ -217,7 +217,8 @@ public static class ProxyApp
     internal static async Task RunQueueFirstAsync(HttpContext ctx, IRequestQueue queue,
         IExecutionList executions, ProxyRequestHandler handler, ILogService log, ITraceFeed trace,
         IApiMonitorStore monitor, IProxyProtocol protocol, ProxyEndpoint endpoint,
-        Func<ProxyRequestAccepted, Task>? onAccepted = null)
+        Func<ProxyRequestAccepted, Task>? onAccepted = null,
+        Action<ProxyRequest>? configureRequest = null)
     {
         // Sinh id TRƯỚC prepare — trả X-Request-Id để client đối chiếu với GET /v1/requests (spec §3.6)
         string id = ClientKeyItems.RequestIdOf(ctx) ?? RequestId.New();
@@ -235,6 +236,7 @@ public static class ProxyApp
         var priority = RequestPriorityParser.Parse(ctx.Request.Headers["X-Priority"].ToString());
         var request = new ProxyRequest(id, priority, prepared.ModelId, prepared.Body, ctx,
             endpoint);
+        configureRequest?.Invoke(request);
 
         // Pipe PHẢI vào Items TRƯỚC Enqueue (spec §2.3, two-writer): slot trống thì
         // dispatcher có thể serve ngay — nếu key chưa publish, handler 2xx write thẳng

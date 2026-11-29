@@ -36,6 +36,9 @@ public enum ClientExchangeState
 /// </summary>
 public sealed class ClientExchange
 {
+    private readonly object _sync = new();
+    private TaskCompletionSource _reassigned = NewReassignmentSignal();
+
     /// <summary>Tạo exchange ở trạng thái Submitting với ownership revision đầu tiên.</summary>
     public ClientExchange(string requestId, Guid generationId, ProxyEndpoint endpoint, byte[] body,
         RequestPriority priority, ulong admissionOrder, DateTimeOffset createdAt)
@@ -77,6 +80,10 @@ public sealed class ClientExchange
 
     /// <summary>Thứ tự nhận request dùng khi merge queue sau rollback.</summary>
     public ulong AdmissionOrder { get; }
+
+    /// <summary>Public headers được allowlist, cần giữ nguyên khi controlled rollback submit lại.</summary>
+    public IDictionary<string, string> PublicHeaders { get; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Chế độ stream sau khi Keeper validate; null khi chưa biết.</summary>
     public bool? IsStream { get; private set; }
@@ -133,20 +140,46 @@ public sealed class ClientExchange
         if (State != ClientExchangeState.Pending || EverDispatched)
             throw new InvalidOperationException("Only a pending, never-dispatched request can be reassigned.");
 
-        GenerationId = targetGenerationId;
-        checked { OwnershipRevision++; }
-        State = ClientExchangeState.Transferring;
+        lock (_sync)
+        {
+            GenerationId = targetGenerationId;
+            checked { OwnershipRevision++; }
+            State = ClientExchangeState.Transferring;
+        }
     }
 
     /// <summary>Tăng transport attempt cho lần Execute mới.</summary>
     public void StartInternalAttempt()
     {
-        if (State != ClientExchangeState.Submitting && State != ClientExchangeState.Transferring)
-            throw new InvalidOperationException("A new internal attempt requires a submitting or transferring request.");
+        TaskCompletionSource? completed = null;
+        lock (_sync)
+        {
+            if (State != ClientExchangeState.Submitting && State != ClientExchangeState.Transferring)
+                throw new InvalidOperationException("A new internal attempt requires a submitting or transferring request.");
 
-        checked { InternalAttempt++; }
-        State = ClientExchangeState.Submitting;
+            var wasTransferring = State == ClientExchangeState.Transferring;
+            checked { InternalAttempt++; }
+            State = ClientExchangeState.Submitting;
+            if (wasTransferring)
+            {
+                completed = _reassigned;
+                _reassigned = NewReassignmentSignal();
+            }
+        }
+        completed?.TrySetResult();
     }
+
+    /// <summary>Chờ ownership revision đổi; return ngay nếu rollback đã commit trước khi waiter đăng ký.</summary>
+    public Task WaitForReassignmentAsync(ulong previousRevision, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+            return OwnershipRevision != previousRevision
+                ? Task.CompletedTask
+                : _reassigned.Task.WaitAsync(cancellationToken);
+    }
+
+    private static TaskCompletionSource NewReassignmentSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private void EnsureState(ClientExchangeState expected)
     {

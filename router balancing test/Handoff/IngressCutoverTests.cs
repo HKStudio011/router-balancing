@@ -1,6 +1,8 @@
 using System.Text;
 using router_balancing_test.Keeper;
 using router_balancing_test.Processes;
+using RouterBalancing.SocketOwner.ControlPlane;
+using RouterBalancing.Contracts.Keeper.V1;
 
 namespace router_balancing_test.Handoff;
 
@@ -32,6 +34,14 @@ public sealed class IngressCutoverTests
         await Task.WhenAny(newUpstream.Entered, WaitForNewPendingAsync(fixture));
 
         Assert.Equal(0, newUpstream.Calls);
+        var control = new OwnerControlService(fixture.Registry, fixture.Coordinator);
+        var snapshot = await control.GetHandoffAsync();
+        Assert.Equal(fixture.Coordinator.Current!.HandoffId, snapshot.HandoffId);
+        Assert.Equal(fixture.OldGenerationId, snapshot.DispatchOwnerGenerationId);
+        Assert.Equal(GenerationStatus.Types.State.DrainingIngress, snapshot.Old.State);
+        Assert.Equal(GenerationStatus.Types.State.HoldingIngress, snapshot.New.State);
+        Assert.Equal(1, snapshot.New.HoldingRequestCount);
+        Assert.True(snapshot.New.HoldingBufferedBytes > 0);
         oldUpstream.Release();
         await oldStream;
         await ActivateWhenReadyAsync(fixture);

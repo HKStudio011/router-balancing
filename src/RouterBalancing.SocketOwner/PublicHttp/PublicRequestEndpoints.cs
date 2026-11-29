@@ -103,24 +103,12 @@ public static class PublicRequestEndpoints
                 admission.AdmissionOrder, DateTimeOffset.UtcNow);
             exchange.StartInternalAttempt();
             registry.Exchanges.Register(exchange);
-            var envelope = new RequestEnvelope
-            {
-                ProtocolMajor = 1,
-                RequestId = exchange.RequestId,
-                GenerationId = exchange.GenerationId.ToString(),
-                OwnershipRevision = exchange.OwnershipRevision,
-                InternalAttempt = exchange.InternalAttempt,
-                Endpoint = exchange.Endpoint,
-                Body = ByteString.CopyFrom(exchange.Body),
-                Priority = exchange.Priority,
-                AdmissionOrder = exchange.AdmissionOrder,
-                EverDispatched = exchange.EverDispatched,
-            };
             foreach (var header in context.Request.Headers)
             {
                 if (PublicHeaderAllowlist.Contains(header.Key))
-                    envelope.PublicHeaders.Add(header.Key, header.Value.ToString());
+                    exchange.PublicHeaders[header.Key] = header.Value.ToString();
             }
+            var envelope = CreateEnvelope(exchange);
 
             context.Response.Headers["X-Request-Id"] = requestId;
             context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
@@ -139,6 +127,23 @@ public static class PublicRequestEndpoints
                 if (!await moveNext) break;
                 moveNext = null;
                 var frame = call.ResponseStream.Current;
+                if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.Terminal
+                    && frame.Terminal.FailureKind == "withdrawn")
+                {
+                    await exchange.WaitForReassignmentAsync(frame.OwnershipRevision,
+                        context.RequestAborted);
+                    if (exchange.GenerationId == generation.Id
+                        && exchange.OwnershipRevision == frame.OwnershipRevision)
+                        throw new InvalidOperationException("Withdrawal could not be reassigned safely.");
+                    call.Dispose();
+                    generation = registry.Get(exchange.GenerationId);
+                    envelope = CreateEnvelope(exchange);
+                    call = generation.Requests.Execute(envelope,
+                        cancellationToken: context.RequestAborted);
+                    moveNext = null;
+                    state.LastSequence = 0;
+                    continue;
+                }
                 if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.Accepted)
                 {
                     exchange.Accept(frame.Accepted.IsStream);
@@ -164,10 +169,30 @@ public static class PublicRequestEndpoints
         }
     }
 
+    private static RequestEnvelope CreateEnvelope(ClientExchange exchange)
+    {
+        var envelope = new RequestEnvelope
+        {
+            ProtocolMajor = 1,
+            RequestId = exchange.RequestId,
+            GenerationId = exchange.GenerationId.ToString(),
+            OwnershipRevision = exchange.OwnershipRevision,
+            InternalAttempt = exchange.InternalAttempt,
+            Endpoint = exchange.Endpoint,
+            Body = ByteString.CopyFrom(exchange.Body),
+            Priority = exchange.Priority,
+            AdmissionOrder = exchange.AdmissionOrder,
+            EverDispatched = exchange.EverDispatched,
+        };
+        foreach (var header in exchange.PublicHeaders)
+            envelope.PublicHeaders.Add(header.Key, header.Value);
+        return envelope;
+    }
+
     private static int MapStatus(StatusCode status) => status switch
     {
         StatusCode.InvalidArgument => 400,
-        StatusCode.ResourceExhausted => 429,
+        StatusCode.ResourceExhausted => 503,
         StatusCode.Unauthenticated => 401,
         StatusCode.PermissionDenied => 403,
         StatusCode.NotFound => 404,
@@ -187,7 +212,7 @@ public static class PublicRequestEndpoints
     private static async Task WriteErrorAsync(HttpContext context, int status, string message)
     {
         context.Response.StatusCode = status;
-        if (status == StatusCodes.Status429TooManyRequests)
+        if (status == StatusCodes.Status503ServiceUnavailable)
             context.Response.Headers.RetryAfter = "1";
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(JsonSerializer.Serialize(new

@@ -37,6 +37,11 @@ public static class PublicResponseMapper
         ArgumentNullException.ThrowIfNull(accepted);
         ArgumentNullException.ThrowIfNull(state);
         if (!accepted.IsStream) return;
+        if (state.Started)
+        {
+            state.IsStream = true;
+            return; // Controlled rollback nhận Accepted lần nữa trên cùng public response.
+        }
 
         state.IsStream = true;
         context.Response.StatusCode = 200;

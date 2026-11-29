@@ -25,6 +25,7 @@ public sealed class KeeperRequestService(
     ITraceFeed trace,
     IApiMonitorStore monitor,
     ResponseFinalizationTracker responseTracker,
+    KeeperPendingRequestRegistry pendingRequests,
     ClientKeyAuthCache authCache,
     IClientKeyRateLimiter rateLimiter,
     IClientKeyService clientKeys,
@@ -114,17 +115,22 @@ public sealed class KeeperRequestService(
                 ProxyProtocols.For(coreEndpoint), coreEndpoint,
                 async accepted =>
                 {
+                    pendingRequests.Register(request);
                     await frameBody.WriteAcceptedAsync(accepted);
-                });
+                },
+                queued => queued.AdmissionOrder = request.AdmissionOrder);
         });
         try
         {
             var middleware = new ApiKeyMiddleware(next, authCache, rateLimiter, clientKeys, log);
             await middleware.InvokeAsync(context);
-            await frameBody.CompleteAsync(cancellationToken.IsCancellationRequested);
+            var withdrawn = pendingRequests.ConsumeWithdrawal(request.RequestId);
+            await frameBody.CompleteAsync(cancellationToken.IsCancellationRequested,
+                withdrawn ? "withdrawn" : string.Empty);
         }
         finally
         {
+            pendingRequests.Remove(request.RequestId);
             responseTracker.Decrement();
         }
     }
@@ -167,9 +173,10 @@ internal sealed class FrameResponseBody : Stream
         });
     }
 
-    internal async Task CompleteAsync(bool cancelled)
+    internal async Task CompleteAsync(bool cancelled, string failureKind = "")
     {
-        await EnsureResponseStartedAsync();
+        if (failureKind != "withdrawn" || _responseStarted)
+            await EnsureResponseStartedAsync();
         await WriteFrameAsync(new ResponseFrame
         {
             Terminal = new Terminal
@@ -180,6 +187,7 @@ internal sealed class FrameResponseBody : Stream
                 Status = _context.Response.StatusCode,
                 ContentType = _context.Response.ContentType ?? string.Empty,
                 ErrorBody = ByteString.CopyFromUtf8(_request.RequestId),
+                FailureKind = failureKind,
             },
         });
     }

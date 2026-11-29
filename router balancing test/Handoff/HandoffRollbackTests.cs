@@ -1,6 +1,14 @@
+using Grpc.Core;
+using Microsoft.AspNetCore.Http;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Core.Engine;
+using RouterBalancing.Keeper.Generations;
+using RouterBalancing.Keeper.Requests;
 using RouterBalancing.SocketOwner.Handoff;
 using RouterBalancing.SocketOwner.Requests;
+using CoreEngine = RouterBalancing.Core.Engine;
+using KeeperContracts = RouterBalancing.Contracts.Keeper.V1;
+using router_balancing_test.Keeper;
 
 namespace router_balancing_test.Handoff;
 
@@ -111,6 +119,116 @@ public sealed class HandoffRollbackTests
         Assert.Equal(HandoffLifecycleState.Committed, session.State);
     }
 
+    [Fact]
+    public async Task WithdrawPending_ReturnsOnlyNeverDispatchedEnvelopeAndFencesSource()
+    {
+        using var db = new TestDb();
+        var queue = new RequestQueue();
+        var lifecycle = new KeeperLifecycle(queue, new ExecutionList(db.CreateFactory()));
+        lifecycle.StartStandby();
+        await lifecycle.OpenIngress(Command("new"));
+        var queued = new ProxyRequest("req-1", CoreEngine.RequestPriority.High, "m1", [1],
+            new DefaultHttpContext()) { AdmissionOrder = 42 };
+        queue.Enqueue(queued);
+        var pending = new KeeperPendingRequestRegistry();
+        pending.Register(Envelope("req-1", "new", 42));
+
+        var withdrawn = await lifecycle.WithdrawPending(Command("new"), pending);
+
+        Assert.Single(withdrawn.Requests);
+        Assert.Equal(42UL, withdrawn.Requests[0].AdmissionOrder);
+        Assert.Empty(queue.Snapshot());
+        Assert.False(lifecycle.DispatchAllowed);
+        Assert.Equal(GenerationStatus.Types.State.Faulted, lifecycle.State);
+        Assert.True(queued.Completion.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task WithdrawPending_DispatchedParkedRequest_FailsClosedWithoutReplay()
+    {
+        using var db = new TestDb();
+        var queue = new RequestQueue();
+        var lifecycle = new KeeperLifecycle(queue, new ExecutionList(db.CreateFactory()));
+        lifecycle.StartStandby();
+        await lifecycle.OpenIngress(Command("new"));
+        var queued = new ProxyRequest("req-1", CoreEngine.RequestPriority.Normal, "m1", [1],
+            new DefaultHttpContext()) { AdmissionOrder = 42 };
+        queued.MarkDispatched();
+        queued.MarkParked();
+        queue.Enqueue(queued);
+        var pending = new KeeperPendingRequestRegistry();
+        pending.Register(Envelope("req-1", "new", 42));
+
+        var error = await Assert.ThrowsAsync<RpcException>(() =>
+            lifecycle.WithdrawPending(Command("new"), pending));
+
+        Assert.Equal(StatusCode.FailedPrecondition, error.StatusCode);
+        Assert.Single(queue.Snapshot());
+        Assert.False(lifecycle.DispatchAllowed);
+    }
+
+    [Fact]
+    public void QueueMerge_UsesOriginalAdmissionOrderWithinSamePriority()
+    {
+        var queue = new RequestQueue();
+        var olderAdmission = new ProxyRequest("returned", CoreEngine.RequestPriority.Normal, "m1", [1],
+            new DefaultHttpContext()) { AdmissionOrder = 10 };
+        var laterAdmission = new ProxyRequest("existing", CoreEngine.RequestPriority.Normal, "m1", [1],
+            new DefaultHttpContext()) { AdmissionOrder = 20 };
+
+        queue.Enqueue(laterAdmission);
+        queue.Enqueue(olderAdmission);
+
+        Assert.Equal(["returned", "existing"], queue.Snapshot().Select(request => request.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task ControlledRollback_RealProcess_CompletesOnOriginalPublicResponse()
+    {
+        var oldUpstream = new GatedUpstream();
+        var newUpstream = new GatedUpstream();
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            oldUpstream, newUpstream);
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        var response = await fixture.StreamClient.SendAsync(new HttpRequestMessage(HttpMethod.Post,
+            "/v1/chat/completions")
+        {
+            Content = new StringContent(
+                "{\"model\":\"m1\",\"messages\":[{\"role\":\"user\"}],\"stream\":true}",
+                System.Text.Encoding.UTF8, "application/json"),
+        }, HttpCompletionOption.ResponseHeadersRead);
+
+        await fixture.Coordinator.RollbackAsync();
+        oldUpstream.Release();
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("{\"x\":1}", body);
+        Assert.Equal(1, oldUpstream.Calls);
+        Assert.Equal(0, newUpstream.Calls);
+        Assert.Equal(HandoffLifecycleState.Aborted, fixture.Coordinator.Current!.State);
+    }
+
+    private static HandoffCommand Command(string generation) => new()
+    {
+        HandoffId = Guid.NewGuid().ToString(),
+        HandoffEpoch = 7,
+        GenerationId = generation,
+        CommandRevision = 1,
+    };
+
+    private static RequestEnvelope Envelope(string requestId, string generation, ulong admissionOrder) => new()
+    {
+        ProtocolMajor = 1,
+        RequestId = requestId,
+        GenerationId = generation,
+        InternalAttempt = 1,
+        Endpoint = KeeperContracts.ProxyEndpoint.Chat,
+        Priority = KeeperContracts.RequestPriority.Normal,
+        AdmissionOrder = admissionOrder,
+    };
+
     private static (HandoffSession Session, ClientExchangeRegistry Registry, ClientExchange Exchange)
         CreatePendingExchange()
     {
@@ -119,8 +237,8 @@ public sealed class HandoffRollbackTests
         var session = new HandoffSession(Guid.NewGuid(), 7, oldGenerationId, newGenerationId);
         session.MarkReady();
         session.BeginIngressCutover();
-        var exchange = new ClientExchange("req-1", newGenerationId, ProxyEndpoint.Chat, [1, 2, 3],
-            RequestPriority.High, admissionOrder: 42, DateTimeOffset.UtcNow);
+        var exchange = new ClientExchange("req-1", newGenerationId, KeeperContracts.ProxyEndpoint.Chat, [1, 2, 3],
+            KeeperContracts.RequestPriority.High, admissionOrder: 42, DateTimeOffset.UtcNow);
         var registry = new ClientExchangeRegistry();
         registry.Register(exchange);
         return (session, registry, exchange);

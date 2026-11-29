@@ -47,6 +47,9 @@ public sealed class ProxyRequest
     /// <summary>Đích protocol — dispatcher resolve <see cref="ProxyProtocols.For"/> theo giá trị này.</summary>
     public ProxyEndpoint Endpoint { get; }
 
+    /// <summary>Admission order do Socket Owner cấp; 0 với request không đi qua Owner.</summary>
+    public ulong AdmissionOrder { get; set; }
+
     /// <summary>Sequence tăng dần toàn cục — key thứ 2 trong bucket (FIFO theo mức).</summary>
     public long Sequence { get; internal set; }
 

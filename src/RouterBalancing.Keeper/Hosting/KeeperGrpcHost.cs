@@ -36,6 +36,7 @@ public static class KeeperGrpcHost
         });
         builder.Services.AddGrpc(options => options.EnableDetailedErrors = detailedErrors);
         builder.Services.AddSingleton<Generations.ResponseFinalizationTracker>();
+        builder.Services.AddSingleton<Requests.KeeperPendingRequestRegistry>();
         return builder;
     }
 

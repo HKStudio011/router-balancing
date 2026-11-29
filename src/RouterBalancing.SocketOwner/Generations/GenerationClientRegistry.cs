@@ -121,6 +121,15 @@ public sealed class GenerationClientRegistry : IDisposable
         }
     }
 
+    /// <summary>Đọc Holding counters của một generation nếu nó vẫn đang giữ ingress.</summary>
+    public HoldingCapacitySnapshot? GetHoldingCapacity(Guid generationId)
+    {
+        lock (_sync)
+            return _holdingCapacities.TryGetValue(generationId, out var capacity)
+                ? new HoldingCapacitySnapshot(capacity.RequestCount, capacity.BufferedBytes)
+                : null;
+    }
+
     /// <summary>Chuyển dispatch lease sang generation mới.</summary>
     public void SetDispatchOwner(Guid generationId)
     {

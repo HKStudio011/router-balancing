@@ -36,7 +36,21 @@ public sealed class RequestQueue : IRequestQueue
         {
             if (_byId.ContainsKey(request.Id))
                 return false;
-            request.Sequence = ++_sequence;
+            if (request.AdmissionOrder > 0)
+            {
+                if (request.AdmissionOrder > long.MaxValue)
+                    throw new ArgumentOutOfRangeException(nameof(request), "Admission order exceeds the queue sequence range.");
+                var admissionSequence = (long)request.AdmissionOrder;
+                if (_highest.ContainsKey(admissionSequence) || _high.ContainsKey(admissionSequence)
+                    || _normal.ContainsKey(admissionSequence))
+                    return false;
+                request.Sequence = admissionSequence;
+                _sequence = Math.Max(_sequence, admissionSequence);
+            }
+            else
+            {
+                request.Sequence = ++_sequence;
+            }
             request.EnqueuedAt = DateTimeOffset.UtcNow;
             Bucket(request.Priority).Add(request.Sequence, request);
             _byId[request.Id] = request;

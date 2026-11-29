@@ -1,5 +1,7 @@
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Keeper.Requests;
+using Grpc.Core;
 
 namespace RouterBalancing.Keeper.Generations;
 
@@ -105,6 +107,43 @@ public sealed class KeeperLifecycle
             },
             CurrentStatus = GetStatus(command.GenerationId),
         });
+    }
+
+    /// <summary>Fence new Holding và rút nguyên vẹn các request Pending chưa từng dispatch.</summary>
+    public Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
+        KeeperPendingRequestRegistry pendingRequests)
+    {
+        ArgumentNullException.ThrowIfNull(pendingRequests);
+        if (State != GenerationStatus.Types.State.HoldingIngress)
+            throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                "Only a Holding ingress generation can withdraw pending requests."));
+
+        State = GenerationStatus.Types.State.Faulted;
+        ReadyForIngress = false;
+        DispatchAllowed = false;
+        _dispatchGate.Hold();
+        var snapshot = _queue.Snapshot();
+        var envelopes = new List<RequestEnvelope>(snapshot.Count);
+        foreach (var queued in snapshot)
+        {
+            var envelope = pendingRequests.Get(queued.Id);
+            if (envelope is null || queued.EverDispatched || envelope.EverDispatched)
+                throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                    "Withdrawal contains unknown or previously dispatched work."));
+            envelopes.Add(envelope);
+        }
+
+        var response = new WithdrawPendingResponse { WithdrawalRevision = command.CommandRevision };
+        foreach (var queued in snapshot)
+        {
+            if (!_queue.TryRemove(queued.Id, out var removed))
+                throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                    "A queued request changed state during withdrawal."));
+            pendingRequests.MarkWithdrawn(queued.Id);
+            removed.Completion.TrySetResult(new DispatchOutcome.Cancelled());
+            response.Requests.Add(envelopes.First(envelope => envelope.RequestId == queued.Id));
+        }
+        return Task.FromResult(response);
     }
 
     /// <summary>Snapshot queue/execution/response theo lifecycle hiện tại.</summary>

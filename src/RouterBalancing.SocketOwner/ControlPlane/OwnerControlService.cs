@@ -1,11 +1,28 @@
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.SocketOwner.Handoff;
 
 namespace RouterBalancing.SocketOwner.ControlPlane;
 
 /// <summary>Control plane cho UI/updater đọc và điều khiển generation đang đăng ký.</summary>
-public sealed class OwnerControlService(GenerationClientRegistry registry)
+public sealed class OwnerControlService
 {
+    private readonly GenerationClientRegistry registry;
+    private readonly GenerationHandoffCoordinator? coordinator;
+
+    /// <summary>Tạo control service; coordinator bật handoff observability khi có hai generations.</summary>
+    public OwnerControlService(GenerationClientRegistry registry,
+        GenerationHandoffCoordinator? coordinator = null)
+    {
+        this.registry = registry;
+        this.coordinator = coordinator;
+    }
+
+    /// <summary>Đọc snapshot handoff và dispatch lease hiện tại.</summary>
+    public Task<HandoffObservabilitySnapshot> GetHandoffAsync() =>
+        (coordinator ?? throw new InvalidOperationException("No handoff coordinator is configured."))
+        .GetObservabilityAsync();
+
     /// <summary>Đăng ký generation và handshake.</summary>
     public Task RegisterAsync(Guid generationId, string pipeName) => registry.RegisterAsync(generationId, pipeName);
 

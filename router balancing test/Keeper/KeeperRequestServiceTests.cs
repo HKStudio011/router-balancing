@@ -107,6 +107,7 @@ public sealed class KeeperRequestServiceTests : IDisposable
         builder.Services.AddSingleton<IClientKeyService>(_clientKeys);
         ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
         builder.Services.AddSingleton<ResponseFinalizationTracker>();
+        builder.Services.AddSingleton<KeeperPendingRequestRegistry>();
         builder.Services.AddSingleton(upstream);
         builder.Services.AddSingleton<KeeperRequestService>();
         _app = builder.Build();
@@ -139,21 +140,64 @@ internal sealed class GatedUpstream : IUpstreamClient
 {
     private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SharedUpstreamObservation? _observation;
+    private readonly string _generation;
     internal int Calls;
     internal Task Entered => _entered.Task;
     internal void Release() => _release.TrySetResult();
+
+    internal GatedUpstream(SharedUpstreamObservation? observation = null, string generation = "")
+    {
+        _observation = observation;
+        _generation = generation;
+    }
 
     public async Task<HttpResponseMessage> PostAsync(Provider provider, string apiKey, string path,
         byte[] body, string idempotencyKey, CancellationToken ct)
     {
         System.Threading.Interlocked.Increment(ref Calls);
+        _observation?.Enter(_generation, idempotencyKey, Encoding.UTF8.GetString(body));
         _entered.TrySetResult();
-        await _release.Task;
-        return new HttpResponseMessage(HttpStatusCode.OK)
+        try
         {
-            Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
-        };
+            await _release.Task;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
+            };
+        }
+        finally
+        {
+            _observation?.Exit();
+        }
     }
+}
+
+internal sealed class SharedUpstreamObservation
+{
+    private readonly object _sync = new();
+    private readonly List<Entry> _entries = [];
+    private int _active;
+
+    internal int MaxActive { get; private set; }
+    internal IReadOnlyList<Entry> Entries { get { lock (_sync) return _entries.ToList(); } }
+
+    internal void Enter(string generation, string requestId, string body)
+    {
+        lock (_sync)
+        {
+            _active++;
+            MaxActive = Math.Max(MaxActive, _active);
+            _entries.Add(new Entry(generation, requestId, body));
+        }
+    }
+
+    internal void Exit()
+    {
+        lock (_sync) _active--;
+    }
+
+    internal sealed record Entry(string Generation, string RequestId, string Body);
 }
 
 internal sealed class FrameWriter : IServerStreamWriter<ResponseFrame>

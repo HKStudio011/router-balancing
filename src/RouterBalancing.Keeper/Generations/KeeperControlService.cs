@@ -2,6 +2,7 @@ using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Keeper.Requests;
 using KeeperControlGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperControlService;
 using ContractsRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
@@ -14,13 +15,16 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     private readonly IRequestQueue _queue;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly KeeperLifecycle _lifecycle;
+    private readonly KeeperPendingRequestRegistry _pendingRequests;
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
     public KeeperControlService(IRequestQueue queue, IExecutionList executions,
-        ResponseFinalizationTracker responseTracker, DrainGate drainGate, IHostApplicationLifetime lifetime)
+        ResponseFinalizationTracker responseTracker, DrainGate drainGate,
+        KeeperPendingRequestRegistry pendingRequests, IHostApplicationLifetime lifetime)
     {
         _queue = queue;
         _lifetime = lifetime;
+        _pendingRequests = pendingRequests;
         _lifecycle = new KeeperLifecycle(queue, executions, responseTracker,
             new KeeperDispatchGate(drainGate));
         _lifecycle.Activate();
@@ -58,6 +62,10 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         _lifecycle.Activate();
         return Task.FromResult(_lifecycle.GetStatus(request.Command.GenerationId));
     }
+
+    /// <summary>Rút Pending chưa dispatch sau khi đã fence new Holding.</summary>
+    public override Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand request,
+        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests);
 
     /// <summary>Reactivate old khi rollback trước commit.</summary>
     public override Task<GenerationStatus> Reactivate(HandoffCommand request, ServerCallContext context) =>

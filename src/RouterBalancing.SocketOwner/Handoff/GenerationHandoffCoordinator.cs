@@ -73,6 +73,44 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         session.Complete();
     }
 
+    /// <summary>Rút Pending khỏi new, tăng ownership revision và reactivate old trước commit.</summary>
+    public async Task RollbackAsync()
+    {
+        var session = RequireSession();
+        if (session.ActivationCommittedAt is not null)
+            throw new InvalidOperationException("A committed handoff cannot roll back.");
+        var newGeneration = registry.Get(session.NewGenerationId);
+        var oldGeneration = registry.Get(session.OldGenerationId);
+        var command = Command(session, session.NewGenerationId.ToString());
+        var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
+        var rollback = new HandoffRollbackService(registry.Exchanges);
+        rollback.Rollback(session, withdrawn.Requests);
+        if (session.State == HandoffLifecycleState.RecoveryRequired)
+            throw new InvalidOperationException(session.FailureReason);
+
+        command.GenerationId = session.OldGenerationId.ToString();
+        await oldGeneration.Control.ReactivateAsync(command);
+        registry.SetDispatchOwner(session.OldGenerationId);
+        registry.SetIngress(session.OldGenerationId);
+    }
+
+    /// <summary>Đọc lease và counters hiện tại; Holding counts chỉ chứa metadata đã redact.</summary>
+    public async Task<HandoffObservabilitySnapshot> GetObservabilityAsync()
+    {
+        var session = RequireSession();
+        var oldStatus = await registry.Get(session.OldGenerationId).Control.GetStatusAsync(
+            new StatusRequest { GenerationId = session.OldGenerationId.ToString() });
+        var newStatus = await registry.Get(session.NewGenerationId).Control.GetStatusAsync(
+            new StatusRequest { GenerationId = session.NewGenerationId.ToString() });
+        if (registry.GetHoldingCapacity(session.NewGenerationId) is { } holding)
+        {
+            newStatus.HoldingRequestCount = holding.RequestCount;
+            newStatus.HoldingBufferedBytes = holding.BufferedBytes;
+        }
+        return new HandoffObservabilitySnapshot(session.HandoffId, session.HandoffEpoch,
+            session.State, registry.Current.Id, oldStatus, newStatus, session.FailureReason);
+    }
+
     private HandoffSession RequireSession() =>
         _session ?? throw new InvalidOperationException("No handoff has been prepared.");
 

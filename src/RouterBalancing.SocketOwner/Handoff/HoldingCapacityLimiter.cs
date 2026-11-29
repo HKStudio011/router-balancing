@@ -2,6 +2,9 @@ using Grpc.Core;
 
 namespace RouterBalancing.SocketOwner.Handoff;
 
+/// <summary>Snapshot capacity không chứa body hoặc secret.</summary>
+public readonly record struct HoldingCapacitySnapshot(int RequestCount, long BufferedBytes);
+
 /// <summary>Giới hạn request và public body được Owner giữ cho một generation Holding.</summary>
 public sealed class HoldingCapacityLimiter
 {
