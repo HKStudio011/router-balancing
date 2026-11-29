@@ -126,6 +126,14 @@ public sealed class ClientExchange
         State = ClientExchangeState.Pending;
     }
 
+    /// <summary>Cập nhật priority sau khi generation sở hữu xác nhận queue mutation.</summary>
+    public void UpdatePriority(RequestPriority priority)
+    {
+        if (priority is not (RequestPriority.Normal or RequestPriority.High or RequestPriority.Highest))
+            throw new ArgumentOutOfRangeException(nameof(priority));
+        Priority = priority;
+    }
+
     /// <summary>Ghi nhận public response đã bắt đầu.</summary>
     public void MarkResponseStarted() => PublicResponseStarted = true;
 

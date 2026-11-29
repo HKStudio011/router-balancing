@@ -83,6 +83,12 @@ public sealed class GenerationClientRegistry : IDisposable
         }
     }
 
+    /// <summary>Snapshot mọi generation chưa retire cho control-plane aggregation.</summary>
+    public IReadOnlyList<GenerationClient> Snapshot()
+    {
+        lock (_sync) return _generations.Values.ToArray();
+    }
+
     /// <summary>Đọc generation theo runtime identity.</summary>
     public GenerationClient Get(Guid generationId)
     {

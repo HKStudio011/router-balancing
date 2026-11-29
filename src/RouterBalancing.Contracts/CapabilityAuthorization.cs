@@ -16,7 +16,6 @@ public static class CapabilityAuthorization
     {
         ArgumentException.ThrowIfNullOrEmpty(expectedCapability);
         ArgumentException.ThrowIfNullOrEmpty(expectedGenerationId);
-        ArgumentException.ThrowIfNullOrEmpty(presentedGenerationId);
 
         var authorized = !string.IsNullOrEmpty(presentedCapability)
             && CryptographicOperations.FixedTimeEquals(
@@ -24,6 +23,8 @@ public static class CapabilityAuthorization
                 Encoding.UTF8.GetBytes(presentedCapability));
         if (!authorized)
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Internal capability rejected."));
+        if (string.IsNullOrEmpty(presentedGenerationId))
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Generation is not authorized for this operation."));
         if (!string.Equals(expectedGenerationId, presentedGenerationId, StringComparison.Ordinal))
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Generation is not authorized for this operation."));
     }

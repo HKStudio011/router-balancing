@@ -54,6 +54,7 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     internal Guid NewGenerationId { get; } = Guid.NewGuid();
     internal string OldPipe { get; } = Guid.NewGuid().ToString("N");
     internal string NewPipe { get; } = Guid.NewGuid().ToString("N");
+    internal Dictionary<string, KeeperEventBus> EventBuses { get; } = [];
     internal HttpClient Client { get; private set; } = null!;
     internal HttpClient StreamClient { get; private set; } = null!;
 
@@ -112,6 +113,9 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         builder.Services.AddSingleton<IClientKeyService>(_clientKeys);
         ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
         builder.Services.AddSingleton(upstream);
+        var eventBus = new KeeperEventBus();
+        EventBuses[pipe] = eventBus;
+        builder.Services.AddSingleton(eventBus);
         builder.Services.AddSingleton<KeeperRequestService>();
         builder.Services.AddSingleton<KeeperControlService>();
         var app = builder.Build();

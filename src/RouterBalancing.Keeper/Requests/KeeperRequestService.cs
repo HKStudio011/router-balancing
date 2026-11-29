@@ -41,6 +41,12 @@ public sealed class KeeperRequestService(
     /// <summary>Hủy request còn trong queue bằng cùng RequestCancelService của engine.</summary>
     public override Task<CancelResponse> Cancel(CancelRequest request, ServerCallContext context)
     {
+        var owned = pendingRequests.Get(request.RequestId);
+        if (owned is null)
+            return Task.FromResult(new CancelResponse { Result = CancelResponse.Types.Result.NotFound });
+        if (owned.GenerationId != request.GenerationId
+            || owned.OwnershipRevision != request.OwnershipRevision)
+            return Task.FromResult(new CancelResponse { Result = CancelResponse.Types.Result.StaleOwner });
         var result = cancelService.Cancel(request.RequestId);
         return Task.FromResult(new CancelResponse
         {
@@ -56,6 +62,12 @@ public sealed class KeeperRequestService(
     /// <summary>Đổi priority request còn trong queue bằng cùng RequestPriorityService.</summary>
     public override Task<SetPriorityResponse> SetPriority(SetPriorityRequest request, ServerCallContext context)
     {
+        var owned = pendingRequests.Get(request.RequestId);
+        if (owned is null)
+            return Task.FromResult(new SetPriorityResponse { Result = SetPriorityResponse.Types.Result.NotFound });
+        if (owned.GenerationId != request.GenerationId
+            || owned.OwnershipRevision != request.OwnershipRevision)
+            return Task.FromResult(new SetPriorityResponse { Result = SetPriorityResponse.Types.Result.StaleOwner });
         var priority = request.Priority switch
         {
             ContractsRequestPriority.Highest => CoreRequestPriority.Highest,
@@ -63,6 +75,8 @@ public sealed class KeeperRequestService(
             _ => CoreRequestPriority.Normal,
         };
         var result = priorityService.SetPriority(request.RequestId, priority);
+        if (result == RequestPriorityResult.Updated)
+            pendingRequests.UpdatePriority(request.RequestId, request.Priority);
         return Task.FromResult(new SetPriorityResponse
         {
             Result = result switch

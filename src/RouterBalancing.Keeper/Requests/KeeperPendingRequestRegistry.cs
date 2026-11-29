@@ -27,6 +27,16 @@ public sealed class KeeperPendingRequestRegistry
             return _requests.TryGetValue(requestId, out var envelope) ? envelope.Clone() : null;
     }
 
+    /// <summary>Cập nhật priority sẽ được withdrawal mang sang generation kế.</summary>
+    public void UpdatePriority(string requestId, RequestPriority priority)
+    {
+        lock (_sync)
+        {
+            if (_requests.TryGetValue(requestId, out var envelope))
+                envelope.Priority = priority;
+        }
+    }
+
     /// <summary>Đánh dấu request đã được rút khỏi queue để terminal không bị map như outcome thật.</summary>
     public void MarkWithdrawn(string requestId)
     {

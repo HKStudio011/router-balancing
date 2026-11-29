@@ -22,6 +22,7 @@ public static class PublicRequestEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(registry);
+        var controls = new RequestControlRouter(registry);
         app.MapGet("/health", () => Results.Text("OK"));
         app.MapPost("/v1/chat/completions", (HttpContext context) =>
             ForwardAsync(context, registry, ProxyEndpoint.Chat));
@@ -29,12 +30,7 @@ public static class PublicRequestEndpoints
             ForwardAsync(context, registry, ProxyEndpoint.Responses));
         app.MapPost("/v1/requests/{id}/cancel", async (string id, HttpContext context) =>
         {
-            var response = await registry.Current.Requests.CancelAsync(new CancelRequest
-            {
-                RequestId = id,
-                GenerationId = registry.Current.Id.ToString(),
-                OwnershipRevision = 0,
-            }, cancellationToken: context.RequestAborted);
+            var response = await controls.CancelAsync(id, context.RequestAborted);
             switch (response.Result)
             {
                 case CancelResponse.Types.Result.Cancelled:
@@ -51,13 +47,7 @@ public static class PublicRequestEndpoints
         app.MapPost("/v1/requests/{id}/priority", async (string id, PriorityUpdate update, HttpContext context) =>
         {
             var priority = ParsePriority(update.Priority);
-            var response = await registry.Current.Requests.SetPriorityAsync(new SetPriorityRequest
-            {
-                RequestId = id,
-                GenerationId = registry.Current.Id.ToString(),
-                OwnershipRevision = 0,
-                Priority = priority,
-            }, cancellationToken: context.RequestAborted);
+            var response = await controls.SetPriorityAsync(id, priority, context.RequestAborted);
             switch (response.Result)
             {
                 case SetPriorityResponse.Types.Result.Updated:

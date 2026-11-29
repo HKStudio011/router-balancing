@@ -54,7 +54,7 @@ public sealed class HoldingCapacityTests
 
         var rejected = await fixture.Client.PostAsync("/v1/chat/completions", ChatBody());
 
-        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
         Assert.True(rejected.Headers.RetryAfter?.Delta > TimeSpan.Zero);
         Assert.Equal(0, newUpstream.Calls);
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);

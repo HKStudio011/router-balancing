@@ -20,6 +20,7 @@ using KeeperRequestService = RouterBalancing.Keeper.Requests.KeeperRequestServic
 using KeeperControlService = RouterBalancing.Keeper.Generations.KeeperControlService;
 using RouterBalancing.SocketOwner.ControlPlane;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.SocketOwner.Requests;
 using router_balancing.Services;
 using router_balancing_test.Keeper;
 using CoreEngine = RouterBalancing.Core.Engine;
@@ -55,9 +56,9 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         await using var host = new SocketOwnerProxyHost(control, _settings, _ => _registry!.CurrentPipe!);
         await host.StartAsync();
 
-        var first = _registry!.Current.Requests.Execute(Envelope("first", true));
+        var first = Execute("first", admissionOrder: 1);
         await upstream.Entered.WaitAsync(TimeSpan.FromSeconds(5));
-        var second = _registry.Current.Requests.Execute(Envelope("second", true));
+        var second = Execute("second", admissionOrder: 2);
         Assert.True(await second.ResponseStream.MoveNext());
 
         Assert.Equal(1, host.GetTotalInFlight());
@@ -109,18 +110,26 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         _registry = new GenerationClientRegistry(pipe);
     }
 
-    private static RequestEnvelope Envelope(string id, bool stream) => new()
+    private AsyncServerStreamingCall<ResponseFrame> Execute(string id, ulong admissionOrder)
     {
-        ProtocolMajor = 1,
-        RequestId = id,
-        GenerationId = Guid.NewGuid().ToString(),
-        InternalAttempt = 1,
-        Endpoint = RouterBalancing.Contracts.Keeper.V1.ProxyEndpoint.Chat,
-        Priority = RouterBalancing.Contracts.Keeper.V1.RequestPriority.Normal,
-        AdmissionOrder = 1,
-        Body = Google.Protobuf.ByteString.CopyFromUtf8(
-            $"{{\"model\":\"m1\",\"messages\":[{{\"role\":\"user\"}}],\"stream\":{stream.ToString().ToLowerInvariant()}}}"),
-    };
+        var envelope = new RequestEnvelope
+        {
+            ProtocolMajor = 1,
+            RequestId = id,
+            GenerationId = _registry!.Current.Id.ToString(),
+            InternalAttempt = 1,
+            Endpoint = RouterBalancing.Contracts.Keeper.V1.ProxyEndpoint.Chat,
+            Priority = RouterBalancing.Contracts.Keeper.V1.RequestPriority.Normal,
+            AdmissionOrder = admissionOrder,
+            Body = Google.Protobuf.ByteString.CopyFromUtf8(
+                "{\"model\":\"m1\",\"messages\":[{\"role\":\"user\"}],\"stream\":true}"),
+        };
+        var exchange = new ClientExchange(id, _registry.Current.Id, envelope.Endpoint,
+            envelope.Body.ToByteArray(), envelope.Priority, admissionOrder, DateTimeOffset.UtcNow);
+        exchange.StartInternalAttempt();
+        _registry.Exchanges.Register(exchange);
+        return _registry.Current.Requests.Execute(envelope);
+    }
 
     public void Dispose()
     {

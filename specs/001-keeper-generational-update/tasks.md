@@ -102,15 +102,15 @@ description: "Task list for Keeper generational update implementation"
 
 ### Tests for User Story 3 (RED trước implementation)
 
-- [ ] T031 [P] [US3] Viết RED ownership/cancel/priority tests trong `router balancing test/Handoff/RequestControlOwnershipTests.cs` cho queued cancel, active cancel, priority race và stale generation control.
-- [ ] T032 [P] [US3] Viết RED authorization/UI relay tests trong `router balancing test/Contracts/InternalAuthorizationTests.cs` và `router balancing test/SocketOwner/OwnerControlRelayTests.cs` cho unary/streaming authorization, public API-key parity và generation-tagged events.
+- [X] T031 [P] [US3] Viết RED ownership/cancel/priority tests trong `router balancing test/Handoff/RequestControlOwnershipTests.cs` cho queued cancel, active cancel, priority race và stale generation control.
+- [X] T032 [P] [US3] Viết RED authorization/UI relay tests trong `router balancing test/Contracts/InternalAuthorizationTests.cs` và `router balancing test/SocketOwner/OwnerControlRelayTests.cs` cho unary/streaming authorization, public API-key parity và generation-tagged events.
 
 ### Implementation for User Story 3
 
-- [ ] T033 [US3] Implement ownership-aware cancel/priority routing trong `src/RouterBalancing.SocketOwner/Requests/RequestControlRouter.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`, dùng request ID + generation + ownership revision.
-- [ ] T034 [US3] Implement public abort → gRPC cancellation → queue/upstream cancellation trong `src/RouterBalancing.SocketOwner/PublicHttp/PublicRequestEndpoints.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`, giữ current cancel-vs-dispatch semantics.
-- [ ] T035 [US3] Enforce per-RPC authorization, role/owner-epoch validation và secret/capability/body redaction trong `src/RouterBalancing.Keeper/Hosting/KeeperGrpcHost.cs`, `src/RouterBalancing.SocketOwner/ControlPlane/OwnerControlService.cs`, `src/RouterBalancing.SocketOwner/ControlPlane/OwnerRoleBootstrap.cs` và `src/RouterBalancing.Core/Logging/LogService.cs`; test elevated updater không thể gọi Owner control/activate.
-- [ ] T036 [US3] Hoàn thiện aggregated UI/config invalidation tests trong `router balancing test/SocketOwner/OwnerControlRelayTests.cs` và `router balancing test/Processes/UiConfigurationParityTests.cs`, gồm trace/monitor/dataset/log và cross-process SQLite WAL behavior.
+- [X] T033 [US3] Implement ownership-aware cancel/priority routing trong `src/RouterBalancing.SocketOwner/Requests/RequestControlRouter.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`, dùng request ID + generation + ownership revision.
+- [X] T034 [US3] Implement public abort → gRPC cancellation → queue/upstream cancellation trong `src/RouterBalancing.SocketOwner/PublicHttp/PublicRequestEndpoints.cs` và `src/RouterBalancing.Keeper/Requests/KeeperRequestService.cs`, giữ current cancel-vs-dispatch semantics.
+- [X] T035 [US3] Enforce per-RPC authorization, role/owner-epoch validation và secret/capability/body redaction trong `src/RouterBalancing.Keeper/Hosting/KeeperGrpcHost.cs`, `src/RouterBalancing.SocketOwner/ControlPlane/OwnerControlService.cs`, `src/RouterBalancing.SocketOwner/ControlPlane/OwnerRoleBootstrap.cs` và `src/RouterBalancing.Core/Logging/LogService.cs`; test elevated updater không thể gọi Owner control/activate.
+- [X] T036 [US3] Hoàn thiện aggregated UI/config invalidation tests trong `router balancing test/SocketOwner/OwnerControlRelayTests.cs` và `router balancing test/Processes/UiConfigurationParityTests.cs`, gồm trace/monitor/dataset/log và cross-process SQLite WAL behavior.
 
 **Checkpoint**: Mọi request controls và UI behavior hoạt động trước/trong/sau handoff; unauthorized internal calls không mutate state.
 

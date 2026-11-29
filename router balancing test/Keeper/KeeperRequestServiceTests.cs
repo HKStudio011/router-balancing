@@ -140,10 +140,12 @@ internal sealed class GatedUpstream : IUpstreamClient
 {
     private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SharedUpstreamObservation? _observation;
     private readonly string _generation;
     internal int Calls;
     internal Task Entered => _entered.Task;
+    internal Task Cancelled => _cancelled.Task;
     internal void Release() => _release.TrySetResult();
 
     internal GatedUpstream(SharedUpstreamObservation? observation = null, string generation = "")
@@ -160,11 +162,16 @@ internal sealed class GatedUpstream : IUpstreamClient
         _entered.TrySetResult();
         try
         {
-            await _release.Task;
+            await _release.Task.WaitAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _cancelled.TrySetResult();
+            throw;
         }
         finally
         {

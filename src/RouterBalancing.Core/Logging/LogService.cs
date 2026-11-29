@@ -18,6 +18,8 @@ public sealed class LogService : ILogService, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (entry.Timestamp == default) entry.Timestamp = DateTimeOffset.UtcNow;
+        entry.Message = SensitiveDataRedactor.Redact(entry.Message) ?? string.Empty;
+        entry.Details = SensitiveDataRedactor.Redact(entry.Details);
         Persist(entry);
         NotifySubscribers(entry);
     }

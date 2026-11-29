@@ -16,15 +16,19 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     private readonly IHostApplicationLifetime _lifetime;
     private readonly KeeperLifecycle _lifecycle;
     private readonly KeeperPendingRequestRegistry _pendingRequests;
+    private readonly KeeperEventBus _eventBus;
+    private ulong _configurationRevision;
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
     public KeeperControlService(IRequestQueue queue, IExecutionList executions,
         ResponseFinalizationTracker responseTracker, DrainGate drainGate,
-        KeeperPendingRequestRegistry pendingRequests, IHostApplicationLifetime lifetime)
+        KeeperPendingRequestRegistry pendingRequests, KeeperEventBus eventBus,
+        IHostApplicationLifetime lifetime)
     {
         _queue = queue;
         _lifetime = lifetime;
         _pendingRequests = pendingRequests;
+        _eventBus = eventBus;
         _lifecycle = new KeeperLifecycle(queue, executions, responseTracker,
             new KeeperDispatchGate(drainGate));
         _lifecycle.Activate();
@@ -108,6 +112,35 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
                 },
                 Found = true,
             });
+    }
+
+    /// <summary>Áp dụng revision cấu hình idempotent và phát event không chứa secret.</summary>
+    public override Task<Acknowledgement> InvalidateConfiguration(ConfigurationRevision request,
+        ServerCallContext context)
+    {
+        if (request.Revision > _configurationRevision)
+        {
+            _configurationRevision = request.Revision;
+            foreach (var area in request.ChangedAreas)
+                _eventBus.Publish("configuration", Google.Protobuf.ByteString.CopyFromUtf8(
+                    System.Text.Json.JsonSerializer.Serialize(new { request.Revision, area })));
+        }
+        return Task.FromResult(new Acknowledgement
+        {
+            Accepted = true,
+            Revision = _configurationRevision,
+        });
+    }
+
+    /// <summary>Relay event journal với generation identity do control channel xác nhận.</summary>
+    public override async Task WatchEvents(EventsRequest request,
+        IServerStreamWriter<KeeperEvent> responseStream, ServerCallContext context)
+    {
+        foreach (var item in _eventBus.Snapshot(request.AfterEventId, request.EventAreas))
+        {
+            item.GenerationId = request.GenerationId;
+            await responseStream.WriteAsync(item);
+        }
     }
 
     /// <summary>Dừng process sau khi generation đã được phép retire.</summary>

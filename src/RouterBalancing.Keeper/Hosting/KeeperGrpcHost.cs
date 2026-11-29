@@ -14,7 +14,7 @@ public static class KeeperGrpcHost
 
     /// <summary>Cấu hình builder sẵn có với cùng named-pipe/HTTP2 policy của production host.</summary>
     public static WebApplicationBuilder ConfigureBuilder(WebApplicationBuilder builder, string pipeName,
-        bool detailedErrors = false)
+        bool detailedErrors = false, Contracts.Keeper.V1.GenerationBootstrap? bootstrap = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrEmpty(pipeName);
@@ -34,9 +34,22 @@ public static class KeeperGrpcHost
             options.Limits.Http2.MaxStreamsPerConnection = 256;
             options.ListenNamedPipe(pipeName, listen => listen.Protocols = HttpProtocols.Http2);
         });
-        builder.Services.AddGrpc(options => options.EnableDetailedErrors = detailedErrors);
+        if (bootstrap is not null)
+        {
+            if (bootstrap.PipeName != pipeName)
+                throw new ArgumentException("Bootstrap pipe identity does not match the host.", nameof(bootstrap));
+            builder.Services.AddSingleton(bootstrap);
+            builder.Services.AddSingleton<KeeperRpcAuthorizationInterceptor>();
+        }
+        builder.Services.AddGrpc(options =>
+        {
+            options.EnableDetailedErrors = detailedErrors;
+            if (bootstrap is not null)
+                options.Interceptors.Add<KeeperRpcAuthorizationInterceptor>();
+        });
         builder.Services.AddSingleton<Generations.ResponseFinalizationTracker>();
         builder.Services.AddSingleton<Requests.KeeperPendingRequestRegistry>();
+        builder.Services.AddSingleton<Generations.KeeperEventBus>();
         return builder;
     }
 
