@@ -228,10 +228,18 @@ public sealed class ProxyRequestHandler(
                         // handler KHÔNG dispose/Complete writer ở đây (spec early-headers §3.2).
                         // captureCompletion chỉ cho đường tee: aggregate không nhận tham số (spec §7.3 —
                         // completion của nó đã nằm trong ResponseBody, lấy ở khối capture bên dưới)
+                        var gracePeriod = idleSec == 0
+                            ? Timeout.InfiniteTimeSpan
+                            : TimeSpan.FromSeconds(idleSec);
                         tee = aggregate
                             ? await protocol.AggregateSseAsync(teeContent, dest, upstreamCts.Token)
-                            : await protocol.TeeAsync(teeContent, dest, upstreamCts.Token,
-                                captureCompletion: datasetOn);
+                            : protocol is IChatEofGraceTee graceful
+                                ? await graceful.TeeWithEofGraceAsync(teeContent, dest, gracePeriod,
+                                    upstreamCts.Token, captureCompletion: datasetOn)
+                                : await protocol.TeeAsync(teeContent, dest, upstreamCts.Token,
+                                    captureCompletion: datasetOn);
+                        if (tee.TerminalWaitTimedOut)
+                            throw new UpstreamTerminalTimeoutException(gracePeriod);
                         if (tee.EndedWithoutTerminal)
                             throw new UpstreamTruncatedException(tee.LastByteGap);
                     }
@@ -247,7 +255,8 @@ public sealed class ProxyRequestHandler(
                         {
                             Severity = LogSeverity.Error,
                             Category = LogCategory.Request,
-                            Message = $"Upstream '{provider.Name}' cắt kết nối trước khi gửi content — sẽ retry/failover.",
+                            Message = $"Upstream '{provider.Name}' cắt kết nối trước khi gửi content "
+                                      + $"(idle_timeout={idleSec}s) — sẽ retry/failover.",
                             Details = (ex.InnerException ?? ex).ToString(),
                             ErrorCode = (ex.InnerException ?? ex).GetType().Name,
                             RequestId = ClientKeyItems.RequestIdOf(ctx),
@@ -281,7 +290,8 @@ public sealed class ProxyRequestHandler(
                                     Severity = LogSeverity.Warning,
                                     Category = LogCategory.Request,
                                     Message = $"Upstream '{provider.Name}' đứt stream sau {stopwatch.ElapsedMilliseconds}ms "
-                                              + $"— account '{account.Name}', route {DescribeProxyRoute(provider, account)}.",
+                                              + $"— account '{account.Name}', idle_timeout={idleSec}s, "
+                                              + $"route {DescribeProxyRoute(provider, account)}.",
                                     Details = ex.ToString(),
                                     // Type lỗi đọc GỐC (watchdog bọc thành UpstreamStreamDiedException) — cùng quy ước
                                     // với catch pre-content để filter được HttpIOException trong DB
