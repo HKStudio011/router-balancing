@@ -86,6 +86,37 @@ public sealed class RequestControlOwnershipTests
     }
 
     [Fact]
+    public async Task HoldingControls_WithoutPublicCredentials_Return401WithoutMutation()
+    {
+        var newUpstream = new GatedUpstream();
+        await using var fixture = new HandoffProcessFixture(new GatedUpstream(), newUpstream);
+        await fixture.StartAsync();
+        var plaintext = await fixture.CreateClientKeyAsync();
+        await fixture.Coordinator.CutoverAsync();
+        var response = await fixture.Client.SendAsync(new HttpRequestMessage(HttpMethod.Post,
+            "/v1/chat/completions")
+        {
+            Content = ChatBody("secured-control"),
+            Headers = { { "X-Api-Key", plaintext } },
+        }, HttpCompletionOption.ResponseHeadersRead);
+        var requestId = response.Headers.GetValues("X-Request-Id").Single();
+
+        var cancel = await fixture.Client.PostAsync($"/v1/requests/{requestId}/cancel", null);
+        var priority = await fixture.Client.PostAsync($"/v1/requests/{requestId}/priority",
+            new StringContent("{\"priority\":\"max\"}", Encoding.UTF8, "application/json"));
+        var authorizedCancel = await fixture.Client.SendAsync(new HttpRequestMessage(HttpMethod.Post,
+            $"/v1/requests/{requestId}/cancel") { Headers = { { "X-Api-Key", plaintext } } });
+        var body = await response.Content.ReadAsStringAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, cancel.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, priority.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, authorizedCancel.StatusCode);
+        Assert.Contains("cancelled", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, newUpstream.Calls);
+        response.Dispose();
+    }
+
+    [Fact]
     public async Task PublicAbort_ActiveRequest_CancelsUpstream()
     {
         var upstream = new GatedUpstream();

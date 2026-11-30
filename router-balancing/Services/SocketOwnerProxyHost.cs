@@ -65,7 +65,7 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         try
         {
             if (!_isRunning) return;
-            await _control.ShutdownAsync();
+            // UI detach không retire Keeper; chỉ handoff coordinator được phép retire generation.
             _isRunning = false;
             Port = null;
             StateChanged?.Invoke();

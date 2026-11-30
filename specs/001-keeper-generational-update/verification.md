@@ -10,9 +10,9 @@ Ngày chạy: 2026-11-29. Worktree: `feat/keeper-generational-update`.
 | `dotnet build src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build RouterBalancing.Updater/RouterBalancing.Updater.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
-| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1698 passed, 0 failed, 0 skipped** (1m33s) |
+| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1700 passed, 0 failed, 0 skipped** (1m40s) |
 
-Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1698/1698 là kết quả được chấp nhận.
+Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1700/1700 là kết quả được chấp nhận.
 
 ## Focused acceptance evidence
 
@@ -61,6 +61,29 @@ Publish script chạy hai lần với release IDs `smoke-a` và `smoke-b` từ p
 | `App/router-balancing.exe` | `12BB0AC7918717F34179751D007E9CE4D4DC3D7C58E51B0D9060CDEFA67EF11E` |
 | `Keeper/RouterBalancing.Keeper.exe` | `7C0252193848FCB44EEDC9BD23265F9423149DC08B111D3781DBDED27AC7EEBF` |
 | `bundle.json` | `B7BD7F19609584EE0ABA03DA8F5BE3A031FBEE476724FD22EB8E91AEBB4975AB` |
+
+## Review remediation (2026-11-30)
+
+Sau independent review, implementation đã sửa và có focused regression cho:
+
+- Public cancel/priority chạy cùng `ApiKeyMiddleware` qua `AuthorizeControl`, gồm 401 khi thiếu credentials và controlled success khi credentials hợp lệ.
+- Coordinator serialization, candidate `HoldingStandby`, handoff/epoch/revision/certificate fencing và readiness check ngay trước commit.
+- Submission leases đóng ở Accepted/validation outcome; cutover/withdraw chờ pre-fence submissions; public-writer leases chặn activation/retire tới khi public response đóng.
+- Response frame fencing theo active internal attempt, EOF-before-terminal và transport failure không còn thành empty success.
+- Body copy dừng ngay sau 32 MiB; `Retry-After` được forward.
+- Configuration invalidation chạm settings/auth cache/proxy/quota thật; candidate không còn quyền migrate shared DB mặc định.
+- Signed manifest được so khớp với final bundle và toàn bộ on-disk payload phải nằm trong manifest; withdrawal lấy priority từ queue thật.
+- UI detach không shutdown Keeper; aborted generation cleanup chờ public writer và update sau đó await cleanup.
+- Install journal load lại durable records khi khởi tạo.
+
+**Vẫn mở, không được coi là hoàn thành:**
+
+1. Production MAUI/updater vẫn có legacy path; chưa có packaged end-to-end smoke chứng minh stable launcher → Owner/initial Keeper → authenticated UI/updater → full handoff.
+2. Chưa có đầy đủ public `GET /v1/models`, `GET /v1/requests` và toàn bộ error-shape parity qua Owner.
+3. Các handoff fixtures chủ yếu host trong test process; chưa có production packaged OS-process matrix cho UI/updater survival, pipe ACL và process retirement.
+4. Restart reconciliation cho mọi handoff state và public-256 acceptance thay thế vẫn cần hoàn thiện.
+
+Do đó T043–T044 vẫn mở và branch không sẵn sàng merge.
 
 ## Phạm vi và giới hạn evidence
 

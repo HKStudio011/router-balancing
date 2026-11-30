@@ -25,6 +25,7 @@ public sealed class KeeperRequestService(
     ITraceFeed trace,
     IApiMonitorStore monitor,
     ResponseFinalizationTracker responseTracker,
+    KeeperLifecycle lifecycle,
     KeeperPendingRequestRegistry pendingRequests,
     ClientKeyAuthCache authCache,
     IClientKeyRateLimiter rateLimiter,
@@ -37,6 +38,32 @@ public sealed class KeeperRequestService(
     {
         "authorization", "x-api-key", "x-priority", "openai-beta",
     };
+
+    /// <summary>Chạy cùng public API-key/rate-limit middleware trước request control.</summary>
+    public override async Task<ControlAuthorizationResponse> AuthorizeControl(
+        ControlAuthorizationRequest request, ServerCallContext context)
+    {
+        var http = new DefaultHttpContext
+        {
+            RequestServices = services,
+            RequestAborted = context.CancellationToken,
+            Response = { Body = new MemoryStream() },
+        };
+        foreach (var header in request.PublicHeaders)
+        {
+            if (PublicHeaderAllowlist.Contains(header.Key))
+                http.Request.Headers[header.Key] = header.Value;
+        }
+        var middleware = new ApiKeyMiddleware(_ => Task.CompletedTask, authCache, rateLimiter, clientKeys, log);
+        await middleware.InvokeAsync(http);
+        var body = (MemoryStream)http.Response.Body;
+        return new ControlAuthorizationResponse
+        {
+            StatusCode = http.Response.StatusCode,
+            ContentType = http.Response.ContentType ?? "application/json",
+            ErrorBody = ByteString.CopyFrom(body.ToArray()),
+        };
+    }
 
     /// <summary>Hủy request còn trong queue bằng cùng RequestCancelService của engine.</summary>
     public override Task<CancelResponse> Cancel(CancelRequest request, ServerCallContext context)
@@ -99,6 +126,8 @@ public sealed class KeeperRequestService(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(responseStream);
         RequestEnvelopeValidator.Validate(request);
+        lifecycle.BeginSubmission(request.GenerationId);
+        var submissionOpen = true;
 
         var coreEndpoint = request.Endpoint == ContractsProxyEndpoint.Responses
             ? CoreProxyEndpoint.Responses
@@ -131,6 +160,8 @@ public sealed class KeeperRequestService(
                 {
                     pendingRequests.Register(request);
                     await frameBody.WriteAcceptedAsync(accepted);
+                    lifecycle.EndSubmission();
+                    submissionOpen = false;
                 },
                 queued => queued.AdmissionOrder = request.AdmissionOrder);
         });
@@ -146,6 +177,7 @@ public sealed class KeeperRequestService(
         {
             pendingRequests.Remove(request.RequestId);
             responseTracker.Decrement();
+            if (submissionOpen) lifecycle.EndSubmission();
         }
     }
 }
@@ -257,6 +289,7 @@ internal sealed class FrameResponseBody : Stream
                 {
                     ["cache-control"] = _context.Response.Headers.CacheControl.ToString(),
                     ["x-accel-buffering"] = _context.Response.Headers["X-Accel-Buffering"].ToString(),
+                    ["retry-after"] = _context.Response.Headers.RetryAfter.ToString(),
                 },
             },
         });

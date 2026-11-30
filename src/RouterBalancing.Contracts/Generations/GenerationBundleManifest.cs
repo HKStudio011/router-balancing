@@ -79,6 +79,14 @@ public static class GenerationBundleManifestLoader
             if (!File.Exists(SafePayloadPath(fullDirectory, required)))
                 throw new InvalidDataException("Generation is not a complete self-contained App/Keeper bundle.");
         }
+        if (!uniquePaths.Contains(manifest.AppEntryPoint) || !uniquePaths.Contains(manifest.KeeperEntryPoint))
+            throw new InvalidDataException("Generation entrypoints must be covered by manifest hashes.");
+        var diskFiles = Directory.EnumerateFiles(fullDirectory, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(fullDirectory, path).Replace('\\', '/'))
+            .Where(path => !string.Equals(path, "bundle.json", StringComparison.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!diskFiles.SetEquals(uniquePaths))
+            throw new InvalidDataException("Generation payload contains unlisted files or an incomplete manifest.");
         return manifest;
     }
 

@@ -6,6 +6,17 @@ namespace RouterBalancing.SocketOwner.Requests;
 /// <summary>Route cancel/priority theo request ownership thay vì dispatch generation hiện tại.</summary>
 public sealed class RequestControlRouter(GenerationClientRegistry generations)
 {
+    /// <summary>Áp dụng public credential/rate-limit policy trước khi route control.</summary>
+    public async Task<ControlAuthorizationResponse> AuthorizeAsync(string requestId,
+        IReadOnlyDictionary<string, string> publicHeaders, CancellationToken cancellationToken = default)
+    {
+        if (!TryOwner(requestId, out var exchange, out var generation))
+            return new ControlAuthorizationResponse { StatusCode = 404, ContentType = "application/json" };
+        var request = new ControlAuthorizationRequest { GenerationId = exchange.GenerationId.ToString() };
+        foreach (var header in publicHeaders) request.PublicHeaders.Add(header.Key, header.Value);
+        return await generation.Requests.AuthorizeControlAsync(request, cancellationToken: cancellationToken);
+    }
+
     /// <summary>Hủy request trên generation đang sở hữu nó.</summary>
     public async Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default)
     {

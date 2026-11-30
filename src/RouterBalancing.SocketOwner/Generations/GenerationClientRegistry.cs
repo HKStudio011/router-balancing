@@ -38,6 +38,8 @@ public sealed class GenerationClientRegistry : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<Guid, GenerationClient> _generations = [];
     private readonly Dictionary<Guid, HoldingCapacityLimiter> _holdingCapacities = [];
+    private readonly Dictionary<Guid, int> _submissionCounts = [];
+    private readonly Dictionary<Guid, int> _publicWriterCounts = [];
     private readonly int _holdingRequestLimit;
     private readonly long _holdingBufferedByteLimit;
     private GenerationClient? _current;
@@ -123,7 +125,10 @@ public sealed class GenerationClientRegistry : IDisposable
             _holdingCapacities.TryGetValue(generation.Id, out var capacity);
             capacity?.TryAcquire(bodyBytes);
             var order = checked((ulong)++_admissionOrder);
-            return new GenerationAdmission(generation, order, capacity, bodyBytes);
+            _submissionCounts[generation.Id] = _submissionCounts.GetValueOrDefault(generation.Id) + 1;
+            _publicWriterCounts[generation.Id] = _publicWriterCounts.GetValueOrDefault(generation.Id) + 1;
+            return new GenerationAdmission(generation, order, capacity, bodyBytes,
+                ReleaseSubmission, ReleasePublicWriter);
         }
     }
 
@@ -134,6 +139,43 @@ public sealed class GenerationClientRegistry : IDisposable
             return _holdingCapacities.TryGetValue(generationId, out var capacity)
                 ? new HoldingCapacitySnapshot(capacity.RequestCount, capacity.BufferedBytes)
                 : null;
+    }
+
+    /// <summary>Chờ mọi pre-fence validation/submission quyết định xong trước Close/Withdraw.</summary>
+    public async Task WaitForSubmissionsAsync(Guid generationId)
+    {
+        while (Count(_submissionCounts, generationId) > 0)
+            await Task.Delay(10);
+    }
+
+    /// <summary>Chờ public response writers của old kết thúc trước activation/retire.</summary>
+    public async Task WaitForPublicWritersAsync(Guid generationId)
+    {
+        while (Count(_publicWriterCounts, generationId) > 0)
+            await Task.Delay(10);
+    }
+
+    private int Count(Dictionary<Guid, int> counters, Guid generationId)
+    {
+        lock (_sync) return counters.GetValueOrDefault(generationId);
+    }
+
+    private void ReleaseSubmission(GenerationAdmission admission)
+    {
+        lock (_sync)
+        {
+            if (_submissionCounts.TryGetValue(admission.Generation.Id, out var count) && count > 0)
+                _submissionCounts[admission.Generation.Id] = count - 1;
+        }
+    }
+
+    private void ReleasePublicWriter(GenerationAdmission admission)
+    {
+        lock (_sync)
+        {
+            if (_publicWriterCounts.TryGetValue(admission.Generation.Id, out var count) && count > 0)
+                _publicWriterCounts[admission.Generation.Id] = count - 1;
+        }
     }
 
     /// <summary>Chuyển dispatch lease sang generation mới.</summary>
@@ -167,6 +209,8 @@ public sealed class GenerationClientRegistry : IDisposable
         var channel = KeeperChannelFactory.Create(pipeName, capability,
             capability is null ? null : generationId);
         var candidate = new GenerationClient(generationId, channel);
+        bool standalone;
+        lock (_sync) standalone = _current is null;
         try
         {
             var handshake = await candidate.Control.HandshakeAsync(new HandshakeRequest
@@ -181,6 +225,14 @@ public sealed class GenerationClientRegistry : IDisposable
                 ["execute"], handshake.Capabilities);
             if (!handshake.Compatible || !negotiation.Compatible)
                 throw new InvalidOperationException($"Generation is incompatible: {handshake.RejectionReason}");
+            if (standalone)
+                await candidate.Control.ReactivateAsync(new HandoffCommand
+                {
+                    HandoffId = "standalone",
+                    HandoffEpoch = 1,
+                    CommandRevision = 1,
+                    GenerationId = generationId.ToString(),
+                });
 
             lock (_sync)
             {

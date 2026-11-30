@@ -5,4 +5,5 @@ public sealed record GenerationBootstrap(
     string PipeName,
     Guid GenerationId,
     string Capability,
-    long ProcessStartedUtcTicks);
+    long ProcessStartedUtcTicks,
+    bool MigrateDatabase = false);

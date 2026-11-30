@@ -62,6 +62,12 @@ public sealed class ProviderQuotaGate(TimeProvider time) : IProviderQuotaGate
         }
     }
 
+    /// <summary>Xoá mọi in-memory quota windows sau configuration invalidation.</summary>
+    public void InvalidateAll()
+    {
+        lock (_gate) _blocked.Clear();
+    }
+
     /// <inheritdoc/>
     public int BlockedCount()
     {

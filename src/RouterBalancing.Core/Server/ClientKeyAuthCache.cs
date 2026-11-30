@@ -66,6 +66,9 @@ public sealed class ClientKeyAuthCache : IDisposable
         }
     }
 
+    /// <summary>Đánh dấu snapshot cũ sau invalidation từ Owner process khác.</summary>
+    public void Invalidate() => SetDirty();
+
     private void OnKeysChanged() => SetDirty();
 
     private void SetDirty()

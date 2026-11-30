@@ -9,7 +9,8 @@ namespace RouterBalancing.SocketOwner.Generations;
 public static class GenerationProcessSupervisor
 {
     /// <summary>Tạo process start info với capability 256-bit chỉ được ghi qua stdin.</summary>
-    public static GenerationLaunch CreateLaunch(Guid generationId, string generationDirectory)
+    public static GenerationLaunch CreateLaunch(Guid generationId, string generationDirectory,
+        bool initializeStorage = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(generationDirectory);
         if (generationId == Guid.Empty)
@@ -28,7 +29,7 @@ public static class GenerationProcessSupervisor
         startInfo.ArgumentList.Add("--bootstrap-stdin");
 
         return new GenerationLaunch(generationId, generationId.ToString("N"), capability,
-            DateTime.UtcNow.Ticks, startInfo);
+            DateTime.UtcNow.Ticks, startInfo, initializeStorage);
     }
 
     /// <summary>Start process và trao bootstrap qua stdin rồi đóng input; capability không vào command line.</summary>
@@ -67,7 +68,7 @@ public static class GenerationProcessSupervisor
             throw new ArgumentException("Bootstrap stream must be writable.", nameof(input));
 
         var bootstrap = new GenerationBootstrap(launch.PipeName, launch.GenerationId,
-            launch.Capability, launch.ProcessStartedUtcTicks);
+            launch.Capability, launch.ProcessStartedUtcTicks, launch.MigrateDatabase);
         await JsonSerializer.SerializeAsync(input, bootstrap);
         await input.FlushAsync();
     }
@@ -75,4 +76,4 @@ public static class GenerationProcessSupervisor
 
 /// <summary>Metadata cần thiết để start và handshake một generation.</summary>
 public sealed record GenerationLaunch(Guid GenerationId, string PipeName, string Capability,
-    long ProcessStartedUtcTicks, ProcessStartInfo StartInfo);
+    long ProcessStartedUtcTicks, ProcessStartInfo StartInfo, bool MigrateDatabase = false);

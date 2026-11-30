@@ -25,6 +25,11 @@ internal sealed class GenerationInstallJournal
         Directory.CreateDirectory(_root);
         _journalPath = Path.Combine(_root, "generation-install-journal.json");
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        if (File.Exists(_journalPath))
+        {
+            var existing = JsonSerializer.Deserialize<InstallRecord[]>(File.ReadAllText(_journalPath)) ?? [];
+            foreach (var record in existing) _records[record.ReleaseId] = record;
+        }
     }
 
     internal void RecordStaged(string releaseId, string stagingPath) =>

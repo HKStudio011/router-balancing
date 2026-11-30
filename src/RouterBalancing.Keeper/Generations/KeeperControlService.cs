@@ -3,6 +3,9 @@ using Microsoft.Extensions.Hosting;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Keeper.Requests;
+using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Proxies;
+using RouterBalancing.Core.Server;
 using KeeperControlGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperControlService;
 using ContractsRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
@@ -17,27 +20,35 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     private readonly KeeperLifecycle _lifecycle;
     private readonly KeeperPendingRequestRegistry _pendingRequests;
     private readonly KeeperEventBus _eventBus;
+    private readonly IAppSettingsService _settings;
+    private readonly IProxyPool _proxyPool;
+    private readonly ClientKeyAuthCache _authCache;
+    private readonly IProviderQuotaGate _quotaGate;
     private ulong _configurationRevision;
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
-    public KeeperControlService(IRequestQueue queue, IExecutionList executions,
-        ResponseFinalizationTracker responseTracker, DrainGate drainGate,
+    public KeeperControlService(IRequestQueue queue, KeeperLifecycle lifecycle,
         KeeperPendingRequestRegistry pendingRequests, KeeperEventBus eventBus,
-        IHostApplicationLifetime lifetime)
+        IAppSettingsService settings, IProxyPool proxyPool, ClientKeyAuthCache authCache,
+        IProviderQuotaGate quotaGate, IHostApplicationLifetime lifetime)
     {
         _queue = queue;
         _lifetime = lifetime;
         _pendingRequests = pendingRequests;
         _eventBus = eventBus;
-        _lifecycle = new KeeperLifecycle(queue, executions, responseTracker,
-            new KeeperDispatchGate(drainGate));
-        _lifecycle.Activate();
+        _settings = settings;
+        _proxyPool = proxyPool;
+        _authCache = authCache;
+        _quotaGate = quotaGate;
+        _lifecycle = lifecycle;
+        _lifecycle.StartStandby();
     }
 
     /// <summary>Negotiate protocol và execute capability của single generation.</summary>
     public override Task<HandshakeResponse> Handshake(HandshakeRequest request, ServerCallContext context)
     {
         var compatible = request.ProtocolMajor == 1;
+        if (compatible) _lifecycle.ConfigureIdentity(request.GenerationId);
         return Task.FromResult(new HandshakeResponse
         {
             Compatible = compatible,
@@ -63,8 +74,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     /// <summary>Mở dispatch cho new generation sau drain certificate.</summary>
     public override Task<GenerationStatus> Activate(ActivateRequest request, ServerCallContext context)
     {
-        _lifecycle.Activate();
-        return Task.FromResult(_lifecycle.GetStatus(request.Command.GenerationId));
+        return _lifecycle.Activate(request);
     }
 
     /// <summary>Rút Pending chưa dispatch sau khi đã fence new Holding.</summary>
@@ -120,10 +130,24 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     {
         if (request.Revision > _configurationRevision)
         {
-            _configurationRevision = request.Revision;
             foreach (var area in request.ChangedAreas)
+            {
+                switch (area)
+                {
+                    case "settings":
+                        if (_settings is IReloadableSettings reloadable) reloadable.Reload();
+                        break;
+                    case "client_keys": _authCache.Invalidate(); break;
+                    case "providers":
+                    case "proxies": _proxyPool.Invalidate(); break;
+                    case "quota":
+                        if (_quotaGate is ProviderQuotaGate quota) quota.InvalidateAll();
+                        break;
+                }
                 _eventBus.Publish("configuration", Google.Protobuf.ByteString.CopyFromUtf8(
                     System.Text.Json.JsonSerializer.Serialize(new { request.Revision, area })));
+            }
+            _configurationRevision = request.Revision;
         }
         return Task.FromResult(new Acknowledgement
         {
@@ -146,6 +170,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     /// <summary>Dừng process sau khi generation đã được phép retire.</summary>
     public override Task<Acknowledgement> Shutdown(HandoffCommand request, ServerCallContext context)
     {
+        _lifecycle.EnsureCanShutdown();
         _ = Task.Run(_lifetime.StopApplication);
         return Task.FromResult(new Acknowledgement { Accepted = true });
     }

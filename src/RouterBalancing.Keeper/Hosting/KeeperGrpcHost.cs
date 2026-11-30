@@ -50,6 +50,11 @@ public static class KeeperGrpcHost
         builder.Services.AddSingleton<Generations.ResponseFinalizationTracker>();
         builder.Services.AddSingleton<Requests.KeeperPendingRequestRegistry>();
         builder.Services.AddSingleton<Generations.KeeperEventBus>();
+        builder.Services.AddSingleton(sp => new Generations.KeeperLifecycle(
+            sp.GetRequiredService<Core.Engine.IRequestQueue>(),
+            sp.GetRequiredService<Core.Engine.IExecutionList>(),
+            sp.GetRequiredService<Generations.ResponseFinalizationTracker>(),
+            new Generations.KeeperDispatchGate(sp.GetRequiredService<Core.Engine.DrainGate>())));
         return builder;
     }
 

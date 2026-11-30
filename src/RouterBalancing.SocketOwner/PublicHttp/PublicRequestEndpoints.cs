@@ -23,13 +23,19 @@ public static class PublicRequestEndpoints
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(registry);
         var controls = new RequestControlRouter(registry);
-        app.MapGet("/health", () => Results.Text("OK"));
+        app.MapGet("/health", () => Results.Json(new { status = "ok" }));
         app.MapPost("/v1/chat/completions", (HttpContext context) =>
             ForwardAsync(context, registry, ProxyEndpoint.Chat));
         app.MapPost("/v1/responses", (HttpContext context) =>
             ForwardAsync(context, registry, ProxyEndpoint.Responses));
         app.MapPost("/v1/requests/{id}/cancel", async (string id, HttpContext context) =>
         {
+            var authorization = await controls.AuthorizeAsync(id, ReadPublicHeaders(context), context.RequestAborted);
+            if (authorization.StatusCode != 200)
+            {
+                await WriteAuthorizationAsync(context, authorization);
+                return;
+            }
             var response = await controls.CancelAsync(id, context.RequestAborted);
             switch (response.Result)
             {
@@ -46,6 +52,12 @@ public static class PublicRequestEndpoints
         });
         app.MapPost("/v1/requests/{id}/priority", async (string id, PriorityUpdate update, HttpContext context) =>
         {
+            var authorization = await controls.AuthorizeAsync(id, ReadPublicHeaders(context), context.RequestAborted);
+            if (authorization.StatusCode != 200)
+            {
+                await WriteAuthorizationAsync(context, authorization);
+                return;
+            }
             var priority = ParsePriority(update.Priority);
             var response = await controls.SetPriorityAsync(id, priority, context.RequestAborted);
             switch (response.Result)
@@ -73,11 +85,17 @@ public static class PublicRequestEndpoints
         }
 
         await using var buffer = new MemoryStream();
-        await context.Request.Body.CopyToAsync(buffer, context.RequestAborted);
-        if (buffer.Length > RequestEnvelopeValidator.MaxBodyBytes)
+        var chunk = new byte[81920];
+        while (true)
         {
-            context.Response.StatusCode = StatusCodes.Status413RequestEntityTooLarge;
-            return;
+            var read = await context.Request.Body.ReadAsync(chunk, context.RequestAborted);
+            if (read == 0) break;
+            if (buffer.Length + read > RequestEnvelopeValidator.MaxBodyBytes)
+            {
+                context.Response.StatusCode = StatusCodes.Status413RequestEntityTooLarge;
+                return;
+            }
+            buffer.Write(chunk, 0, read);
         }
 
         var state = new PublicResponseState();
@@ -99,6 +117,9 @@ public static class PublicRequestEndpoints
                     exchange.PublicHeaders[header.Key] = header.Value.ToString();
             }
             var envelope = CreateEnvelope(exchange);
+            var attemptGenerationId = envelope.GenerationId;
+            var attemptOwnershipRevision = envelope.OwnershipRevision;
+            var attemptNumber = envelope.InternalAttempt;
 
             context.Response.Headers["X-Request-Id"] = requestId;
             context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
@@ -114,9 +135,17 @@ public static class PublicRequestEndpoints
                     await PublicResponseMapper.KeepAliveAsync(context, state);
                     continue;
                 }
-                if (!await moveNext) break;
+                if (!await moveNext)
+                {
+                    if (!state.Terminal) throw new InvalidOperationException("Terminal response frame is missing.");
+                    break;
+                }
                 moveNext = null;
                 var frame = call.ResponseStream.Current;
+                if (frame.RequestId != exchange.RequestId || frame.GenerationId != attemptGenerationId
+                    || frame.OwnershipRevision != attemptOwnershipRevision
+                    || frame.InternalAttempt != attemptNumber)
+                    throw new InvalidOperationException("Response frame identity is stale or invalid.");
                 if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.Terminal
                     && frame.Terminal.FailureKind == "withdrawn")
                 {
@@ -128,6 +157,9 @@ public static class PublicRequestEndpoints
                     call.Dispose();
                     generation = registry.Get(exchange.GenerationId);
                     envelope = CreateEnvelope(exchange);
+                    attemptGenerationId = envelope.GenerationId;
+                    attemptOwnershipRevision = envelope.OwnershipRevision;
+                    attemptNumber = envelope.InternalAttempt;
                     call = generation.Requests.Execute(envelope,
                         cancellationToken: context.RequestAborted);
                     moveNext = null;
@@ -136,6 +168,7 @@ public static class PublicRequestEndpoints
                 }
                 if (frame.PayloadCase == ResponseFrame.PayloadOneofCase.Accepted)
                 {
+                    admission.MarkSubmissionCompleted();
                     exchange.Accept(frame.Accepted.IsStream);
                     await PublicResponseMapper.AcceptAsync(context, frame.Accepted, state);
                 }
@@ -151,12 +184,39 @@ public static class PublicRequestEndpoints
         {
             if (!state.Started)
                 await WriteErrorAsync(context, MapStatus(ex.StatusCode), ex.Status.Detail);
+            else
+                await PublicResponseMapper.TransportFailureAsync(context, state);
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!state.Started)
+                await WriteErrorAsync(context, 502, ex.Message);
+            else
+                await PublicResponseMapper.TransportFailureAsync(context, state);
         }
         finally
         {
             if (exchange is not null) registry.Exchanges.Remove(exchange);
             admission?.Dispose();
         }
+    }
+
+    private static IReadOnlyDictionary<string, string> ReadPublicHeaders(HttpContext context)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in context.Request.Headers)
+        {
+            if (PublicHeaderAllowlist.Contains(header.Key)) result[header.Key] = header.Value.ToString();
+        }
+        return result;
+    }
+
+    private static async Task WriteAuthorizationAsync(HttpContext context, ControlAuthorizationResponse authorization)
+    {
+        context.Response.StatusCode = authorization.StatusCode;
+        context.Response.ContentType = authorization.ContentType;
+        if (authorization.ErrorBody.Length > 0)
+            await context.Response.Body.WriteAsync(authorization.ErrorBody.ToByteArray(), context.RequestAborted);
     }
 
     private static RequestEnvelope CreateEnvelope(ClientExchange exchange)

@@ -7,16 +7,23 @@ namespace RouterBalancing.SocketOwner.Handoff;
 public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry,
     HandoffJournal? journal = null)
 {
+    private readonly SemaphoreSlim _handoffGate = new(1, 1);
     private HandoffSession? _session;
     private ulong _epoch;
+    private Task? _abortedCleanup;
 
     /// <summary>Session hiện tại, null khi chưa prepare.</summary>
     public HandoffSession? Current => _session;
 
     /// <summary>Start và validate new generation ở Holding trước khi đổi ingress.</summary>
-    public async Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName)
+    public Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName) =>
+        RunSerializedAsync(() => PrepareCoreAsync(oldGenerationId, newGenerationId, newPipeName));
+
+    private async Task PrepareCoreAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName)
     {
-        if (_session is not null && _session.State != HandoffLifecycleState.Committed)
+        if (_abortedCleanup is not null) await _abortedCleanup;
+        if (_session is not null && _session.State is not (HandoffLifecycleState.Committed
+            or HandoffLifecycleState.Aborted))
             throw new InvalidOperationException("Another handoff is already in progress.");
 
         await registry.RegisterAsync(newGenerationId, newPipeName);
@@ -25,7 +32,9 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     }
 
     /// <summary>Chuyển request mới sang new Holding; old tiếp tục drain.</summary>
-    public async Task CutoverAsync()
+    public Task CutoverAsync() => RunSerializedAsync(CutoverCoreAsync);
+
+    private async Task CutoverCoreAsync()
     {
         var session = RequireSession();
         var newGeneration = registry.Get(session.NewGenerationId);
@@ -36,13 +45,16 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             || !status.ReadyForIngress || status.DispatchAllowed)
             throw new InvalidOperationException("New generation is not ready for Holding ingress.");
         registry.SetIngress(session.NewGenerationId, holding: true);
+        await registry.WaitForSubmissionsAsync(session.OldGenerationId);
         command.GenerationId = session.OldGenerationId.ToString();
         await oldGeneration.Control.CloseIngressAsync(command);
         session.BeginIngressCutover();
     }
 
     /// <summary>Seal old rồi commit dispatch lease cho new và retire old.</summary>
-    public async Task ActivateAsync()
+    public Task ActivateAsync() => RunSerializedAsync(ActivateCoreAsync);
+
+    private async Task ActivateCoreAsync()
     {
         var session = RequireSession();
         var oldGeneration = registry.Get(session.OldGenerationId);
@@ -56,6 +68,14 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             Guid.Parse(seal.Certificate.HandoffId), seal.Certificate.HandoffEpoch,
             Guid.Parse(seal.Certificate.GenerationId), seal.Certificate.SealedEpoch,
             seal.Certificate.CertificateRevision));
+        var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
+        {
+            GenerationId = session.NewGenerationId.ToString(),
+        });
+        if (newStatus.State != GenerationStatus.Types.State.HoldingIngress
+            || !newStatus.ReadyForIngress || newStatus.DispatchAllowed)
+            throw new InvalidOperationException("New generation is no longer ready for activation.");
+        await registry.WaitForPublicWritersAsync(session.OldGenerationId);
         session.CommitActivation();
         journal?.Record(session);
         registry.SetDispatchOwner(session.NewGenerationId);
@@ -95,7 +115,9 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     }
 
     /// <summary>Rút Pending khỏi new, tăng ownership revision và reactivate old trước commit.</summary>
-    public async Task RollbackAsync()
+    public Task RollbackAsync() => RunSerializedAsync(RollbackCoreAsync);
+
+    private async Task RollbackCoreAsync()
     {
         var session = RequireSession();
         if (session.ActivationCommittedAt is not null)
@@ -113,6 +135,15 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         await oldGeneration.Control.ReactivateAsync(command);
         registry.SetDispatchOwner(session.OldGenerationId);
         registry.SetIngress(session.OldGenerationId);
+        _abortedCleanup = RetireAbortedAsync(session, newGeneration);
+    }
+
+    private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration)
+    {
+        await registry.WaitForPublicWritersAsync(session.NewGenerationId);
+        var command = Command(session, session.NewGenerationId.ToString());
+        await newGeneration.Control.ShutdownAsync(command);
+        registry.Retire(session.NewGenerationId);
     }
 
     /// <summary>Đọc lease và counters hiện tại; Holding counts chỉ chứa metadata đã redact.</summary>
@@ -130,6 +161,13 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         return new HandoffObservabilitySnapshot(session.HandoffId, session.HandoffEpoch,
             session.State, registry.Current.Id, oldStatus, newStatus, session.FailureReason);
+    }
+
+    private async Task RunSerializedAsync(Func<Task> action)
+    {
+        await _handoffGate.WaitAsync();
+        try { await action(); }
+        finally { _handoffGate.Release(); }
     }
 
     private HandoffSession RequireSession() =>

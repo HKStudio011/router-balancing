@@ -25,7 +25,16 @@ try
         .UseSqlite($"Data Source={StoragePathProvider.GetDatabasePath()}")
         .Options;
     var factory = new KeeperDbContextFactory(options);
-    DbInitializer.Initialize(factory, protector);
+    if (bootstrap.MigrateDatabase)
+    {
+        DbInitializer.Initialize(factory, protector);
+    }
+    else
+    {
+        using var db = factory.CreateDbContext();
+        if (!db.Database.GetAppliedMigrations().Any())
+            throw new InvalidOperationException("Shared schema is not initialized; storage-owner migration is required.");
+    }
     var settings = new AppSettingsService(factory);
     var log = new LogService(factory);
     var clientKeys = new ClientKeyService(factory);

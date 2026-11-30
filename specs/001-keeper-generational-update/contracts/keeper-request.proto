@@ -10,6 +10,18 @@ service KeeperRequestService {
   rpc Execute(RequestEnvelope) returns (stream ResponseFrame);
   rpc Cancel(CancelRequest) returns (CancelResponse);
   rpc SetPriority(SetPriorityRequest) returns (SetPriorityResponse);
+  rpc AuthorizeControl(ControlAuthorizationRequest) returns (ControlAuthorizationResponse);
+}
+
+message ControlAuthorizationRequest {
+  string generation_id = 1;
+  map<string, string> public_headers = 2;
+}
+
+message ControlAuthorizationResponse {
+  int32 status_code = 1;
+  string content_type = 2;
+  bytes error_body = 3;
 }
 
 enum ProxyEndpoint {

@@ -73,6 +73,7 @@ public sealed class ClientExchangeRegistry
             foreach (var request in requests)
             {
                 var exchange = _exchanges[request.RequestId];
+                exchange.UpdatePriority(request.Priority);
                 exchange.BeginReassign(targetGenerationId);
                 exchange.StartInternalAttempt();
             }

@@ -118,6 +118,12 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         };
     }
 
+    internal async Task<string> CreateClientKeyAsync()
+    {
+        var (_, plaintext) = await _clientKeys.CreateAsync(new ClientKeyDraft("handoff-test", null, null));
+        return plaintext;
+    }
+
     private async Task<WebApplication> StartKeeperAsync(string pipe, IUpstreamClient upstream)
     {
         var builder = WebApplication.CreateSlimBuilder();

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using RouterBalancing.Contracts.Generations;
 
@@ -29,6 +30,16 @@ public static class GenerationPackageInspector
         catch (Exception ex) when (ex is FormatException or CryptographicException)
         {
             throw new InvalidDataException("Generation package signature is invalid.", ex);
+        }
+        using (var archive = ZipFile.OpenRead(packagePath))
+        {
+            var manifestEntry = archive.GetEntry("bundle.json")
+                ?? throw new InvalidDataException("Signed package has no generation manifest.");
+            using var manifestStream = manifestEntry.Open();
+            var signedHash = SHA256.HashData(manifestStream);
+            var finalHash = SHA256.HashData(File.ReadAllBytes(Path.Combine(finalDirectory, "bundle.json")));
+            if (!CryptographicOperations.FixedTimeEquals(signedHash, finalHash))
+                throw new InvalidDataException("Signed package and final generation are not the same bundle.");
         }
         return GenerationBundleManifestLoader.LoadAndValidate(finalDirectory, expectedReleaseId, "win-x64");
     }

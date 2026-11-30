@@ -199,7 +199,16 @@ public sealed class HandoffRollbackTests
                 System.Text.Encoding.UTF8, "application/json"),
         }, HttpCompletionOption.ResponseHeadersRead);
 
-        await fixture.Coordinator.RollbackAsync();
+        try
+        {
+            await fixture.Coordinator.RollbackAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException)
+        {
+            var status = await fixture.Registry.Get(fixture.NewGenerationId).Control.GetStatusAsync(
+                new StatusRequest { GenerationId = fixture.NewGenerationId.ToString() });
+            throw new TimeoutException($"Rollback did not complete: {status}");
+        }
         oldUpstream.Release();
         var body = await response.Content.ReadAsStringAsync();
 
@@ -212,7 +221,7 @@ public sealed class HandoffRollbackTests
 
     private static HandoffCommand Command(string generation) => new()
     {
-        HandoffId = Guid.NewGuid().ToString(),
+        HandoffId = "handoff-1",
         HandoffEpoch = 7,
         GenerationId = generation,
         CommandRevision = 1,

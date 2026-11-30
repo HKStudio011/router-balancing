@@ -72,11 +72,31 @@ public sealed class GenerationSealTests
         Assert.Contains("Committed", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
     }
 
+    [Fact]
+    public async Task Activation_WaitsForPublicAdmissionLeaseBeforeCommit()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new router_balancing_test.Keeper.GatedUpstream(), new router_balancing_test.Keeper.GatedUpstream());
+        await fixture.StartAsync();
+        var publicWriter = fixture.Registry.Admit(1);
+        publicWriter.MarkSubmissionCompleted();
+        await fixture.Coordinator.CutoverAsync();
+
+        var activation = fixture.Coordinator.ActivateAsync();
+        await Task.Delay(150);
+        var blockedBeforeDispose = !activation.IsCompleted;
+        publicWriter.Dispose();
+        await activation.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.True(blockedBeforeDispose);
+        Assert.Equal(HandoffLifecycleState.Committed, fixture.Coordinator.Current!.State);
+    }
+
     private static HandoffCommand Command() => new()
     {
         HandoffId = "handoff-1",
         HandoffEpoch = 7,
-        GenerationId = Guid.NewGuid().ToString(),
+        GenerationId = "old-generation",
         CommandRevision = 1,
     };
 }

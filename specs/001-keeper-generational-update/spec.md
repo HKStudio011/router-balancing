@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-26
 
-**Status**: Implemented — xem `verification.md` cho phạm vi evidence còn lại
+**Status**: Blocked — core remediation đang được kiểm chứng; production vertical slice và OS-process acceptance còn mở
 
 **Input**: User description: "Cải thiện update để request đang trong hàng đợi và request mới không bị mất kết nối khi app hoặc Connection Keeper thay phiên bản. Một bộ phận ổn định giữ kết nối client; request mới được chuyển sang generation mới ở trạng thái chờ. Generation cũ phải xử lý hết hàng đợi và danh sách thực thi trước khi generation mới được dispatch. Hỗ trợ cả streaming và non-streaming; timeout của client không thuộc trách nhiệm của app."
 

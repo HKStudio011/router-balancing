@@ -1,17 +1,26 @@
+using Grpc.Core;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Keeper.Requests;
-using Grpc.Core;
+using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
+using ContractRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
 
 namespace RouterBalancing.Keeper.Generations;
 
-/// <summary>Lifecycle của Keeper: standby/active/drain/seal trước khi retire.</summary>
+/// <summary>Lifecycle serialized của một Keeper generation.</summary>
 public sealed class KeeperLifecycle
 {
     private readonly IRequestQueue _queue;
     private readonly IExecutionList _executions;
     private readonly ResponseFinalizationTracker _responseTracker;
     private readonly KeeperDispatchGate _dispatchGate;
+    private readonly object _sync = new();
+    private string? _generationId;
+    private string? _handoffId;
+    private ulong _handoffEpoch;
+    private ulong _commandRevision;
+    private int _submissions;
+    private DrainCertificate? _certificate;
 
     /// <summary>Tạo lifecycle với queue/execution, response tracker và dispatch fence.</summary>
     public KeeperLifecycle(IRequestQueue queue, IExecutionList executions,
@@ -23,140 +32,279 @@ public sealed class KeeperLifecycle
         _dispatchGate = dispatchGate ?? new KeeperDispatchGate(new DrainGate());
     }
 
-    /// <summary>Trạng thái hiện tại.</summary>
     public GenerationStatus.Types.State State { get; private set; } = GenerationStatus.Types.State.Starting;
-
-    /// <summary>Đã sẵn sàng nhận ingress chưa.</summary>
     public bool ReadyForIngress { get; private set; }
-
-    /// <summary>Có quyền dispatch hay không.</summary>
     public bool DispatchAllowed { get; private set; }
 
-    /// <summary>Đưa generation vào HoldingStandby, chưa có dispatch authority.</summary>
+    /// <summary>Gắn runtime identity từ authenticated handshake.</summary>
+    public void ConfigureIdentity(string generationId)
+    {
+        lock (_sync)
+        {
+            if (_generationId is not null && _generationId != generationId)
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "Generation identity mismatch."));
+            _generationId ??= generationId;
+        }
+    }
+
+    /// <summary>Candidate luôn bắt đầu HoldingStandby với dispatch fence.</summary>
     public void StartStandby()
     {
-        State = GenerationStatus.Types.State.HoldingStandby;
-        ReadyForIngress = true;
-        DispatchAllowed = false;
-        _dispatchGate.Hold();
-    }
-
-    /// <summary>Mở ingress ở Holding, vẫn không có dispatch authority.</summary>
-    public Task<GenerationStatus> OpenIngress(HandoffCommand command)
-    {
-        State = GenerationStatus.Types.State.HoldingIngress;
-        ReadyForIngress = true;
-        DispatchAllowed = false;
-        _dispatchGate.Hold();
-        return Task.FromResult(GetStatus(command.GenerationId));
-    }
-
-    /// <summary>Đóng ingress của old generation nhưng vẫn drain queue hiện có.</summary>
-    public Task<GenerationStatus> CloseIngress(HandoffCommand command)
-    {
-        State = GenerationStatus.Types.State.DrainingIngress;
-        ReadyForIngress = false;
-        DispatchAllowed = true;
-        _dispatchGate.Allow();
-        return Task.FromResult(GetStatus(command.GenerationId));
-    }
-
-    /// <summary>Cho phép generation phục vụ ở Active.</summary>
-    public void Activate()
-    {
-        State = GenerationStatus.Types.State.Active;
-        ReadyForIngress = true;
-        DispatchAllowed = true;
-        _dispatchGate.Allow();
-    }
-
-    /// <summary>Cho phép old generation quay lại Active khi rollback trước commit.</summary>
-    public Task<GenerationStatus> Reactivate(HandoffCommand command)
-    {
-        Activate();
-        return Task.FromResult(GetStatus(command.GenerationId));
-    }
-
-    /// <summary>
-    /// Seal tại quiescent point: queue/execution/response/scheduler đều xong và ingress đã đóng.
-    /// NotReady không thay đổi dispatcher nên old vẫn drain tiếp.
-    /// </summary>
-    public Task<SealResponse> TrySeal(HandoffCommand command)
-    {
-        var canSeal = State == GenerationStatus.Types.State.DrainingIngress
-            && _queue.Snapshot().Count == 0
-            && _executions.TotalInFlight == 0
-            && _responseTracker.UnsettledCount == 0;
-        if (canSeal)
+        lock (_sync)
         {
-            State = GenerationStatus.Types.State.Sealed;
+            State = GenerationStatus.Types.State.HoldingStandby;
+            ReadyForIngress = true;
             DispatchAllowed = false;
             _dispatchGate.Hold();
         }
-
-        return Task.FromResult(new SealResponse
-        {
-            Sealed = canSeal,
-            Certificate = new DrainCertificate
-            {
-                HandoffId = command.HandoffId,
-                HandoffEpoch = command.HandoffEpoch,
-                GenerationId = command.GenerationId,
-                SealedEpoch = command.HandoffEpoch,
-                CertificateRevision = command.CommandRevision,
-            },
-            CurrentStatus = GetStatus(command.GenerationId),
-        });
     }
 
-    /// <summary>Fence new Holding và rút nguyên vẹn các request Pending chưa từng dispatch.</summary>
-    public Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
+    /// <summary>Cho phép initial standalone activation hoặc unit lifecycle trực tiếp.</summary>
+    public void Activate() => SetActive();
+
+    /// <summary>Đăng ký một submission trước validation/response production.</summary>
+    public void BeginSubmission(string generationId)
+    {
+        lock (_sync)
+        {
+            ConfigureIdentity(generationId);
+            if (State is not (GenerationStatus.Types.State.Active
+                or GenerationStatus.Types.State.HoldingIngress
+                or GenerationStatus.Types.State.DrainingIngress))
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Generation ingress is closed."));
+            _submissions++;
+        }
+    }
+
+    /// <summary>Đóng submission lease sau terminal/failure.</summary>
+    public void EndSubmission()
+    {
+        lock (_sync)
+        {
+            if (_submissions <= 0) throw new InvalidOperationException("Submission lease underflow.");
+            _submissions--;
+        }
+    }
+
+    /// <summary>Mở ingress chỉ từ HoldingStandby.</summary>
+    public Task<GenerationStatus> OpenIngress(HandoffCommand command)
+    {
+        lock (_sync)
+        {
+            RequireState(command, GenerationStatus.Types.State.HoldingStandby);
+            Track(command);
+            State = GenerationStatus.Types.State.HoldingIngress;
+            ReadyForIngress = true;
+            DispatchAllowed = false;
+            _dispatchGate.Hold();
+            return Task.FromResult(GetStatus(command.GenerationId));
+        }
+    }
+
+    /// <summary>Đóng ingress old nhưng giữ dispatcher drain.</summary>
+    public Task<GenerationStatus> CloseIngress(HandoffCommand command)
+    {
+        lock (_sync)
+        {
+            if (State == GenerationStatus.Types.State.Starting) SetActive();
+            RequireState(command, GenerationStatus.Types.State.Active);
+            Track(command);
+            State = GenerationStatus.Types.State.DrainingIngress;
+            ReadyForIngress = false;
+            DispatchAllowed = true;
+            _dispatchGate.Allow();
+            return Task.FromResult(GetStatus(command.GenerationId));
+        }
+    }
+
+    /// <summary>Activate new chỉ với certificate đúng handoff và command revision.</summary>
+    public Task<GenerationStatus> Activate(ActivateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request.Command);
+        ArgumentNullException.ThrowIfNull(request.OldDrainCertificate);
+        lock (_sync)
+        {
+            if (State == GenerationStatus.Types.State.Active)
+                return Task.FromResult(GetStatus(request.Command.GenerationId));
+            RequireState(request.Command, GenerationStatus.Types.State.HoldingIngress);
+            Track(request.Command);
+            var certificate = request.OldDrainCertificate;
+            if (certificate.HandoffId != request.Command.HandoffId
+                || certificate.HandoffEpoch != request.Command.HandoffEpoch
+                || certificate.SealedEpoch != request.Command.HandoffEpoch
+                || request.ActivationRevision != request.Command.CommandRevision
+                || !Guid.TryParse(certificate.GenerationId, out _))
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Drain certificate is invalid."));
+            SetActive();
+            return Task.FromResult(GetStatus(request.Command.GenerationId));
+        }
+    }
+
+    /// <summary>Reactivate old trước commit, hoặc standalone initial generation.</summary>
+    public Task<GenerationStatus> Reactivate(HandoffCommand command)
+    {
+        lock (_sync)
+        {
+            if (command.HandoffId != "standalone")
+            {
+                if (State is not (GenerationStatus.Types.State.DrainingIngress
+                    or GenerationStatus.Types.State.Sealed))
+                    throw new RpcException(new Status(StatusCode.FailedPrecondition, "Old cannot reactivate now."));
+                Track(command);
+            }
+            else
+            {
+                ConfigureIdentity(command.GenerationId);
+            }
+            SetActive();
+            return Task.FromResult(GetStatus(command.GenerationId));
+        }
+    }
+
+    /// <summary>Seal tại quiescent point gồm cả pre-fence submissions.</summary>
+    public Task<SealResponse> TrySeal(HandoffCommand command)
+    {
+        lock (_sync)
+        {
+            if (State == GenerationStatus.Types.State.Sealed && _certificate is not null)
+            {
+                Track(command);
+                return Task.FromResult(new SealResponse
+                {
+                    Sealed = true,
+                    Certificate = _certificate.Clone(),
+                    CurrentStatus = GetStatus(command.GenerationId),
+                });
+            }
+            RequireState(command, GenerationStatus.Types.State.DrainingIngress);
+            Track(command);
+            var canSeal = _queue.Snapshot().Count == 0 && _executions.TotalInFlight == 0
+                && _responseTracker.UnsettledCount == 0 && _submissions == 0;
+            if (canSeal)
+            {
+                State = GenerationStatus.Types.State.Sealed;
+                DispatchAllowed = false;
+                _dispatchGate.Hold();
+                _certificate = new DrainCertificate
+                {
+                    HandoffId = command.HandoffId,
+                    HandoffEpoch = command.HandoffEpoch,
+                    GenerationId = command.GenerationId,
+                    SealedEpoch = command.HandoffEpoch,
+                    CertificateRevision = command.CommandRevision,
+                };
+            }
+            return Task.FromResult(new SealResponse
+            {
+                Sealed = canSeal,
+                Certificate = canSeal ? _certificate!.Clone() : new DrainCertificate(),
+                CurrentStatus = GetStatus(command.GenerationId),
+            });
+        }
+    }
+
+    /// <summary>Fence new rồi chờ submissions quiesce trước khi rút queue thật.</summary>
+    public async Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
         KeeperPendingRequestRegistry pendingRequests)
     {
         ArgumentNullException.ThrowIfNull(pendingRequests);
-        if (State != GenerationStatus.Types.State.HoldingIngress)
-            throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                "Only a Holding ingress generation can withdraw pending requests."));
-
-        State = GenerationStatus.Types.State.Faulted;
-        ReadyForIngress = false;
-        DispatchAllowed = false;
-        _dispatchGate.Hold();
-        var snapshot = _queue.Snapshot();
-        var envelopes = new List<RequestEnvelope>(snapshot.Count);
-        foreach (var queued in snapshot)
+        lock (_sync)
         {
-            var envelope = pendingRequests.Get(queued.Id);
-            if (envelope is null || queued.EverDispatched || envelope.EverDispatched)
-                throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                    "Withdrawal contains unknown or previously dispatched work."));
-            envelopes.Add(envelope);
+            RequireState(command, GenerationStatus.Types.State.HoldingIngress);
+            Track(command);
+            State = GenerationStatus.Types.State.Faulted;
+            ReadyForIngress = false;
+            DispatchAllowed = false;
+            _dispatchGate.Hold();
         }
+        while (CountSubmissions() > 0) await Task.Delay(10);
 
+        var snapshot = _queue.Snapshot();
         var response = new WithdrawPendingResponse { WithdrawalRevision = command.CommandRevision };
         foreach (var queued in snapshot)
         {
+            var envelope = pendingRequests.Get(queued.Id)
+                ?? throw new RpcException(new Status(StatusCode.FailedPrecondition, "Unknown queued work."));
+            if (queued.EverDispatched || envelope.EverDispatched)
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Dispatched work cannot withdraw."));
+            envelope.Priority = queued.Priority switch
+            {
+                CoreRequestPriority.Highest => ContractRequestPriority.Highest,
+                CoreRequestPriority.High => ContractRequestPriority.High,
+                _ => ContractRequestPriority.Normal,
+            };
             if (!_queue.TryRemove(queued.Id, out var removed))
-                throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                    "A queued request changed state during withdrawal."));
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Queue changed during withdrawal."));
             pendingRequests.MarkWithdrawn(queued.Id);
             removed.Completion.TrySetResult(new DispatchOutcome.Cancelled());
-            response.Requests.Add(envelopes.First(envelope => envelope.RequestId == queued.Id));
+            response.Requests.Add(envelope);
         }
-        return Task.FromResult(response);
+        return response;
+    }
+
+    /// <summary>Chỉ sealed/faulted generation mới được shutdown.</summary>
+    public void EnsureCanShutdown()
+    {
+        lock (_sync)
+        {
+            if (State is not (GenerationStatus.Types.State.Sealed or GenerationStatus.Types.State.Faulted))
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Generation is not retired-ready."));
+        }
     }
 
     /// <summary>Snapshot queue/execution/response theo lifecycle hiện tại.</summary>
-    public GenerationStatus GetStatus(string generationId) => new()
+    public GenerationStatus GetStatus(string generationId)
     {
-        GenerationId = generationId,
-        State = State,
-        ReadyForIngress = ReadyForIngress,
-        DispatchAllowed = DispatchAllowed,
-        PendingCount = _queue.Snapshot().Count,
-        InFlightCount = _executions.TotalInFlight,
-        UnsettledResponseCount = _responseTracker.UnsettledCount,
-        SchedulerActivityCount = 0,
-        StatusRevision = 0,
-    };
+        lock (_sync)
+            return new GenerationStatus
+            {
+                GenerationId = generationId,
+                State = State,
+                ReadyForIngress = ReadyForIngress,
+                DispatchAllowed = DispatchAllowed,
+                PendingCount = _queue.Snapshot().Count,
+                InFlightCount = _executions.TotalInFlight,
+                UnsettledResponseCount = _responseTracker.UnsettledCount,
+                SchedulerActivityCount = _submissions,
+            };
+    }
+
+    private int CountSubmissions()
+    {
+        lock (_sync) return _submissions;
+    }
+
+    private void SetActive()
+    {
+        lock (_sync)
+        {
+            State = GenerationStatus.Types.State.Active;
+            ReadyForIngress = true;
+            DispatchAllowed = true;
+            _dispatchGate.Allow();
+        }
+    }
+
+    private void RequireState(HandoffCommand command, GenerationStatus.Types.State expected)
+    {
+        ConfigureIdentity(command.GenerationId);
+        if (State != expected)
+            throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                $"Command requires generation state {expected}."));
+    }
+
+    private void Track(HandoffCommand command)
+    {
+        if (_handoffId is null)
+        {
+            _handoffId = command.HandoffId;
+            _handoffEpoch = command.HandoffEpoch;
+            _commandRevision = command.CommandRevision;
+            return;
+        }
+        if (_handoffId != command.HandoffId || _handoffEpoch != command.HandoffEpoch
+            || command.CommandRevision < _commandRevision)
+            throw new RpcException(new Status(StatusCode.Aborted, "Stale handoff command."));
+        _commandRevision = command.CommandRevision;
+    }
 }

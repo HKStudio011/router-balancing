@@ -109,6 +109,17 @@ public static class PublicResponseMapper
         if (frame.Sequence > 0) state.LastSequence = frame.Sequence;
     }
 
+    /// <summary>Không biến EOF/transport failure thành response thành công rỗng.</summary>
+    public static async Task TransportFailureAsync(HttpContext context, PublicResponseState state)
+    {
+        if (state.Terminal) return;
+        var payload = state.IsStream
+            ? "data: {\"error\":{\"message\":\"Upstream response ended unexpectedly\",\"type\":\"server_error\"}}\n\n"u8.ToArray()
+            : "{\"error\":{\"message\":\"Upstream response ended unexpectedly\",\"type\":\"server_error\"}}"u8.ToArray();
+        if (state.AtLineStart) await context.Response.Body.WriteAsync(payload, context.RequestAborted);
+        state.Terminal = true;
+    }
+
     /// <summary>Ghi keepalive độc lập với Keeper, chỉ tại line boundary.</summary>
     public static async Task KeepAliveAsync(HttpContext context, PublicResponseState state)
     {

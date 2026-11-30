@@ -22,7 +22,8 @@ try
     using var registry = new GenerationClientRegistry();
     using var processes = new GenerationProcessRegistry();
     var generationId = Guid.NewGuid();
-    var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory);
+    var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
+        initializeStorage: true);
     var process = await GenerationProcessSupervisor.StartAsync(launch);
     processes.Register(process);
     await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability);

@@ -108,6 +108,15 @@ public sealed class KeeperRequestServiceTests : IDisposable
         ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
         builder.Services.AddSingleton<ResponseFinalizationTracker>();
         builder.Services.AddSingleton<KeeperPendingRequestRegistry>();
+        builder.Services.AddSingleton(sp =>
+        {
+            var lifecycle = new KeeperLifecycle(
+                sp.GetRequiredService<IRequestQueue>(), sp.GetRequiredService<IExecutionList>(),
+                sp.GetRequiredService<ResponseFinalizationTracker>(),
+                new KeeperDispatchGate(sp.GetRequiredService<DrainGate>()));
+            lifecycle.Activate();
+            return lifecycle;
+        });
         builder.Services.AddSingleton(upstream);
         builder.Services.AddSingleton<KeeperRequestService>();
         _app = builder.Build();
