@@ -24,6 +24,8 @@ public static class PublicRequestEndpoints
         ArgumentNullException.ThrowIfNull(registry);
         var controls = new RequestControlRouter(registry);
         app.MapGet("/health", () => Results.Json(new { status = "ok" }));
+        app.MapGet("/v1/models", context => ForwardPublicResourceAsync(context, registry, PublicResource.Models));
+        app.MapGet("/v1/requests", context => ForwardPublicResourceAsync(context, registry, PublicResource.Requests));
         app.MapPost("/v1/chat/completions", (HttpContext context) =>
             ForwardAsync(context, registry, ProxyEndpoint.Chat));
         app.MapPost("/v1/responses", (HttpContext context) =>
@@ -43,10 +45,10 @@ public static class PublicRequestEndpoints
                     await context.Response.WriteAsJsonAsync(new { cancelled = true });
                     break;
                 case CancelResponse.Types.Result.NotCancellable:
-                    await WriteErrorAsync(context, 409, $"The request '{id}' is not cancellable");
+                    await WriteErrorAsync(context, 409, $"The request '{id}' is not cancellable", "not_cancellable");
                     break;
                 default:
-                    await WriteErrorAsync(context, 404, $"The request '{id}' does not exist");
+                    await WriteErrorAsync(context, 404, $"The request '{id}' does not exist", "request_not_found");
                     break;
             }
         });
@@ -66,10 +68,10 @@ public static class PublicRequestEndpoints
                     await context.Response.WriteAsJsonAsync(new { updated = true });
                     break;
                 case SetPriorityResponse.Types.Result.NotUpdatable:
-                    await WriteErrorAsync(context, 409, $"The request '{id}' priority is not updatable");
+                    await WriteErrorAsync(context, 409, $"The request '{id}' priority is not updatable", "not_cancellable");
                     break;
                 default:
-                    await WriteErrorAsync(context, 404, $"The request '{id}' does not exist");
+                    await WriteErrorAsync(context, 404, $"The request '{id}' does not exist", "request_not_found");
                     break;
             }
         });
@@ -101,6 +103,7 @@ public static class PublicRequestEndpoints
         var state = new PublicResponseState();
         GenerationAdmission? admission = null;
         ClientExchange? exchange = null;
+        AsyncServerStreamingCall<ResponseFrame>? call = null;
         try
         {
             admission = registry.Admit(buffer.Length);
@@ -123,7 +126,7 @@ public static class PublicRequestEndpoints
 
             context.Response.Headers["X-Request-Id"] = requestId;
             context.Response.Headers["X-Connection-Id"] = context.Connection.Id;
-            var call = generation.Requests.Execute(envelope, cancellationToken: context.RequestAborted);
+            call = generation.Requests.Execute(envelope, cancellationToken: context.RequestAborted);
             Task<bool>? moveNext = null;
             while (!state.Terminal)
             {
@@ -196,9 +199,61 @@ public static class PublicRequestEndpoints
         }
         finally
         {
+            call?.Dispose();
             if (exchange is not null) registry.Exchanges.Remove(exchange);
             admission?.Dispose();
         }
+    }
+
+    private static async Task ForwardPublicResourceAsync(HttpContext context,
+        GenerationClientRegistry registry, PublicResource resource)
+    {
+        if (resource == PublicResource.Models)
+        {
+            var generation = registry.Current;
+            var request = new PublicResourceRequest
+            {
+                GenerationId = generation.Id.ToString(),
+                Resource = resource,
+            };
+            foreach (var header in ReadPublicHeaders(context)) request.PublicHeaders.Add(header.Key, header.Value);
+            var response = await generation.Requests.GetPublicResourceAsync(request,
+                cancellationToken: context.RequestAborted);
+            await WriteAuthorizationAsync(context, new ControlAuthorizationResponse
+            {
+                StatusCode = response.StatusCode,
+                ContentType = response.ContentType,
+                ErrorBody = response.Body,
+            });
+            return;
+        }
+
+        var items = new List<System.Text.Json.JsonElement>();
+        foreach (var generation in registry.Snapshot())
+        {
+            var request = new PublicResourceRequest
+            {
+                GenerationId = generation.Id.ToString(),
+                Resource = resource,
+            };
+            foreach (var header in ReadPublicHeaders(context)) request.PublicHeaders.Add(header.Key, header.Value);
+            var response = await generation.Requests.GetPublicResourceAsync(request,
+                cancellationToken: context.RequestAborted);
+            if (response.StatusCode != 200)
+            {
+                await WriteAuthorizationAsync(context, new ControlAuthorizationResponse
+                {
+                    StatusCode = response.StatusCode,
+                    ContentType = response.ContentType,
+                    ErrorBody = response.Body,
+                });
+                return;
+            }
+            using var document = JsonDocument.Parse(response.Body.ToByteArray());
+            if (document.RootElement.TryGetProperty("requests", out var requests))
+                items.AddRange(requests.EnumerateArray().Select(item => item.Clone()));
+        }
+        await context.Response.WriteAsJsonAsync(new { requests = items }, context.RequestAborted);
     }
 
     private static IReadOnlyDictionary<string, string> ReadPublicHeaders(HttpContext context)
@@ -259,7 +314,8 @@ public static class PublicRequestEndpoints
 
     private static string NewRequestId() => Guid.NewGuid().ToString("N")[..8];
 
-    private static async Task WriteErrorAsync(HttpContext context, int status, string message)
+    private static async Task WriteErrorAsync(HttpContext context, int status, string message,
+        string? code = null)
     {
         context.Response.StatusCode = status;
         if (status == StatusCodes.Status503ServiceUnavailable)
@@ -267,7 +323,7 @@ public static class PublicRequestEndpoints
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(JsonSerializer.Serialize(new
         {
-            error = new { message, type = "invalid_request_error", param = (string?)null, code = (string?)null },
+            error = new { message, type = "invalid_request_error", param = (string?)null, code },
         }), context.RequestAborted);
     }
 

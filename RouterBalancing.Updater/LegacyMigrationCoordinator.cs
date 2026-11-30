@@ -13,15 +13,22 @@ internal enum LegacyMigrationState
 }
 
 /// <summary>Bridge N→N+1: cho phép disconnect cuối, giữ offline rollback và stable launcher.</summary>
+internal sealed record OwnerLaunchRecord(string GenerationDirectory, string PackagePath,
+    string SignaturePath, string PublicKeyBase64, int Port);
+
+/// <summary>Bridge N→N+1: cho phép disconnect cuối, giữ offline rollback và stable launcher.</summary>
 internal sealed class LegacyMigrationCoordinator
 {
+    private readonly OwnerLaunchRecord? _ownerLaunch;
     private readonly string _legacyDirectory;
     private readonly string _legacyExecutable;
     private readonly string _stableLauncher;
     private readonly string _journalPath;
 
-    internal LegacyMigrationCoordinator(string legacyDirectory, string legacyExecutable)
+    internal LegacyMigrationCoordinator(string legacyDirectory, string legacyExecutable,
+        OwnerLaunchRecord? ownerLaunch = null)
     {
+        _ownerLaunch = ownerLaunch;
         _legacyDirectory = Path.GetFullPath(legacyDirectory);
         _legacyExecutable = Path.GetFullPath(legacyExecutable);
         var installRoot = Directory.GetParent(_legacyDirectory)
@@ -49,6 +56,7 @@ internal sealed class LegacyMigrationCoordinator
             State = LegacyMigrationState.OwnerStarted;
             WriteJournal();
             await repointStableLauncher(_stableLauncher);
+            if (_ownerLaunch is not null) WriteOwnerLaunchRecord();
             State = LegacyMigrationState.Completed;
             WriteJournal();
         }
@@ -59,6 +67,22 @@ internal sealed class LegacyMigrationCoordinator
             WriteJournal();
             throw;
         }
+    }
+
+    private void WriteOwnerLaunchRecord()
+    {
+        var installRoot = Path.GetDirectoryName(_journalPath)!;
+        var record = new
+        {
+            ownerExecutablePath = Path.Combine(installRoot, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = _ownerLaunch!.GenerationDirectory,
+            packagePath = _ownerLaunch.PackagePath,
+            signaturePath = _ownerLaunch.SignaturePath,
+            publicKeyBase64 = _ownerLaunch.PublicKeyBase64,
+            port = _ownerLaunch.Port,
+            roleDirectory = Path.Combine(installRoot, "runtime"),
+        };
+        File.WriteAllText(Path.Combine(installRoot, "owner-launch.json"), JsonSerializer.Serialize(record));
     }
 
     private void WriteJournal() =>

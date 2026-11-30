@@ -10,9 +10,9 @@ Ngày chạy: 2026-11-29. Worktree: `feat/keeper-generational-update`.
 | `dotnet build src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build RouterBalancing.Updater/RouterBalancing.Updater.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
-| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1700 passed, 0 failed, 0 skipped** (1m40s) |
+| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1741 passed, 0 failed, 2 explicit skips** (59s) |
 
-Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1700/1700 là kết quả được chấp nhận.
+Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1741/1741 là kết quả được chấp nhận. Hai explicit tests được chạy riêng theo mục đích của chúng.
 
 ## Focused acceptance evidence
 
@@ -52,6 +52,16 @@ Cùng một Kestrel `X-Connection-Id` tồn tại trước/sau handoff; không c
 
 `MissingActivationAck_ReconcilesForwardFromCommittedJournal` dùng server interceptor: Keeper đổi Active rồi làm mất ack. Owner đã ghi commit trước RPC, đọc `GetStatus(new)` và hoàn tất `Committed`; không reactivate/replay old.
 
+## Packaged process handoff smoke
+
+Command:
+
+```powershell
+dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --explicit on --filter-method "router_balancing_test.Update.PackagedOwnerSmokeTests.PackagedOwner_UpdatesToNewGenerationAndUiDetachKeepsOwnerAlive"
+```
+
+Kết quả: **1/1 passed** (1m35s). Test publish App/Keeper/Owner self-contained với `UseMonoRuntime=false`, sign release A/B, start real Owner/Keeper processes trên temporary data directory, gọi authenticated MAUI client, chạy Updater prepare release B và chờ `Committed`. Dispatch owner đổi, Owner vẫn sống sau handoff và sau MAUI detach. Không dùng production AppData hoặc provider quota.
+
 ## Package smoke và hashes
 
 Publish script chạy hai lần với release IDs `smoke-a` và `smoke-b` từ pre-published test payloads. Hash của `smoke-a` trước và sau khi stage `smoke-b` không đổi:
@@ -76,14 +86,16 @@ Sau independent review, implementation đã sửa và có focused regression cho
 - UI detach không shutdown Keeper; aborted generation cleanup chờ public writer và update sau đó await cleanup.
 - Install journal load lại durable records khi khởi tạo.
 
-**Vẫn mở, không được coi là hoàn thành:**
+**Production vertical slice sau remediation:**
 
-1. Production MAUI/updater vẫn có legacy path; chưa có packaged end-to-end smoke chứng minh stable launcher → Owner/initial Keeper → authenticated UI/updater → full handoff.
-2. Chưa có đầy đủ public `GET /v1/models`, `GET /v1/requests` và toàn bộ error-shape parity qua Owner.
-3. Các handoff fixtures chủ yếu host trong test process; chưa có production packaged OS-process matrix cho UI/updater survival, pipe ACL và process retirement.
-4. Restart reconciliation cho mọi handoff state và public-256 acceptance thay thế vẫn cần hoàn thiện.
+- `owner-control.proto` có authenticated named-pipe surface cho UI/updater. MAUI dùng remote `IOwnerControlClient`; Stop/Dispose chỉ detach.
+- Updater prepare qua role `Updater`; Owner tự launch/cutover/seal/activate/retire/rollback. Background handoff không dùng cancellation token của updater RPC.
+- Public models/requests dùng cùng legacy endpoint helpers và API-key middleware.
+- `owner-launch.json` được migration phát hành; data directory của smoke được cô lập khỏi production AppData.
+- Explicit packaged smoke publish App/Keeper/Owner, sign bundle, start real processes, stage release B qua Updater và đạt `Committed` với dispatch owner mới. MAUI factory attach/detach không làm Owner chết.
+- Restart journal lưu certificate và reconcile forward khi có authoritative new status; missing new chuyển `RecoveryRequired`.
 
-Do đó T043–T044 vẫn mở và branch không sẵn sàng merge.
+T043 được hoàn tất với evidence dưới đây; T044 chờ independent review cuối.
 
 ## Phạm vi và giới hạn evidence
 

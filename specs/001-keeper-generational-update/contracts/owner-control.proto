@@ -1,0 +1,18 @@
+syntax = "proto3";
+package routerbalancing.owner.v1;
+option csharp_namespace = "RouterBalancing.Contracts.Owner.V1";
+import "keeper-request.proto";
+import "generation-control.proto";
+service OwnerControlService {
+  rpc GetStatus(routerbalancing.keeper.v1.StatusRequest) returns (routerbalancing.keeper.v1.GenerationStatus);
+  rpc GetHandoff(routerbalancing.keeper.v1.StatusRequest) returns (HandoffSnapshot);
+  rpc ListQueued(routerbalancing.keeper.v1.StatusRequest) returns (routerbalancing.keeper.v1.QueuedList);
+  rpc GetQueued(routerbalancing.keeper.v1.QueuedLookup) returns (routerbalancing.keeper.v1.QueuedReply);
+  rpc Cancel(routerbalancing.keeper.v1.CancelRequest) returns (routerbalancing.keeper.v1.CancelResponse);
+  rpc SetPriority(routerbalancing.keeper.v1.SetPriorityRequest) returns (routerbalancing.keeper.v1.SetPriorityResponse);
+  rpc InvalidateConfiguration(routerbalancing.keeper.v1.ConfigurationRevision) returns (routerbalancing.keeper.v1.Acknowledgement);
+  rpc WatchEvents(routerbalancing.keeper.v1.EventsRequest) returns (stream routerbalancing.keeper.v1.KeeperEvent);
+  rpc PrepareHandoff(PrepareHandoffRequest) returns (routerbalancing.keeper.v1.Acknowledgement);
+}
+message PrepareHandoffRequest { string release_id=1; string final_directory=2; string package_path=3; string signature_path=4; string public_key_base64=5; }
+message HandoffSnapshot { string handoff_id=1; uint64 handoff_epoch=2; string state=3; string dispatch_owner_generation_id=4; routerbalancing.keeper.v1.GenerationStatus old=5; routerbalancing.keeper.v1.GenerationStatus new=6; string failure_reason=7; }

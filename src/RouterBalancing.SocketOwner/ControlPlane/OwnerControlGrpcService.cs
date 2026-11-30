@@ -1,0 +1,66 @@
+using Grpc.Core;
+using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.SocketOwner.Generations;
+using OwnerControlGrpc = RouterBalancing.Contracts.Owner.V1.OwnerControlService;
+
+namespace RouterBalancing.SocketOwner.ControlPlane;
+
+/// <summary>Authenticated Owner control surface cho UI và update broker.</summary>
+public sealed class OwnerControlGrpcService(
+    OwnerControlService control, GenerationUpdateService updates)
+    : OwnerControlGrpc.OwnerControlServiceBase
+{
+    public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
+        control.GetStatusAsync();
+
+    public override async Task<HandoffSnapshot> GetHandoff(StatusRequest request, ServerCallContext context)
+    {
+        var snapshot = await control.GetHandoffAsync();
+        return new HandoffSnapshot
+        {
+            HandoffId = snapshot.HandoffId.ToString(),
+            HandoffEpoch = snapshot.HandoffEpoch,
+            State = snapshot.State.ToString(),
+            DispatchOwnerGenerationId = snapshot.DispatchOwnerGenerationId.ToString(),
+            Old = snapshot.Old,
+            New = snapshot.New,
+            FailureReason = snapshot.FailureReason ?? string.Empty,
+        };
+    }
+
+    public override Task<QueuedList> ListQueued(StatusRequest request, ServerCallContext context) =>
+        control.ListQueuedAsync();
+
+    public override Task<QueuedReply> GetQueued(QueuedLookup request, ServerCallContext context) =>
+        control.GetQueuedAsync(request.RequestId);
+
+    public override Task<CancelResponse> Cancel(CancelRequest request, ServerCallContext context) =>
+        control.CancelAsync(request.RequestId);
+
+    public override Task<SetPriorityResponse> SetPriority(SetPriorityRequest request, ServerCallContext context) =>
+        control.SetPriorityAsync(request.RequestId, request.Priority);
+
+    public override async Task<Acknowledgement> InvalidateConfiguration(ConfigurationRevision request,
+        ServerCallContext context) => new()
+        {
+            Accepted = await control.InvalidateConfigurationAsync(request.Revision,
+                request.ChangedAreas.ToArray()),
+            Revision = request.Revision,
+        };
+
+    public override async Task WatchEvents(EventsRequest request,
+        IServerStreamWriter<KeeperEvent> responseStream, ServerCallContext context)
+    {
+        foreach (var item in await control.WatchEventsAsync(request.AfterEventId,
+                     request.EventAreas.ToArray()))
+            await responseStream.WriteAsync(item);
+    }
+
+    public override async Task<Acknowledgement> PrepareHandoff(PrepareHandoffRequest request,
+        ServerCallContext context)
+    {
+        await updates.PrepareAsync(request, context.CancellationToken);
+        return new Acknowledgement { Accepted = true };
+    }
+}

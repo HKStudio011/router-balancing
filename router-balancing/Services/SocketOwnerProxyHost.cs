@@ -13,20 +13,18 @@ namespace router_balancing.Services;
 /// </summary>
 public sealed class SocketOwnerProxyHost : IProxyHost
 {
-    private readonly OwnerControlService _control;
+    private readonly IOwnerControlClient _control;
     private readonly IAppSettingsService _settings;
-    private readonly Func<Guid, string> _pipeName;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _isRunning;
     private bool _disposed;
 
     /// <summary>Tạo bridge với generation pipe factory phù hợp test hoặc production launcher.</summary>
-    public SocketOwnerProxyHost(OwnerControlService control, IAppSettingsService settings,
+    public SocketOwnerProxyHost(IOwnerControlClient control, IAppSettingsService settings,
         Func<Guid, string>? pipeName = null)
     {
         _control = control;
         _settings = settings;
-        _pipeName = pipeName ?? (id => id.ToString("N"));
     }
 
     /// <inheritdoc/>
@@ -46,8 +44,7 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         try
         {
             if (_isRunning) return;
-            var generationId = Guid.NewGuid();
-            await _control.RegisterAsync(generationId, _pipeName(generationId));
+            await _control.GetStatusAsync();
             _isRunning = true;
             Port = _settings.Port;
             StateChanged?.Invoke();

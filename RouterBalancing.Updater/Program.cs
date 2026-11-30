@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using RouterBalancing.Updater;
+using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.SocketOwner.ControlPlane;
 
 if (args.Length > 0 && args[0] == "--generation")
-    return RunGeneration(args);
+    return await RunGeneration(args);
 
 if (args is not ["--zip", _, "--pid", _, "--app-dir", _])
 {
@@ -110,7 +112,7 @@ finally
 }
 
 /// <summary>Generation mode chỉ verify/stage/rename; unelevated broker quyết định Owner prepare.</summary>
-static int RunGeneration(string[] args)
+static async Task<int> RunGeneration(string[] args)
 {
     try
     {
@@ -125,7 +127,22 @@ static int RunGeneration(string[] args)
         var zip = Required("--zip");
         GenerationPackageValidator.ValidateSignature(zip, Required("--signature"), Required("--public-key"));
         var staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
-        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), Required("--release-id"));
+        var releaseId = Required("--release-id");
+        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), releaseId);
+        if (values.TryGetValue("--owner-role-directory", out var roleDirectory))
+        {
+            var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
+            var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
+            using var owner = new OwnerControlGrpcClient(connection);
+            await owner.PrepareHandoffAsync(new PrepareHandoffRequest
+            {
+                ReleaseId = releaseId,
+                FinalDirectory = final,
+                PackagePath = zip,
+                SignaturePath = Required("--signature"),
+                PublicKeyBase64 = Required("--public-key"),
+            });
+        }
         Console.WriteLine(final);
         return 0;
     }

@@ -11,6 +11,25 @@ service KeeperRequestService {
   rpc Cancel(CancelRequest) returns (CancelResponse);
   rpc SetPriority(SetPriorityRequest) returns (SetPriorityResponse);
   rpc AuthorizeControl(ControlAuthorizationRequest) returns (ControlAuthorizationResponse);
+  rpc GetPublicResource(PublicResourceRequest) returns (PublicResourceResponse);
+}
+
+enum PublicResource {
+  PUBLIC_RESOURCE_UNSPECIFIED = 0;
+  PUBLIC_RESOURCE_MODELS = 1;
+  PUBLIC_RESOURCE_REQUESTS = 2;
+}
+
+message PublicResourceRequest {
+  string generation_id = 1;
+  PublicResource resource = 2;
+  map<string, string> public_headers = 3;
+}
+
+message PublicResourceResponse {
+  int32 status_code = 1;
+  string content_type = 2;
+  bytes body = 3;
 }
 
 message ControlAuthorizationRequest {

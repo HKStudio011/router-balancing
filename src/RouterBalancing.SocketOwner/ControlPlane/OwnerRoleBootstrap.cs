@@ -85,6 +85,14 @@ public sealed class OwnerRoleBootstrap
         }
     }
 
+    /// <summary>Đọc owner epoch hiện tại rồi role record tương ứng.</summary>
+    public async Task<OwnerRoleConnection> ReadCurrentAsync(OwnerRole role)
+    {
+        if (!File.Exists(EpochPath) || !Guid.TryParse(await File.ReadAllTextAsync(EpochPath), out var epoch))
+            throw new InvalidDataException("Owner epoch is unavailable.");
+        return await ReadAsync(role, epoch);
+    }
+
     /// <summary>Rotate epoch và cấp capability mới cho các role đã đăng ký.</summary>
     public async Task<Guid> RotateAsync()
     {

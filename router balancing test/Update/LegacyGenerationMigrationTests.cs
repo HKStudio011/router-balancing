@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -60,6 +61,23 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
 
         Assert.Equal(LegacyMigrationState.RolledBack, coordinator.State);
         Assert.Equal("legacy", File.ReadAllText(stableLauncher));
+    }
+
+    [Fact]
+    public async Task SuccessfulMigration_WritesOwnerLaunchMetadata()
+    {
+        CreateLegacy();
+        var coordinator = new LegacyMigrationCoordinator(Path.Combine(_root, "legacy"),
+            Path.Combine(_root, "legacy", "router-balancing.exe"),
+            new OwnerLaunchRecord("generation", "package", "signature", "public-key", 8317));
+
+        await coordinator.MigrateAsync(() => Task.CompletedTask,
+            _ => Task.CompletedTask, _ => Task.CompletedTask);
+
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(
+            Path.Combine(_root, "owner-launch.json")));
+        Assert.Equal("generation", document.RootElement.GetProperty("generationDirectory").GetString());
+        Assert.Equal(8317, document.RootElement.GetProperty("port").GetInt32());
     }
 
     private string CreateLegacy()

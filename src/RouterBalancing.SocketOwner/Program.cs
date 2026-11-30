@@ -1,10 +1,18 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using RouterBalancing.SocketOwner.ControlPlane;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
 using RouterBalancing.SocketOwner.PublicHttp;
+
+if (!OperatingSystem.IsWindows())
+{
+    Console.Error.WriteLine("Socket Owner named-pipe hosting requires Windows.");
+    return 1;
+}
 
 try
 {
@@ -28,15 +36,33 @@ try
     processes.Register(process);
     await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability);
     var coordinator = new GenerationHandoffCoordinator(registry,
-        new HandoffJournal(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "router-balancing", "handoff-journal.json")));
+        new HandoffJournal(Path.Combine(RuntimeDataDirectory(), "handoff-journal.json")));
+    await coordinator.RecoverAsync();
+    var ownerPipe = "router-balancing-owner";
+    var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(RuntimeDataDirectory(), "runtime"));
+    var roles = new Dictionary<OwnerRole, OwnerRoleConnection>
+    {
+        [OwnerRole.Ui] = await roleBootstrap.IssueAsync(OwnerRole.Ui, ownerPipe),
+        [OwnerRole.Updater] = await roleBootstrap.IssueAsync(OwnerRole.Updater, ownerPipe),
+    };
+    var control = new RouterBalancing.SocketOwner.ControlPlane.OwnerControlService(registry, coordinator);
+    var updates = new GenerationUpdateService(registry, coordinator, processes);
     var builder = WebApplication.CreateSlimBuilder();
-    builder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(port,
-        listen => listen.Protocols = HttpProtocols.Http1AndHttp2));
+    builder.WebHost.UseNamedPipes(options => options.CurrentUserOnly = true);
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        options.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+        options.ListenNamedPipe(ownerPipe, listen => listen.Protocols = HttpProtocols.Http2);
+    });
+    builder.Services.AddSingleton<IReadOnlyDictionary<OwnerRole, OwnerRoleConnection>>(roles);
+    builder.Services.AddSingleton<OwnerRoleAuthorizationInterceptor>();
+    builder.Services.AddGrpc(options => options.Interceptors.Add<OwnerRoleAuthorizationInterceptor>());
+    builder.Services.AddSingleton(control);
+    builder.Services.AddSingleton(updates);
     builder.Logging.ClearProviders();
     var app = builder.Build();
     PublicRequestEndpoints.Map(app, registry);
+    app.MapGrpcService<OwnerControlGrpcService>();
     app.Lifetime.ApplicationStopping.Register(() => coordinator.Current?.RequireRecovery(
         "Socket Owner is stopping; no speculative request replay is allowed."));
     await app.RunAsync();
@@ -47,6 +73,11 @@ catch (Exception ex)
     Console.Error.WriteLine($"Socket Owner startup failed: {ex.Message}");
     return 1;
 }
+
+static string RuntimeDataDirectory() =>
+    Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
+        ? Path.GetFullPath(overrideDirectory)
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 
 static Dictionary<string, string> ParseArguments(string[] args)
 {

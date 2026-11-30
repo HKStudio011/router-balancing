@@ -560,131 +560,11 @@ public static class ProxyApp
         app.MapGet("/health", () => Results.Json(new { status = "ok" }));
 
         // Danh sách model đã bật, đúng shape OpenAI /v1/models để client không cần phân biệt
-        app.MapGet("/v1/models", async (HttpContext http) =>
-        {
-            var factory = http.RequestServices
-                .GetRequiredService<IDbContextFactory<RouterBalancingDbContext>>();
-            using var db = factory.CreateDbContext();
-            var modelRows = await db.Models.AsNoTracking()
-                .Where(m => m.Enabled)
-                .OrderBy(m => m.Id)
-                .Select(m => new
-                {
-                    m.Id,
-                    ModelId = m.ModelId,
-                    Created = m.CreatedAt.ToUnixTimeSeconds(),
-                    OwnedBy = m.Provider != null ? m.Provider.Name : "unknown",
-                    m.ContextWindow,
-                })
-                .ToListAsync(http.RequestAborted);
-
-            // Capability (Task 4): đọc qua IModelCapabilityReader — một query/bảng cho mọi model,
-            // không đọc cột capability cũ trên Models. Model chưa có fact → Empty → mọi flag
-            // null = "chưa rõ" (KHÔNG phải false); key luôn tồn tại để client phân biệt.
-            var capabilityViews = await http.RequestServices
-                .GetRequiredService<IModelCapabilityReader>()
-                .ReadManyAsync(modelRows.Select(m => m.Id).ToList(), http.RequestAborted);
-
-            var models = modelRows.Select(row =>
-            {
-                capabilityViews.TryGetValue(row.Id, out var view);
-                return new
-                {
-                    id = row.ModelId,
-                    // @object: keyword 'object' không đặt được thẳng làm tên member — JSON vẫn ra "object"
-                    @object = "model",
-                    created = row.Created,
-                    owned_by = row.OwnedBy,
-                    capabilities = new
-                    {
-                        context_window = row.ContextWindow,
-                        vision = view?.Vision,
-                        audio = view?.AudioInput,
-                        video = view?.VideoInput,
-                        thinking = view?.Reasoning,
-                        tools = view?.Tools,
-                    },
-                };
-            }).ToList();
-
-            // Quyết định #10 (design 2026-09-25): client chọn combo qua trường `model` —
-            // combo phải có trong list để client (opencode...) phát hiện trước khi gọi chat.
-            // Combo không có cờ Enabled (khác Model) nên trả toàn bộ, xếp sau model trực tiếp.
-            var comboRows = await db.Combos.AsNoTracking()
-                .OrderBy(c => c.Id)
-                .Select(c => new { c.Id, Name = c.Name, Created = c.CreatedAt.ToUnixTimeSeconds() })
-                .ToListAsync(http.RequestAborted);
-
-            // 1 call / request: ComputeAllAsync tự memoize theo combo Id trong call —
-            // tránh N query lẻ tẻ khi list combo dài
-            var comboCaps = await http.RequestServices
-                .GetRequiredService<IComboCapabilityCalculator>()
-                .ComputeAllAsync(http.RequestAborted);
-
-            var combos = comboRows.Select(row =>
-            {
-                // Combo không có trong dict (dữ liệu thay đổi giữa 2 query) → toàn null
-                // = "chưa rõ", không crash
-                comboCaps.TryGetValue(row.Id, out var caps);
-                return new
-                {
-                    id = row.Name,
-                    @object = "model",
-                    created = row.Created,
-                    owned_by = "combo",
-                    // Cả 6 field nullable, serialize tường minh cả null — client phân biệt
-                    // false (đã rõ không hỗ trợ) vs null (chưa rõ), spec D2.
-                    // tools = null cố định: ComboCapabilities (giữ nguyên, Task 4) không tính
-                    // tools — giữ shape đồng nhất với model entry để Concat dùng cùng anonymous type.
-                    capabilities = new
-                    {
-                        context_window = caps?.ContextWindow,
-                        vision = caps?.Vision,
-                        audio = caps?.Audio,
-                        video = caps?.Video,
-                        thinking = caps?.Thinking,
-                        tools = (bool?)null,
-                    },
-                };
-            }).ToList();
-
-            return Results.Json(new { @object = "list", data = models.Concat(combos).ToList() });
-        });
+        app.MapGet("/v1/models", (Delegate)ModelsAsync);
 
         // Snapshot request đang chờ + đang phục vụ (spec §3.5) — đọc 2 nguồn trong 1 lần,
         // KHÔNG đồng bộ hóa: id có thể chuyển state giữa 2 lần đọc, cancel tự chịu 404/409
-        app.MapGet("/v1/requests", (IRequestQueue queue, IExecutionList executions) =>
-        {
-            var now = DateTimeOffset.UtcNow;
-            var queued = queue.Snapshot().Select(r => new
-            {
-                id = r.Id,
-                state = "queued",
-                priority = SnapshotPriority(r.Priority),
-                model = r.Model,
-                provider = (string?)null,
-                account = (string?)null,
-                enqueuedAt = r.EnqueuedAt,
-                startedAt = (DateTimeOffset?)null,
-                elapsedMs = (long)(now - r.EnqueuedAt).TotalMilliseconds,
-                cancelable = true,
-            });
-            var serving = executions.Snapshot().Select(e => new
-            {
-                id = e.RequestId,
-                state = "serving",
-                priority = SnapshotPriority(e.Priority),
-                model = e.Model,
-                provider = (string?)e.ProviderName,
-                account = string.IsNullOrEmpty(e.AccountName) ? null : e.AccountName,
-                enqueuedAt = e.EnqueuedAt,
-                startedAt = (DateTimeOffset?)e.StartedAt,
-                elapsedMs = (long)(now - e.StartedAt).TotalMilliseconds,
-                cancelable = false,
-            });
-
-            return Results.Json(new { requests = queued.Concat(serving).ToList() });
-        });
+        app.MapGet("/v1/requests", RequestsSnapshot);
 
         // Chỉ huỷ được request còn trong queue (spec §3.4): 200 / 409 / 404
         app.MapPost("/v1/requests/{id}/cancel", async (string id, HttpContext ctx,
@@ -712,6 +592,103 @@ public static class ProxyApp
                     break;
             }
         });
+    }
+
+    /// <summary>Danh sách model/combo dùng chung giữa legacy và Keeper public resource RPC.</summary>
+    internal static async Task<IResult> ModelsAsync(HttpContext http)
+    {
+        var factory = http.RequestServices.GetRequiredService<IDbContextFactory<RouterBalancingDbContext>>();
+        using var db = factory.CreateDbContext();
+        var modelRows = await db.Models.AsNoTracking().Where(m => m.Enabled).OrderBy(m => m.Id)
+            .Select(m => new
+            {
+                m.Id,
+                ModelId = m.ModelId,
+                Created = m.CreatedAt.ToUnixTimeSeconds(),
+                OwnedBy = m.Provider != null ? m.Provider.Name : "unknown",
+                m.ContextWindow,
+            }).ToListAsync(http.RequestAborted);
+        var capabilityViews = await http.RequestServices.GetRequiredService<IModelCapabilityReader>()
+            .ReadManyAsync(modelRows.Select(m => m.Id).ToList(), http.RequestAborted);
+        var models = modelRows.Select(row =>
+        {
+            capabilityViews.TryGetValue(row.Id, out var view);
+            return new
+            {
+                id = row.ModelId,
+                @object = "model",
+                created = row.Created,
+                owned_by = row.OwnedBy,
+                capabilities = new
+                {
+                    context_window = row.ContextWindow,
+                    vision = view?.Vision,
+                    audio = view?.AudioInput,
+                    video = view?.VideoInput,
+                    thinking = view?.Reasoning,
+                    tools = view?.Tools,
+                },
+            };
+        }).ToList();
+        var comboRows = await db.Combos.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new { c.Id, Name = c.Name, Created = c.CreatedAt.ToUnixTimeSeconds() })
+            .ToListAsync(http.RequestAborted);
+        var comboCaps = await http.RequestServices.GetRequiredService<IComboCapabilityCalculator>()
+            .ComputeAllAsync(http.RequestAborted);
+        var combos = comboRows.Select(row =>
+        {
+            comboCaps.TryGetValue(row.Id, out var caps);
+            return new
+            {
+                id = row.Name,
+                @object = "model",
+                created = row.Created,
+                owned_by = "combo",
+                capabilities = new
+                {
+                    context_window = caps?.ContextWindow,
+                    vision = caps?.Vision,
+                    audio = caps?.Audio,
+                    video = caps?.Video,
+                    thinking = caps?.Thinking,
+                    tools = (bool?)null,
+                },
+            };
+        }).ToList();
+        return Results.Json(new { @object = "list", data = models.Concat(combos).ToList() });
+    }
+
+    /// <summary>Snapshot queue/execution dùng chung giữa legacy và Keeper public resource RPC.</summary>
+    internal static IResult RequestsSnapshot(IRequestQueue queue, IExecutionList executions)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var queued = queue.Snapshot().Select(r => new
+        {
+            id = r.Id,
+            state = "queued",
+            priority = SnapshotPriority(r.Priority),
+            model = r.Model,
+            provider = (string?)null,
+            account = (string?)null,
+            enqueuedAt = r.EnqueuedAt,
+            startedAt = (DateTimeOffset?)null,
+            elapsedMs = (long)(now - r.EnqueuedAt).TotalMilliseconds,
+            cancelable = true,
+        });
+        var serving = executions.Snapshot().Select(e => new
+        {
+            id = e.RequestId,
+            state = "serving",
+            priority = SnapshotPriority(e.Priority),
+            model = e.Model,
+            provider = (string?)e.ProviderName,
+            account = string.IsNullOrEmpty(e.AccountName) ? null : e.AccountName,
+            enqueuedAt = e.EnqueuedAt,
+            startedAt = (DateTimeOffset?)e.StartedAt,
+            elapsedMs = (long)(now - e.StartedAt).TotalMilliseconds,
+            cancelable = false,
+        });
+        return Results.Json(new { requests = queued.Concat(serving).ToList() });
     }
 
     /// <summary>

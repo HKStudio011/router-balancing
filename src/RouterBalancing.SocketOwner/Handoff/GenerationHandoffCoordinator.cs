@@ -16,17 +16,19 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     public HandoffSession? Current => _session;
 
     /// <summary>Start và validate new generation ở Holding trước khi đổi ingress.</summary>
-    public Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName) =>
-        RunSerializedAsync(() => PrepareCoreAsync(oldGenerationId, newGenerationId, newPipeName));
+    public Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName,
+        string? capability = null) =>
+        RunSerializedAsync(() => PrepareCoreAsync(oldGenerationId, newGenerationId, newPipeName, capability));
 
-    private async Task PrepareCoreAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName)
+    private async Task PrepareCoreAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName,
+        string? capability)
     {
         if (_abortedCleanup is not null) await _abortedCleanup;
         if (_session is not null && _session.State is not (HandoffLifecycleState.Committed
             or HandoffLifecycleState.Aborted))
             throw new InvalidOperationException("Another handoff is already in progress.");
 
-        await registry.RegisterAsync(newGenerationId, newPipeName);
+        await registry.RegisterAsync(newGenerationId, newPipeName, capability);
         _session = new HandoffSession(Guid.NewGuid(), ++_epoch, oldGenerationId, newGenerationId);
         _session.MarkReady();
     }
@@ -106,12 +108,37 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     private async Task CompleteActivationAsync(HandoffSession session)
     {
         registry.MarkActive(session.NewGenerationId);
-        var oldGeneration = registry.Get(session.OldGenerationId);
-        var command = Command(session, session.OldGenerationId.ToString());
-        await oldGeneration.Control.ShutdownAsync(command);
-        registry.Retire(session.OldGenerationId);
+        if (registry.Contains(session.OldGenerationId))
+        {
+            var oldGeneration = registry.Get(session.OldGenerationId);
+            var command = Command(session, session.OldGenerationId.ToString());
+            await oldGeneration.Control.ShutdownAsync(command);
+            registry.Retire(session.OldGenerationId);
+        }
         if (session.State != HandoffLifecycleState.Committed) session.Complete();
         journal?.Record(session);
+    }
+
+    /// <summary>Phục hồi forward từ committed journal; missing new luôn RecoveryRequired.</summary>
+    public async Task RecoverAsync()
+    {
+        var latest = journal?.LoadLatest();
+        if (latest?.ActivationCommittedAt is null || latest.Certificate is null) return;
+        _epoch = Math.Max(_epoch, latest.HandoffEpoch);
+        _session = new HandoffSession(latest.HandoffId, latest.HandoffEpoch,
+            latest.OldGenerationId, latest.NewGenerationId);
+        _session.RestoreCommittedActivation(latest.Certificate, latest.ActivationCommittedAt.Value);
+        registry.SetDispatchOwner(latest.NewGenerationId);
+        if (!registry.Contains(latest.NewGenerationId))
+        {
+            _session.RequireRecovery("Committed new generation is unavailable after restart.");
+            return;
+        }
+        var status = await registry.Get(latest.NewGenerationId).Control.GetStatusAsync(
+            new StatusRequest { GenerationId = latest.NewGenerationId.ToString() });
+        _session.ReconcileActivation(status);
+        if (_session.State == HandoffLifecycleState.Committed)
+            await CompleteActivationAsync(_session);
     }
 
     /// <summary>Rút Pending khỏi new, tăng ownership revision và reactivate old trước commit.</summary>
@@ -150,10 +177,26 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     public async Task<HandoffObservabilitySnapshot> GetObservabilityAsync()
     {
         var session = RequireSession();
-        var oldStatus = await registry.Get(session.OldGenerationId).Control.GetStatusAsync(
-            new StatusRequest { GenerationId = session.OldGenerationId.ToString() });
-        var newStatus = await registry.Get(session.NewGenerationId).Control.GetStatusAsync(
-            new StatusRequest { GenerationId = session.NewGenerationId.ToString() });
+        var oldStatus = registry.Contains(session.OldGenerationId)
+            ? await registry.Get(session.OldGenerationId).Control.GetStatusAsync(
+                new StatusRequest { GenerationId = session.OldGenerationId.ToString() })
+            : new GenerationStatus
+            {
+                GenerationId = session.OldGenerationId.ToString(),
+                State = GenerationStatus.Types.State.Retired,
+                ReadyForIngress = false,
+                DispatchAllowed = false,
+            };
+        var newStatus = registry.Contains(session.NewGenerationId)
+            ? await registry.Get(session.NewGenerationId).Control.GetStatusAsync(
+                new StatusRequest { GenerationId = session.NewGenerationId.ToString() })
+            : new GenerationStatus
+            {
+                GenerationId = session.NewGenerationId.ToString(),
+                State = GenerationStatus.Types.State.Faulted,
+                ReadyForIngress = false,
+                DispatchAllowed = false,
+            };
         if (registry.GetHoldingCapacity(session.NewGenerationId) is { } holding)
         {
             newStatus.HoldingRequestCount = holding.RequestCount;

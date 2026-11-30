@@ -124,6 +124,18 @@ public sealed class HandoffSession
         State = HandoffLifecycleState.Committed;
     }
 
+    /// <summary>Khôi phục commit point từ durable journal mà không replay request.</summary>
+    public void RestoreCommittedActivation(DrainCertificate certificate, DateTimeOffset committedAt)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (certificate.HandoffId != HandoffId || certificate.HandoffEpoch != HandoffEpoch
+            || certificate.GenerationId != OldGenerationId)
+            throw new InvalidOperationException("Journal certificate does not match this handoff.");
+        DrainCertificate = certificate;
+        ActivationCommittedAt = committedAt;
+        State = HandoffLifecycleState.Completing;
+    }
+
     /// <summary>Bắt đầu rollback chỉ khi activation chưa commit.</summary>
     public void BeginRollback()
     {

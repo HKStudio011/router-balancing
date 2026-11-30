@@ -13,7 +13,8 @@ public static class KeeperChannelFactory
     /// Tạo channel HTTP/2 với multiple connections để queued calls không tích tụ vô hạn
     /// sau stream limit của một connection.
     /// </summary>
-    public static GrpcChannel Create(string pipeName, string? capability = null, Guid? generationId = null)
+    public static GrpcChannel Create(string pipeName, string? capability = null, Guid? generationId = null,
+        string? ownerRole = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(pipeName);
         if ((capability is null) != (generationId is null))
@@ -31,7 +32,7 @@ public static class KeeperChannelFactory
         };
         HttpMessageHandler pipeline = handler;
         if (capability is not null)
-            pipeline = new CapabilityHeaderHandler(handler, capability, generationId!.Value);
+            pipeline = new CapabilityHeaderHandler(handler, capability, generationId!.Value, ownerRole);
 
         return GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions
         {
@@ -42,7 +43,7 @@ public static class KeeperChannelFactory
     }
 
     private sealed class CapabilityHeaderHandler(
-        HttpMessageHandler innerHandler, string capability, Guid generationId)
+        HttpMessageHandler innerHandler, string capability, Guid generationId, string? ownerRole)
         : DelegatingHandler(innerHandler)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -50,6 +51,7 @@ public static class KeeperChannelFactory
         {
             request.Headers.TryAddWithoutValidation("x-router-capability", capability);
             request.Headers.TryAddWithoutValidation("x-router-generation", generationId.ToString());
+            if (ownerRole is not null) request.Headers.TryAddWithoutValidation("x-owner-role", ownerRole);
             return base.SendAsync(request, cancellationToken);
         }
     }

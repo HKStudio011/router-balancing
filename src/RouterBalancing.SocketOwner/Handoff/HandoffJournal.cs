@@ -24,14 +24,25 @@ public sealed class HandoffJournal
         {
             var record = new JournalEntry(session.HandoffId, session.HandoffEpoch,
                 session.OldGenerationId, session.NewGenerationId, session.State.ToString(),
-                session.ActivationCommittedAt);
+                session.ActivationCommittedAt, session.DrainCertificate);
             var temporary = _path + ".tmp-" + Guid.NewGuid().ToString("N");
             File.WriteAllText(temporary, JsonSerializer.Serialize(record));
             File.Move(temporary, _path, overwrite: true);
         }
     }
 
+    /// <summary>Đọc committed snapshot gần nhất nếu journal hợp lệ.</summary>
+    public JournalEntry? LoadLatest()
+    {
+        lock (_sync)
+        {
+            if (!File.Exists(_path)) return null;
+            return JsonSerializer.Deserialize<JournalEntry>(File.ReadAllText(_path));
+        }
+    }
+
     /// <summary>Journal record tối thiểu cho reconciliation.</summary>
     public sealed record JournalEntry(Guid HandoffId, ulong HandoffEpoch, Guid OldGenerationId,
-        Guid NewGenerationId, string State, DateTimeOffset? ActivationCommittedAt);
+        Guid NewGenerationId, string State, DateTimeOffset? ActivationCommittedAt,
+        DrainCertificate? Certificate = null);
 }

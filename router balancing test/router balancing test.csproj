@@ -72,6 +72,8 @@
     <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
     <Compile Include="..\router-balancing\Services\SocketOwnerProxyHost.cs" Link="SocketOwner\SocketOwnerProxyHost.cs" />
     <Compile Include="..\router-balancing\Platforms\Windows\StartupRegistration.cs" Link="Update\StartupRegistration.cs" />
+    <Compile Include="..\router-balancing\Services\OwnerControlClientFactory.cs" Link="SocketOwner\OwnerControlClientFactory.cs" />
+    <Compile Include="..\router-balancing\Services\GenerationalUpdateLauncher.cs" Link="Update\GenerationalUpdateLauncher.cs" />
   </ItemGroup>
 
 </Project>

@@ -18,9 +18,15 @@ public static class KeeperBootstrap
         try
         {
             using var buffer = new MemoryStream();
-            await input.CopyToAsync(buffer, MaxBootstrapBytes + 1);
-            if (buffer.Length > MaxBootstrapBytes)
-                throw new InvalidDataException("Keeper bootstrap is invalid.");
+            var chunk = new byte[4096];
+            while (true)
+            {
+                var read = await input.ReadAsync(chunk);
+                if (read == 0) break;
+                if (buffer.Length + read > MaxBootstrapBytes)
+                    throw new InvalidDataException("Keeper bootstrap is invalid.");
+                buffer.Write(chunk, 0, read);
+            }
             buffer.Position = 0;
             var bootstrap = await JsonSerializer.DeserializeAsync<GenerationBootstrap>(buffer)
                 ?? throw new InvalidDataException("Keeper bootstrap is invalid.");

@@ -124,7 +124,7 @@ description: "Task list for Keeper generational update implementation"
 - [X] T040 Implement manifest/journal reconciliation, deferred quarantine cleanup và expand-only schema gate trong `RouterBalancing.Updater/GenerationInstallJournal.cs`, `src/RouterBalancing.SocketOwner/Handoff/HandoffJournal.cs` và `src/RouterBalancing.Core/Storage/DbInitializer.cs`.
 - [X] T041 Xoá surrogate restore khỏi new handoff path trong `src/RouterBalancing.Core/Update/UpdateCoordinator.cs`, `src/RouterBalancing.Core/Server/ProxyHost.cs` và `src/RouterBalancing.Core/Update/QueueSnapshotRestorer.cs`; giữ legacy-only behavior được cô lập cho bridge migration.
 - [X] T042 Implement bridge/migration validation trong `RouterBalancing.Updater/LegacyMigrationCoordinator.cs` và `router balancing test/Update/LegacyGenerationMigrationTests.cs`, gồm stable launcher, failure trước activation và offline legacy rollback.
-- [ ] T043 Chạy toàn bộ verification matrix trong `specs/001-keeper-generational-update/quickstart.md`, lưu command/exit codes/test counts/connection IDs/dispatch counters/package hashes vào `specs/001-keeper-generational-update/verification.md`.
+- [X] T043 Chạy toàn bộ verification matrix trong `specs/001-keeper-generational-update/quickstart.md`, lưu command/exit codes/test counts/connection IDs/dispatch counters/package hashes vào `specs/001-keeper-generational-update/verification.md`.
 - [ ] T044 [P] Rà soát consistency/security/documentation và cập nhật `specs/001-keeper-generational-update/spec.md`, `plan.md`, `quickstart.md` cùng `UBIQUITOUS_LANGUAGE.md` nếu có thuật ngữ thay đổi; chạy review độc lập trước khi báo hoàn thành.
 
 ---

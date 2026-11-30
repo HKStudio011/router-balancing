@@ -39,6 +39,40 @@ public sealed class KeeperRequestService(
         "authorization", "x-api-key", "x-priority", "openai-beta",
     };
 
+    /// <summary>Trả models/requests qua cùng public middleware và endpoint helpers.</summary>
+    public override async Task<PublicResourceResponse> GetPublicResource(PublicResourceRequest request,
+        ServerCallContext context)
+    {
+        var http = new DefaultHttpContext
+        {
+            RequestServices = services,
+            RequestAborted = context.CancellationToken,
+            Response = { Body = new MemoryStream() },
+        };
+        foreach (var header in request.PublicHeaders)
+        {
+            if (PublicHeaderAllowlist.Contains(header.Key)) http.Request.Headers[header.Key] = header.Value;
+        }
+        var middleware = new ApiKeyMiddleware(_ => Task.CompletedTask, authCache, rateLimiter, clientKeys, log);
+        await middleware.InvokeAsync(http);
+        if (http.Response.StatusCode == 200)
+        {
+            if (request.Resource == PublicResource.Models)
+                await (await ProxyApp.ModelsAsync(http)).ExecuteAsync(http);
+            else if (request.Resource == PublicResource.Requests)
+                await ProxyApp.RequestsSnapshot(queue, executions).ExecuteAsync(http);
+            else
+                http.Response.StatusCode = 400;
+        }
+        var body = (MemoryStream)http.Response.Body;
+        return new PublicResourceResponse
+        {
+            StatusCode = http.Response.StatusCode,
+            ContentType = http.Response.ContentType ?? "application/json",
+            Body = ByteString.CopyFrom(body.ToArray()),
+        };
+    }
+
     /// <summary>Chạy cùng public API-key/rate-limit middleware trước request control.</summary>
     public override async Task<ControlAuthorizationResponse> AuthorizeControl(
         ControlAuthorizationRequest request, ServerCallContext context)
@@ -191,6 +225,7 @@ internal sealed class FrameResponseBody : Stream
     private readonly DefaultHttpContext _context;
     private ulong _sequence;
     private bool _responseStarted;
+    private long _contentBytes;
 
     internal FrameResponseBody(RequestEnvelope request, IServerStreamWriter<ResponseFrame> writer,
         DefaultHttpContext context)
@@ -232,7 +267,9 @@ internal sealed class FrameResponseBody : Stream
                     : TerminalKind.Completed,
                 Status = _context.Response.StatusCode,
                 ContentType = _context.Response.ContentType ?? string.Empty,
-                ErrorBody = ByteString.CopyFromUtf8(_request.RequestId),
+                ErrorBody = _context.Response.StatusCode >= 400 && _contentBytes == 0
+                    ? ByteString.CopyFromUtf8("{\"error\":{\"message\":\"Request failed\",\"type\":\"server_error\"}}")
+                    : ByteString.Empty,
                 FailureKind = failureKind,
             },
         });
@@ -253,6 +290,7 @@ internal sealed class FrameResponseBody : Stream
         await EnsureResponseStartedAsync();
         if (buffer.Length > 0)
         {
+            _contentBytes += buffer.Length;
             await WriteFrameAsync(new ResponseFrame
             {
                 BodyChunk = new BodyChunk { Data = ByteString.CopyFrom(buffer.Span) },

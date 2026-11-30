@@ -108,6 +108,7 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         _keeperApp.MapGrpcService<KeeperControlService>();
         await _keeperApp.StartAsync();
         _registry = new GenerationClientRegistry(pipe);
+        await _registry.RegisterAsync(Guid.NewGuid(), pipe);
     }
 
     private AsyncServerStreamingCall<ResponseFrame> Execute(string id, ulong admissionOrder)

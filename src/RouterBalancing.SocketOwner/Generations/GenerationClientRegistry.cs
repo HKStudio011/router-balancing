@@ -91,6 +91,12 @@ public sealed class GenerationClientRegistry : IDisposable
         lock (_sync) return _generations.Values.ToArray();
     }
 
+    /// <summary>Kiểm tra generation còn đăng ký hay đã retire.</summary>
+    public bool Contains(Guid generationId)
+    {
+        lock (_sync) return _generations.ContainsKey(generationId);
+    }
+
     /// <summary>Đọc generation theo runtime identity.</summary>
     public GenerationClient Get(Guid generationId)
     {

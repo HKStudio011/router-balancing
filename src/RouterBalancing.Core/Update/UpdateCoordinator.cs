@@ -38,9 +38,17 @@ public interface IAppShutdown
 /// → khởi chạy updater → thoát app. Mọi nhánh huỷ/thất bại đều gọi
 /// <see cref="DrainGate.CancelDrain"/> để dispatcher không bao giờ park vĩnh viễn.
 /// </summary>
+public interface IGenerationalUpdateLauncher
+{
+    /// <summary>Stage package và yêu cầu Owner prepare; không restart UI.</summary>
+    Task<bool> PrepareAsync(string zipPath, string releaseId);
+}
+
+/// <summary>Legacy coordinator với optional generational launcher.</summary>
 public sealed class UpdateCoordinator : IDisposable
 {
     private readonly IAppUpdateService _updates;
+    private readonly IGenerationalUpdateLauncher? _generationalUpdater;
     private readonly DrainGate _gate;
     private readonly IProxyHost _proxy;
     private readonly IAppShutdown _shutdown;
@@ -71,9 +79,11 @@ public sealed class UpdateCoordinator : IDisposable
     /// <param name="log">Ghi Warn khi pipeline fail.</param>
     /// <param name="snapshotPath">Đường dẫn file queue-snapshot (dùng để xoá khi install fail).</param>
     public UpdateCoordinator(IAppUpdateService updates, DrainGate gate, IProxyHost proxy,
-        IAppShutdown shutdown, ILogService log, string snapshotPath)
+        IAppShutdown shutdown, ILogService log, string snapshotPath,
+        IGenerationalUpdateLauncher? generationalUpdater = null)
     {
         _updates = updates;
+        _generationalUpdater = generationalUpdater;
         _gate = gate;
         _proxy = proxy;
         _shutdown = shutdown;
@@ -172,6 +182,12 @@ public sealed class UpdateCoordinator : IDisposable
         }
 
         Changed?.Invoke();
+
+        if (_generationalUpdater is not null)
+        {
+            await RunGenerationalUpdateAsync(release, cts, runId);
+            return;
+        }
 
         _gate.BeginDrain();
 
@@ -291,6 +307,33 @@ public sealed class UpdateCoordinator : IDisposable
             _log.Warn($"Application quit failed after update install: {ex.Message}");
             DeleteSnapshot();
             ReleaseDrainAndReset(runId);
+        }
+    }
+
+    private async Task RunGenerationalUpdateAsync(ReleaseInfo release, CancellationTokenSource cts, int runId)
+    {
+        string? zipPath;
+        try
+        {
+            zipPath = await _updates.DownloadUpdateAsync(release, new PercentProgress(this));
+            if (zipPath is null || !File.Exists(zipPath))
+            {
+                Fail(UpdateError.DownloadFailed, "Update download failed.");
+                return;
+            }
+            if (cts.IsCancellationRequested) return;
+            lock (_sync) _isFinalizing = true;
+            Changed?.Invoke();
+            if (await _generationalUpdater!.PrepareAsync(zipPath, release.TagName.TrimStart('v')))
+            {
+                ReleaseDrainAndReset(runId);
+                return;
+            }
+            Fail(UpdateError.InstallFailed, "Generational update preparation failed.");
+        }
+        catch (Exception ex)
+        {
+            Fail(UpdateError.InstallFailed, $"Generational update failed: {ex.Message}");
         }
     }
 

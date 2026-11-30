@@ -93,6 +93,38 @@ public sealed class PublicRequestEndpointsTests : IDisposable
         Assert.Contains("cancelled", secondBody, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task ModelsAndRequestSnapshot_UseLegacyShapes()
+    {
+        var upstream = new GatedUpstream();
+        upstream.Release();
+        await StartAsync(upstream);
+        var client = _ownerApp!.GetTestClient();
+
+        var models = await client.GetAsync("/v1/models");
+        var requests = await client.GetAsync("/v1/requests");
+
+        Assert.Equal(HttpStatusCode.OK, models.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, requests.StatusCode);
+        Assert.Contains("m1", await models.Content.ReadAsStringAsync());
+        Assert.Contains("requests", await requests.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Models_WhenClientKeyEnabledWithoutCredential_Returns401()
+    {
+        await _clientKeys.CreateAsync(new ClientKeyDraft("owner-models", null, null));
+        var upstream = new GatedUpstream();
+        upstream.Release();
+        await StartAsync(upstream);
+        var client = _ownerApp!.GetTestClient();
+
+        var response = await client.GetAsync("/v1/models");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains("invalid_api_key", await response.Content.ReadAsStringAsync());
+    }
+
     private async Task StartAsync(IUpstreamClient upstream)
     {
         using var db = _db.CreateFactory().CreateDbContext();

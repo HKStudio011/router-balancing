@@ -5,7 +5,8 @@ param(
     [string]$RuntimeIdentifier = "win-x64",
     [string]$Configuration = "Release",
     [string]$AppSource,
-    [string]$KeeperSource
+    [string]$KeeperSource,
+    [string]$OwnerSource
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,19 +21,24 @@ $staging = Join-Path $root (".staging-" + [Guid]::NewGuid().ToString("N"))
 try {
     $appOut = Join-Path $staging "App"
     $keeperOut = Join-Path $staging "Keeper"
-    New-Item -ItemType Directory -Path $appOut, $keeperOut -Force | Out-Null
+    $ownerOut = Join-Path $staging "Owner"
+    New-Item -ItemType Directory -Path $appOut, $keeperOut, $ownerOut -Force | Out-Null
     if ($AppSource -or $KeeperSource) {
         if (-not $AppSource -or -not $KeeperSource) { throw "AppSource and KeeperSource must be supplied together." }
         Copy-Item -Path (Join-Path $AppSource "*") -Destination $appOut -Recurse -Force
         Copy-Item -Path (Join-Path $KeeperSource "*") -Destination $keeperOut -Recurse -Force
+        if ($OwnerSource) { Copy-Item -Path (Join-Path $OwnerSource "*") -Destination $ownerOut -Recurse -Force }
     }
     else {
         & dotnet publish "router-balancing/router-balancing.csproj" -f "net10.0-windows10.0.19041.0" `
-            -c $Configuration -r $RuntimeIdentifier --self-contained true -o $appOut
+            -c $Configuration -r $RuntimeIdentifier --self-contained true -p:UseMonoRuntime=false -o $appOut
         if ($LASTEXITCODE -ne 0) { throw "App publish failed." }
         & dotnet publish "src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj" `
             -c $Configuration -r $RuntimeIdentifier --self-contained true -o $keeperOut
         if ($LASTEXITCODE -ne 0) { throw "Keeper publish failed." }
+        & dotnet publish "src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj" `
+            -c $Configuration -r $RuntimeIdentifier --self-contained true -o $ownerOut
+        if ($LASTEXITCODE -ne 0) { throw "Socket Owner publish failed." }
     }
 
     $files = @()

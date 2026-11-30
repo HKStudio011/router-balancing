@@ -6,7 +6,7 @@ using RouterBalancing.SocketOwner.Requests;
 namespace RouterBalancing.SocketOwner.ControlPlane;
 
 /// <summary>Control plane cho UI/updater đọc và điều khiển generation đang đăng ký.</summary>
-public sealed class OwnerControlService
+public sealed class OwnerControlService : IOwnerControlClient
 {
     private readonly GenerationClientRegistry registry;
     private readonly GenerationHandoffCoordinator? coordinator;
