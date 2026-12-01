@@ -12,6 +12,7 @@ public sealed class OwnerControlGrpcService(
     : OwnerControlGrpc.OwnerControlServiceBase
 {
     private long _configurationRevision;
+    private readonly SemaphoreSlim _configurationSync = new(1, 1);
     public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
         control.GetStatusAsync();
 
@@ -45,13 +46,21 @@ public sealed class OwnerControlGrpcService(
     public override async Task<Acknowledgement> InvalidateConfiguration(ConfigurationRevision request,
         ServerCallContext context)
     {
-        var revision = checked((ulong)Interlocked.Increment(ref _configurationRevision));
-        return new Acknowledgement
+        await _configurationSync.WaitAsync(context.CancellationToken);
+        try
         {
-            Accepted = await control.InvalidateConfigurationAsync(revision,
-                request.ChangedAreas.ToArray()),
-            Revision = revision,
-        };
+            var revision = checked((ulong)Interlocked.Increment(ref _configurationRevision));
+            return new Acknowledgement
+            {
+                Accepted = await control.InvalidateConfigurationAsync(revision,
+                    request.ChangedAreas.ToArray()),
+                Revision = revision,
+            };
+        }
+        finally
+        {
+            _configurationSync.Release();
+        }
     }
 
     public override async Task WatchEvents(EventsRequest request,

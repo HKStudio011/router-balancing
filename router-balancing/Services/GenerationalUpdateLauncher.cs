@@ -14,6 +14,26 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var generationDirectory = Path.Combine(installRoot, "Generations", releaseId);
         var updater = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
         var ownerExe = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
+        var stage = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
+        stage.ArgumentList.Add("--generation");
+        stage.ArgumentList.Add("--zip");
+        stage.ArgumentList.Add(zipPath);
+        stage.ArgumentList.Add("--signature");
+        stage.ArgumentList.Add(zipPath + ".sig");
+        stage.ArgumentList.Add("--public-key");
+        stage.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        stage.ArgumentList.Add("--release-id");
+        stage.ArgumentList.Add(releaseId);
+        stage.ArgumentList.Add("--staging-root");
+        stage.ArgumentList.Add(Path.Combine(installRoot, "Generations", "staging"));
+        stage.ArgumentList.Add("--generations-root");
+        stage.ArgumentList.Add(Path.Combine(installRoot, "Generations"));
+        using (var stageProcess = Process.Start(stage)
+            ?? throw new InvalidOperationException("Generation staging could not be started."))
+        {
+            await stageProcess.WaitForExitAsync();
+            if (stageProcess.ExitCode != 0) return false;
+        }
         var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
         start.ArgumentList.Add("--migrate-legacy");
         start.ArgumentList.Add("--legacy-dir");
@@ -35,7 +55,14 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
         await process.WaitForExitAsync();
-        return process.ExitCode == 0;
+        if (process.ExitCode != 0) return false;
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(generationDirectory, "App", "router-balancing.exe"),
+            WorkingDirectory = Path.Combine(generationDirectory, "App"),
+            UseShellExecute = true,
+        });
+        return true;
     }
 
     private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
@@ -91,21 +118,6 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
         var committed = await WaitForCommitAsync(owner);
         var finalDirectory = Path.Combine(generationsRoot, releaseId);
-        var committedSettings = settings with
-        {
-            OwnerExecutablePath = Path.Combine(finalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
-            GenerationDirectory = finalDirectory,
-            PackagePath = zipPath,
-            SignaturePath = zipPath + ".sig",
-        };
-        var launchTemporary = _launchSettingsPath + ".tmp";
-        File.WriteAllText(launchTemporary, JsonSerializer.Serialize(committedSettings));
-        File.Move(launchTemporary, _launchSettingsPath, overwrite: true);
-        var current = new { releaseId, generationDirectory = finalDirectory };
-        var currentPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "router-balancing", "current-generation.json");
-        File.WriteAllText(currentPath, JsonSerializer.Serialize(current));
         Process.Start(new ProcessStartInfo
         {
             FileName = Path.Combine(finalDirectory, "App", "router-balancing.exe"),

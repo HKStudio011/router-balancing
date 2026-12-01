@@ -8,9 +8,12 @@ public sealed class GenerationUpdateService(
     GenerationClientRegistry registry,
     GenerationHandoffCoordinator coordinator,
     GenerationProcessRegistry processes,
-    Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null)
+    Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
+    int publicPort = 5280)
 {
     private Task _completion = Task.CompletedTask;
+    private PrepareHandoffRequest? _launchRequest;
+    private readonly int _publicPort = publicPort;
 
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
     public Task Completion => _completion;
@@ -18,6 +21,7 @@ public sealed class GenerationUpdateService(
     /// <summary>Revalidate, launch new Keeper rồi bắt đầu handoff; updater không activate trực tiếp.</summary>
     public async Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default)
     {
+        _launchRequest = request.Clone();
         var generationsRoot = Directory.GetParent(Path.GetFullPath(request.FinalDirectory))?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
         GenerationPackageInspector.ValidateTrusted(request.FinalDirectory, generationsRoot, request.ReleaseId,
@@ -41,6 +45,30 @@ public sealed class GenerationUpdateService(
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
         _completion = RunHandoffAsync(oldId, newId, CancellationToken.None);
         await Task.CompletedTask;
+    }
+
+    private Task PersistCommittedLaunchAsync()
+    {
+        if (_launchRequest is null) return Task.CompletedTask;
+        var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
+            ? Path.GetFullPath(overrideDirectory)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        Directory.CreateDirectory(stateDirectory);
+        var record = new
+        {
+            ownerExecutablePath = Path.Combine(_launchRequest.FinalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = _launchRequest.FinalDirectory,
+            packagePath = _launchRequest.PackagePath,
+            signaturePath = _launchRequest.SignaturePath,
+            publicKeyBase64 = RouterBalancing.Contracts.Generations.GenerationTrustedReleaseKey.PublicKeyBase64,
+            port = _publicPort,
+            roleDirectory = Path.Combine(stateDirectory, "runtime"),
+        };
+        var path = Path.Combine(stateDirectory, "owner-launch.json");
+        var temporary = path + ".tmp";
+        File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(record));
+        File.Move(temporary, path, overwrite: true);
+        return Task.CompletedTask;
     }
 
     /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
@@ -68,6 +96,7 @@ public sealed class GenerationUpdateService(
                     await Task.Delay(50, cancellationToken);
                 }
             }
+            await PersistCommittedLaunchAsync();
             await processes.RetireAsync(oldId);
         }
         catch (Exception ex) when (coordinator.Current?.ActivationCommittedAt is null)

@@ -134,9 +134,15 @@ static async Task<int> RunLegacyMigration(string[] args)
         var port = int.Parse(Required("--port"));
         var stateDirectory = values.TryGetValue("--state-directory", out var state)
             ? state : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        var packageDirectory = Path.Combine(Directory.GetParent(generationDirectory)!.FullName, "packages");
+        Directory.CreateDirectory(packageDirectory);
+        var durableZip = Path.Combine(packageDirectory, Required("--release-id") + ".zip");
+        var durableSignature = durableZip + ".sig";
+        File.Copy(package, durableZip, overwrite: true);
+        File.Copy(signature, durableSignature, overwrite: true);
         var coordinator = new LegacyMigrationCoordinator(legacyDirectory,
             Path.Combine(legacyDirectory, "router-balancing.exe"),
-            new OwnerLaunchRecord(generationDirectory, package, signature, publicKey, port),
+            new OwnerLaunchRecord(generationDirectory, durableZip, durableSignature, publicKey, port),
             stateDirectory);
         Process? owner = null;
         await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
@@ -146,7 +152,7 @@ static async Task<int> RunLegacyMigration(string[] args)
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
-                Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{package}\" --signature \"{signature}\" --public-key \"{publicKey}\" --port {port}",
+                Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
             using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
@@ -187,6 +193,7 @@ static async Task<int> RunLegacyMigration(string[] args)
 /// <summary>Generation mode chỉ verify/stage/rename; unelevated broker quyết định Owner prepare.</summary>
 static async Task<int> RunGeneration(string[] args)
 {
+    string? staging = null;
     try
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -199,21 +206,28 @@ static async Task<int> RunGeneration(string[] args)
             ? value : throw new ArgumentException($"Missing {name} argument.");
         var zip = Required("--zip");
         GenerationPackageValidator.ValidateSignature(zip, Required("--signature"), Required("--public-key"));
-        var staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
+        staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
         var releaseId = Required("--release-id");
-        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), releaseId, zip);
+        var generationsRoot = Required("--generations-root");
+        var final = UpdateStager.CommitGeneration(staging, generationsRoot, releaseId, zip);
         if (values.TryGetValue("--owner-role-directory", out var roleDirectory))
         {
             var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
             var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
+            var packageDirectory = Path.Combine(generationsRoot, "packages");
+            Directory.CreateDirectory(packageDirectory);
+            var durableZip = Path.Combine(packageDirectory, releaseId + ".zip");
+            var durableSignature = durableZip + ".sig";
+            File.Copy(zip, durableZip, overwrite: true);
+            File.Copy(Required("--signature"), durableSignature, overwrite: true);
             using var owner = new OwnerControlGrpcClient(connection);
             var broker = new UnelevatedUpdateBroker();
             await broker.PrepareOwnerAsync(final, () => owner.PrepareHandoffAsync(new PrepareHandoffRequest
             {
                 ReleaseId = releaseId,
                 FinalDirectory = final,
-                PackagePath = zip,
-                SignaturePath = Required("--signature"),
+                PackagePath = durableZip,
+                SignaturePath = durableSignature,
                 PublicKeyBase64 = Required("--public-key"),
             }));
         }
@@ -224,6 +238,13 @@ static async Task<int> RunGeneration(string[] args)
     {
         Console.Error.WriteLine($"Generation staging failed: {ex.Message}");
         return 1;
+    }
+    finally
+    {
+        if (staging is not null && Directory.Exists(staging))
+        {
+            try { Directory.Delete(staging, recursive: true); } catch { }
+        }
     }
 }
 

@@ -70,8 +70,9 @@ try
     builder.Services.AddSingleton<OwnerRoleAuthorizationInterceptor>();
     builder.Services.AddGrpc(options => options.Interceptors.Add<OwnerRoleAuthorizationInterceptor>());
     builder.Services.AddSingleton(control);
+    builder.Services.AddSingleton<OwnerControlGrpcService>();
     builder.Services.AddSingleton<GenerationUpdateService>(sp => new GenerationUpdateService(
-        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>()));
+        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>(), port));
     builder.Logging.ClearProviders();
     var app = builder.Build();
     PublicRequestEndpoints.Map(app, registry);

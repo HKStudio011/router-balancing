@@ -96,11 +96,20 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         catch (Grpc.Core.RpcException)
         {
-            var status = await newGeneration.Control.GetStatusAsync(new StatusRequest
+            try
             {
-                GenerationId = session.NewGenerationId.ToString(),
-            });
-            session.ReconcileActivation(status);
+                var status = await newGeneration.Control.GetStatusAsync(new StatusRequest
+                {
+                    GenerationId = session.NewGenerationId.ToString(),
+                });
+                session.ReconcileActivation(status);
+            }
+            catch (Grpc.Core.RpcException)
+            {
+                session.RequireRecovery("Activation committed but new status could not be confirmed.");
+                journal?.Record(session);
+                return;
+            }
             if (session.State == HandoffLifecycleState.RecoveryRequired)
                 throw new InvalidOperationException(session.FailureReason);
         }
@@ -182,10 +191,28 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         // Khôi phục authority trước mọi RPC tới candidate có thể đã chết.
         registry.SetDispatchOwner(session.OldGenerationId);
         registry.SetIngress(session.OldGenerationId);
-        var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
+        if (session.State == HandoffLifecycleState.Ready)
         {
-            GenerationId = session.NewGenerationId.ToString(),
-        });
+            session.BeginRollback();
+            session.CompleteRollback();
+            _abortedCleanup = RetireAbortedAsync(session, newGeneration, null);
+            return;
+        }
+        GenerationStatus newStatus;
+        try
+        {
+            newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
+            {
+                GenerationId = session.NewGenerationId.ToString(),
+            });
+        }
+        catch (Grpc.Core.RpcException)
+        {
+            session.RequireRecovery("Candidate status is unknown after ingress cutover.");
+            journal?.Record(session);
+            _abortedCleanup = RetireAbortedAsync(session, newGeneration, null);
+            throw;
+        }
         if (newStatus.State == GenerationStatus.Types.State.HoldingIngress)
         {
             var command = Command(session, session.NewGenerationId.ToString());
@@ -204,18 +231,27 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     }
 
     private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration,
-        GenerationStatus.Types.State newState)
+        GenerationStatus.Types.State? newState)
     {
-        if (newState is not (GenerationStatus.Types.State.Faulted
-            or GenerationStatus.Types.State.HoldingIngress))
+        if (newState is null)
         {
             registry.Retire(session.NewGenerationId);
             return;
         }
-        await registry.WaitForPublicWritersAsync(session.NewGenerationId);
-        var command = Command(session, session.NewGenerationId.ToString());
-        await newGeneration.Control.ShutdownAsync(command);
-        registry.Retire(session.NewGenerationId);
+        try
+        {
+            await registry.WaitForPublicWritersAsync(session.NewGenerationId);
+            var command = Command(session, session.NewGenerationId.ToString());
+            await newGeneration.Control.ShutdownAsync(command);
+        }
+        catch (Grpc.Core.RpcException ex)
+        {
+            Console.Error.WriteLine($"Aborted generation cleanup failed: {ex.Status.Detail}");
+        }
+        finally
+        {
+            registry.Retire(session.NewGenerationId);
+        }
     }
 
     /// <summary>Đọc lease và counters hiện tại; Holding counts chỉ chứa metadata đã redact.</summary>

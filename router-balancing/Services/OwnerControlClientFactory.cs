@@ -44,6 +44,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             try
             {
                 var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
+                _lastEpoch = existing.OwnerEpoch;
                 if (_expectNewEpoch && existing.OwnerEpoch == _lastEpoch)
                     await Task.Delay(500);
                 else
@@ -70,8 +71,10 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             if (settings is null)
                 throw new InvalidOperationException("Owner is offline and launch settings are missing.");
             StartOwner(settings);
-            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30));
-            _client = new OwnerControlGrpcClient(connection);
+            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30), _lastEpoch);
+            var verified = new OwnerControlGrpcClient(connection);
+            await verified.GetStatusAsync();
+            _client = verified;
             _expectNewEpoch = false;
             _lastEpoch = connection.OwnerEpoch;
             return _client;
@@ -109,15 +112,20 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     }
 
     private static async Task<OwnerRoleConnection> WaitForRoleAsync(OwnerRoleBootstrap bootstrap,
-        TimeSpan timeout)
+        TimeSpan timeout, Guid? differentFrom = null)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            try { return await bootstrap.ReadCurrentAsync(OwnerRole.Ui); }
-            catch (InvalidDataException) { await Task.Delay(100); }
+            try
+            {
+                var connection = await bootstrap.ReadCurrentAsync(OwnerRole.Ui);
+                if (differentFrom is null || connection.OwnerEpoch != differentFrom) return connection;
+            }
+            catch (InvalidDataException) { }
+            await Task.Delay(100);
         }
-        throw new TimeoutException("Socket Owner did not publish its role record.");
+        throw new TimeoutException("Socket Owner did not publish a fresh role record.");
     }
 
     public async Task<GenerationStatus> GetStatusAsync() => await (await GetClientAsync()).GetStatusAsync();
