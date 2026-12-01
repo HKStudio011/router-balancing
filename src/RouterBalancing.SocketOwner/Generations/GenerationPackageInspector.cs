@@ -11,8 +11,12 @@ public static class GenerationPackageInspector
     public static GenerationBundleManifest ValidateTrusted(string finalDirectory, string generationsRoot,
         string expectedReleaseId, string packagePath, string signaturePath)
     {
+#if DEBUG
         var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
             is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
+        var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
         return Validate(finalDirectory, generationsRoot, expectedReleaseId, packagePath, signaturePath, publicKey);
     }
 

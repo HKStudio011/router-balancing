@@ -209,7 +209,7 @@ public sealed class PackagedOwnerSmokeTests
         start.ArgumentList.Add(Path.Combine(RepositoryRoot, project));
         foreach (var argument in extraArguments) start.ArgumentList.Add(argument);
         start.ArgumentList.Add("-c");
-        start.ArgumentList.Add("Release");
+        start.ArgumentList.Add("Debug");
         start.ArgumentList.Add("-r");
         start.ArgumentList.Add("win-x64");
         start.ArgumentList.Add("--self-contained");

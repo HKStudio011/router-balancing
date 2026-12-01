@@ -14,6 +14,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     private readonly SemaphoreSlim _sync = new(1, 1);
     private IOwnerControlClient? _client;
     private readonly IAppSettingsService? _appSettings;
+    private Guid _lastEpoch;
+    private bool _expectNewEpoch;
 
     /// <summary>Dùng launch record trong AppData; test có thể truyền path riêng.</summary>
     public OwnerControlClientFactory(string? launchSettingsPath = null,
@@ -42,16 +44,23 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             try
             {
                 var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
-                var client = new OwnerControlGrpcClient(existing);
-                try
+                if (_expectNewEpoch && existing.OwnerEpoch == _lastEpoch)
+                    await Task.Delay(500);
+                else
                 {
-                    await client.GetStatusAsync();
-                    _client = client;
-                    return _client;
+                    var client = new OwnerControlGrpcClient(existing);
+                    try
+                    {
+                        await client.GetStatusAsync();
+                        _client = client;
+                        _expectNewEpoch = false;
+                        _lastEpoch = existing.OwnerEpoch;
+                        return _client;
                 }
-                catch (RpcException)
-                {
-                    client.Dispose();
+                    catch (RpcException)
+                    {
+                        client.Dispose();
+                    }
                 }
             }
             catch (InvalidDataException)
@@ -63,6 +72,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             StartOwner(settings);
             var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30));
             _client = new OwnerControlGrpcClient(connection);
+            _expectNewEpoch = false;
+            _lastEpoch = connection.OwnerEpoch;
             return _client;
         }
         finally
@@ -127,6 +138,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     public void Reset()
     {
         if (_client is OwnerControlGrpcClient remote) remote.Dispose();
+        _expectNewEpoch = true;
         _client = null;
     }
 

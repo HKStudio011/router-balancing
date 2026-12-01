@@ -49,6 +49,7 @@ try
     await coordinator.RecoverAsync();
     var ownerPipe = "router-balancing-owner";
     var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(RuntimeDataDirectory(), "runtime"));
+    await roleBootstrap.RotateAsync();
     var roles = new Dictionary<OwnerRole, OwnerRoleConnection>
     {
         [OwnerRole.Ui] = await roleBootstrap.IssueAsync(OwnerRole.Ui, ownerPipe),

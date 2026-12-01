@@ -139,7 +139,7 @@ static async Task<int> RunLegacyMigration(string[] args)
             new OwnerLaunchRecord(generationDirectory, package, signature, publicKey, port),
             stateDirectory);
         Process? owner = null;
-        await coordinator.MigrateAsync(async () =>
+        await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
         {
             var ownerExe = Required("--owner-exe");
             owner = Process.Start(new ProcessStartInfo
@@ -174,7 +174,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                 UseShellExecute = true,
             });
             return Task.CompletedTask;
-        });
+        }));
         return 0;
     }
     catch (Exception ex)
@@ -201,7 +201,7 @@ static async Task<int> RunGeneration(string[] args)
         GenerationPackageValidator.ValidateSignature(zip, Required("--signature"), Required("--public-key"));
         var staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
         var releaseId = Required("--release-id");
-        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), releaseId);
+        var final = UpdateStager.CommitGeneration(staging, Required("--generations-root"), releaseId, zip);
         if (values.TryGetValue("--owner-role-directory", out var roleDirectory))
         {
             var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);

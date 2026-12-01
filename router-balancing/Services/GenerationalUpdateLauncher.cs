@@ -8,10 +8,40 @@ namespace router_balancing.Services;
 /// <summary>Chạy generation updater và để Owner điều phối handoff mà không quit UI.</summary>
 public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
 {
+    private async Task<bool> RunInitialMigrationAsync(string zipPath, string releaseId)
+    {
+        var installRoot = AppContext.BaseDirectory;
+        var generationDirectory = Path.Combine(installRoot, "Generations", releaseId);
+        var updater = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
+        var ownerExe = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
+        var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
+        start.ArgumentList.Add("--migrate-legacy");
+        start.ArgumentList.Add("--legacy-dir");
+        start.ArgumentList.Add(installRoot);
+        start.ArgumentList.Add("--generation-dir");
+        start.ArgumentList.Add(generationDirectory);
+        start.ArgumentList.Add("--package");
+        start.ArgumentList.Add(zipPath);
+        start.ArgumentList.Add("--signature");
+        start.ArgumentList.Add(zipPath + ".sig");
+        start.ArgumentList.Add("--public-key");
+        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add("--release-id");
+        start.ArgumentList.Add(releaseId);
+        start.ArgumentList.Add("--port");
+        start.ArgumentList.Add("5280");
+        start.ArgumentList.Add("--owner-exe");
+        start.ArgumentList.Add(ownerExe);
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("Legacy migration could not be started.");
+        await process.WaitForExitAsync();
+        return process.ExitCode == 0;
+    }
+
     private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
         OwnerControlGrpcClient owner)
     {
-        for (var attempt = 0; attempt < 300; attempt++)
+        while (true)
         {
             var snapshot = await owner.GetHandoffAsync();
             if (snapshot.State == "Committed") return snapshot;
@@ -29,6 +59,8 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     /// <inheritdoc/>
     public async Task<bool> PrepareAsync(string zipPath, string releaseId)
     {
+        if (!File.Exists(_launchSettingsPath))
+            return await RunInitialMigrationAsync(zipPath, releaseId);
         var settings = JsonSerializer.Deserialize<OwnerControlClientFactory.OwnerLaunchSettings>(
             await File.ReadAllTextAsync(_launchSettingsPath))
             ?? throw new InvalidOperationException("Owner launch settings are invalid.");
@@ -59,6 +91,16 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
         var committed = await WaitForCommitAsync(owner);
         var finalDirectory = Path.Combine(generationsRoot, releaseId);
+        var committedSettings = settings with
+        {
+            OwnerExecutablePath = Path.Combine(finalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
+            GenerationDirectory = finalDirectory,
+            PackagePath = zipPath,
+            SignaturePath = zipPath + ".sig",
+        };
+        var launchTemporary = _launchSettingsPath + ".tmp";
+        File.WriteAllText(launchTemporary, JsonSerializer.Serialize(committedSettings));
+        File.Move(launchTemporary, _launchSettingsPath, overwrite: true);
         var current = new { releaseId, generationDirectory = finalDirectory };
         var currentPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

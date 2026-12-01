@@ -33,7 +33,7 @@ public sealed class OwnerEventRelay : IDisposable
         {
             try
             {
-                var events = await _owner.WatchEventsAsync(0, ["trace", "monitor", "log"]);
+                var events = await _owner.WatchEventsAsync(0, ["trace", "log"]);
                 foreach (var item in events.OrderBy(e => e.EventId)
                              .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
                 {
@@ -49,7 +49,7 @@ public sealed class OwnerEventRelay : IDisposable
                             break;
                         case "log":
                             var log = JsonSerializer.Deserialize<LogEntry>(item.Payload.ToByteArray());
-                            if (log is not null) _log.Write(log);
+                            if (log is not null) _log.Notify(log);
                             break;
                     }
                 }

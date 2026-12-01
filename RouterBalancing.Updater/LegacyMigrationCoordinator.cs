@@ -78,7 +78,8 @@ internal sealed class LegacyMigrationCoordinator
         Directory.CreateDirectory(_stateDirectory);
         var record = new
         {
-            ownerExecutablePath = Path.Combine(installRoot, "Owner", "RouterBalancing.SocketOwner.exe"),
+            ownerExecutablePath = Path.Combine(_ownerLaunch!.GenerationDirectory,
+                "Owner", "RouterBalancing.SocketOwner.exe"),
             generationDirectory = _ownerLaunch!.GenerationDirectory,
             packagePath = _ownerLaunch.PackagePath,
             signaturePath = _ownerLaunch.SignaturePath,

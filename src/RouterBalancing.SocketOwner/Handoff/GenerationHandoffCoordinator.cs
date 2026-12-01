@@ -110,15 +110,26 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     private async Task CompleteActivationAsync(HandoffSession session)
     {
         registry.MarkActive(session.NewGenerationId);
-        if (registry.Contains(session.OldGenerationId))
-        {
-            var oldGeneration = registry.Get(session.OldGenerationId);
-            var command = Command(session, session.OldGenerationId.ToString());
-            await oldGeneration.Control.ShutdownAsync(command);
-            registry.Retire(session.OldGenerationId);
-        }
         if (session.State != HandoffLifecycleState.Committed) session.Complete();
         journal?.Record(session);
+        if (registry.Contains(session.OldGenerationId))
+        {
+            try
+            {
+                var oldGeneration = registry.Get(session.OldGenerationId);
+                var command = Command(session, session.OldGenerationId.ToString());
+                await oldGeneration.Control.ShutdownAsync(command);
+            }
+            catch (Grpc.Core.RpcException ex)
+            {
+                // Commit đã durable; cleanup lỗi không được mở lại rollback hoặc khóa update sau.
+                Console.Error.WriteLine($"Old generation cleanup failed: {ex.Status.Detail}");
+            }
+            finally
+            {
+                registry.Retire(session.OldGenerationId);
+            }
+        }
     }
 
     /// <summary>Phục hồi forward từ committed journal; missing new luôn RecoveryRequired.</summary>
@@ -130,6 +141,12 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         _session = new HandoffSession(latest.HandoffId, latest.HandoffEpoch,
             latest.OldGenerationId, latest.NewGenerationId);
         _session.RestoreCommittedActivation(latest.Certificate, latest.ActivationCommittedAt.Value);
+        if (latest.State == HandoffLifecycleState.Committed.ToString())
+        {
+            // Runtime IDs cũ đã retire có chủ định; không revalidate chúng như missing activation.
+            _session.Complete();
+            return;
+        }
         if (!registry.Contains(latest.NewGenerationId))
         {
             _session.RequireRecovery("Committed new generation is unavailable after restart.");
@@ -153,17 +170,22 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             throw new InvalidOperationException("A committed handoff cannot roll back.");
         var newGeneration = registry.Get(session.NewGenerationId);
         var oldGeneration = registry.Get(session.OldGenerationId);
-        var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
-        {
-            GenerationId = session.NewGenerationId.ToString(),
-        });
         var oldStatus = await oldGeneration.Control.GetStatusAsync(new StatusRequest
         {
             GenerationId = session.OldGenerationId.ToString(),
         });
-        // Khôi phục authority trước mọi thao tác khác để ingress không kẹt ở candidate bị fence.
+        if (oldStatus.State != GenerationStatus.Types.State.Active)
+        {
+            var reactivate = Command(session, session.OldGenerationId.ToString());
+            await oldGeneration.Control.ReactivateAsync(reactivate);
+        }
+        // Khôi phục authority trước mọi RPC tới candidate có thể đã chết.
         registry.SetDispatchOwner(session.OldGenerationId);
         registry.SetIngress(session.OldGenerationId);
+        var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
+        {
+            GenerationId = session.NewGenerationId.ToString(),
+        });
         if (newStatus.State == GenerationStatus.Types.State.HoldingIngress)
         {
             var command = Command(session, session.NewGenerationId.ToString());
@@ -178,11 +200,6 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         if (session.State == HandoffLifecycleState.RecoveryRequired)
             throw new InvalidOperationException(session.FailureReason);
-        if (oldStatus.State != GenerationStatus.Types.State.Active)
-        {
-            var command = Command(session, session.OldGenerationId.ToString());
-            await oldGeneration.Control.ReactivateAsync(command);
-        }
         _abortedCleanup = RetireAbortedAsync(session, newGeneration, newStatus.State);
     }
 

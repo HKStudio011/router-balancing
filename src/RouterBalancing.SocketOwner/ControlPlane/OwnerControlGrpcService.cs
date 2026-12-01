@@ -11,6 +11,7 @@ public sealed class OwnerControlGrpcService(
     OwnerControlService control, GenerationUpdateService updates)
     : OwnerControlGrpc.OwnerControlServiceBase
 {
+    private long _configurationRevision;
     public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
         control.GetStatusAsync();
 
@@ -42,12 +43,16 @@ public sealed class OwnerControlGrpcService(
         control.SetPriorityAsync(request.RequestId, request.Priority);
 
     public override async Task<Acknowledgement> InvalidateConfiguration(ConfigurationRevision request,
-        ServerCallContext context) => new()
+        ServerCallContext context)
+    {
+        var revision = checked((ulong)Interlocked.Increment(ref _configurationRevision));
+        return new Acknowledgement
         {
-            Accepted = await control.InvalidateConfigurationAsync(request.Revision,
+            Accepted = await control.InvalidateConfigurationAsync(revision,
                 request.ChangedAreas.ToArray()),
-            Revision = request.Revision,
+            Revision = revision,
         };
+    }
 
     public override async Task WatchEvents(EventsRequest request,
         IServerStreamWriter<KeeperEvent> responseStream, ServerCallContext context)

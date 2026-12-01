@@ -47,6 +47,7 @@ public sealed class OwnerRoleAuthorizationInterceptor(
         var value when value.EndsWith("/InvalidateConfiguration", StringComparison.Ordinal) =>
             OwnerOperation.InvalidateConfiguration,
         var value when value.EndsWith("/PrepareHandoff", StringComparison.Ordinal) => OwnerOperation.PrepareHandoff,
+        var value when value.EndsWith("/Shutdown", StringComparison.Ordinal) => OwnerOperation.ShutdownOwner,
         _ => OwnerOperation.ReadObservability,
     };
 }

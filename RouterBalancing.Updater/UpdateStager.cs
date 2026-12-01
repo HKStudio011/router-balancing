@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Security.Cryptography;
 using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.Updater;
@@ -51,7 +52,8 @@ internal static class UpdateStager
     }
 
     /// <summary>Validate rồi atomic rename vào Generations/&lt;release-id&gt;; không overwrite release cũ.</summary>
-    internal static string CommitGeneration(string stagingDirectory, string generationsRoot, string releaseId)
+    internal static string CommitGeneration(string stagingDirectory, string generationsRoot, string releaseId,
+        string? packagePath = null)
     {
         GenerationBundleManifestLoader.ValidateReleaseId(releaseId);
         var staging = Path.GetFullPath(stagingDirectory);
@@ -60,11 +62,33 @@ internal static class UpdateStager
             throw new InvalidDataException("Generation staging must be on the same volume.");
         var final = GenerationBundleManifestLoader.SafePayloadPath(root, releaseId);
         if (Directory.Exists(final) || File.Exists(final))
+        {
+            if (packagePath is not null && Directory.Exists(final) && SignedManifestMatches(packagePath, final))
+                return final;
             throw new InvalidDataException("Generation release already exists and is immutable.");
+        }
         GenerationPackageValidator.Validate(staging, releaseId, "win-x64");
         Directory.CreateDirectory(root);
         Directory.Move(staging, final);
         return final;
+    }
+
+    private static bool SignedManifestMatches(string packagePath, string finalDirectory)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(packagePath);
+            var entry = archive.GetEntry("bundle.json");
+            if (entry is null) return false;
+            using var stream = entry.Open();
+            var signedHash = SHA256.HashData(stream);
+            var finalHash = SHA256.HashData(File.ReadAllBytes(Path.Combine(finalDirectory, "bundle.json")));
+            return CryptographicOperations.FixedTimeEquals(signedHash, finalHash);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Thư mục staging chung dưới %TEMP% — dọn sạch bản cũ trước khi trích.</summary>

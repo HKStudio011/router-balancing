@@ -24,6 +24,13 @@ public sealed class LogService : ILogService, IDisposable
         NotifySubscribers(entry);
     }
 
+    /// <inheritdoc/>
+    public void Notify(LogEntry entry)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        NotifySubscribers(entry);
+    }
+
     private void Persist(LogEntry entry)
     {
         using var db = _db.CreateDbContext();

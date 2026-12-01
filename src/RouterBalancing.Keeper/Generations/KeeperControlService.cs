@@ -60,7 +60,6 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         var payload = Google.Protobuf.ByteString.CopyFrom(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(item));
         _eventBus.Publish("trace", payload);
-        _eventBus.Publish("monitor", payload);
     }
 
     private void OnLogEntry(LogEntry item) =>

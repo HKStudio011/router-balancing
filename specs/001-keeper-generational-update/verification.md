@@ -88,7 +88,7 @@ Sau independent review, implementation đã sửa và có focused regression cho
 
 **Production vertical slice sau remediation:**
 
-- `owner-control.proto` có authenticated named-pipe surface cho UI/updater. MAUI dùng remote `IOwnerControlClient`; Stop/Dispose chỉ detach.
+- `owner-control.proto` có authenticated named-pipe surface cho UI/updater. MAUI dùng remote `IOwnerControlClient`; process-exit/Dispose chỉ detach, còn operator Stop là authorized shutdown.
 - Updater prepare qua role `Updater`; Owner tự launch/cutover/seal/activate/retire/rollback. Background handoff không dùng cancellation token của updater RPC.
 - Public models/requests dùng cùng legacy endpoint helpers và API-key middleware.
 - `owner-launch.json` được migration phát hành; data directory của smoke được cô lập khỏi production AppData.
@@ -96,6 +96,17 @@ Sau independent review, implementation đã sửa và có focused regression cho
 - Restart journal lưu certificate và reconcile forward khi có authoritative new status; missing new chuyển `RecoveryRequired`.
 
 T043 được hoàn tất với evidence dưới đây; T044 chờ independent review cuối.
+
+## Follow-up production fixes
+
+- First-run update tự gọi `--migrate-legacy` khi chưa có launch record; owner executable path trỏ đúng committed generation.
+- Rollback khôi phục old authority trước RPC tới candidate có thể chết; candidate cleanup không được dispose channel trước terminal.
+- Commit ghi cả `current-generation.json` và committed `owner-launch.json`; recovery coi committed runtime IDs đã retire là hoàn tất, không `RecoveryRequired` vĩnh viễn.
+- Configuration revision được cấp tập trung tại Owner nên UI restart không làm mất invalidation.
+- Trace relay không nhân đôi area và log relay chỉ notify, không insert trùng shared SQLite row.
+- Updater role bị cấm `/Shutdown`; migration cũng đi qua elevation broker; release trust root chỉ override trong Debug test builds.
+- Commit/Retire old cleanup tách khỏi committed state; cùng signed package được phép resume sau rollback.
+- Full suite sau các fixes: **1741 pass / 0 fail / 2 explicit skips**. Packaged updater smoke hiện skip khi process elevated, không được tính là executed pass.
 
 ## Phạm vi và giới hạn evidence
 

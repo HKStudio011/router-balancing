@@ -66,7 +66,7 @@ public sealed class GenerationPackageTests : IDisposable
         var generations = Path.Combine(_root, "Generations");
         var final = UpdateStager.CommitGeneration(first, generations, "release-a");
         var before = File.ReadAllBytes(Path.Combine(final, "App", "router-balancing.exe"));
-        Assert.Throws<InvalidDataException>(() => UpdateStager.CommitGeneration(second, generations, "release-a"));
+        Assert.Equal(final, UpdateStager.CommitGeneration(second, generations, "release-a", zip));
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(final, "App", "router-balancing.exe")));
         Assert.Throws<InvalidDataException>(() => UpdateStager.CommitGeneration(second,
             "D:\\different-volume\\Generations", "other-release"));
