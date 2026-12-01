@@ -58,7 +58,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                         _lastEpoch = rejectedEpoch;
                         return _client;
                 }
-                    catch (RpcException)
+                    catch (Exception ex) when (ex is RpcException or TimeoutException)
                     {
                         _lastEpoch = rejectedEpoch;
                         _expectNewEpoch = true;
@@ -142,7 +142,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                 await candidate.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(2));
                 return candidate;
             }
-            catch (RpcException)
+            catch (Exception ex) when (ex is RpcException or TimeoutException)
             {
                 candidate.Dispose();
                 await Task.Delay(100);
