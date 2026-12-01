@@ -50,12 +50,16 @@ public sealed class GenerationUpdateService(
             throw;
         }
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
-        _completion = RunHandoffAsync(oldId, newId, launchRequest, CancellationToken.None);
+        var handoff = coordinator.Current
+            ?? throw new InvalidOperationException("Handoff session was not initialized.");
+        _completion = RunHandoffAsync(oldId, newId, handoff, launchRequest, CancellationToken.None);
+        _ = _completion.ContinueWith(_ => _prepareGate.Release());
         await Task.CompletedTask;
         }
-        finally
+        catch
         {
             _prepareGate.Release();
+            throw;
         }
     }
 
@@ -89,7 +93,8 @@ public sealed class GenerationUpdateService(
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
     }
 
-    private async Task RunHandoffAsync(Guid oldId, Guid newId, PrepareHandoffRequest launchRequest,
+    private async Task RunHandoffAsync(Guid oldId, Guid newId, HandoffSession handoff,
+        PrepareHandoffRequest launchRequest,
         CancellationToken cancellationToken)
     {
         try
@@ -108,11 +113,11 @@ public sealed class GenerationUpdateService(
                     await Task.Delay(50, cancellationToken);
                 }
             }
-            if (coordinator.Current?.State != HandoffLifecycleState.Committed)
+            if (handoff.State != HandoffLifecycleState.Committed)
                 throw new InvalidOperationException("Handoff did not reach a committed state.");
             await processes.RetireAsync(oldId);
         }
-        catch (Exception ex) when (coordinator.Current?.ActivationCommittedAt is null)
+        catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
             try { await coordinator.RollbackAsync(); }

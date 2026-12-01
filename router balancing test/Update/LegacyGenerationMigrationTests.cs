@@ -51,7 +51,7 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
     {
         CreateLegacy();
         var coordinator = CreateCoordinator();
-        var stableLauncher = Path.Combine(_root, "router-balancing.exe");
+        var stableLauncher = Path.Combine(_root, "stable-launcher.exe");
         File.WriteAllText(stableLauncher, "new-owner");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.MigrateAsync(

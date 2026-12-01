@@ -60,6 +60,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                 }
                     catch (RpcException)
                     {
+                        _lastEpoch = rejectedEpoch;
+                        _expectNewEpoch = true;
                         client.Dispose();
                     }
                 }
@@ -73,8 +75,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             StartOwner(settings);
             var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30),
                 _expectNewEpoch ? _lastEpoch : null);
-            var verified = new OwnerControlGrpcClient(connection);
-            await verified.GetStatusAsync();
+            var verified = await VerifyClientAsync(connection, TimeSpan.FromSeconds(30));
             _client = verified;
             _expectNewEpoch = false;
             _lastEpoch = connection.OwnerEpoch;
@@ -127,6 +128,27 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             await Task.Delay(100);
         }
         throw new TimeoutException("Socket Owner did not publish a fresh role record.");
+    }
+
+    private static async Task<OwnerControlGrpcClient> VerifyClientAsync(OwnerRoleConnection connection,
+        TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidate = new OwnerControlGrpcClient(connection);
+            try
+            {
+                await candidate.GetStatusAsync();
+                return candidate;
+            }
+            catch (RpcException)
+            {
+                candidate.Dispose();
+                await Task.Delay(100);
+            }
+        }
+        throw new TimeoutException("Owner role client could not be verified.");
     }
 
     public async Task<GenerationStatus> GetStatusAsync() => await (await GetClientAsync()).GetStatusAsync();

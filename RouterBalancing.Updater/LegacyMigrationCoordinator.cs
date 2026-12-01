@@ -34,8 +34,7 @@ internal sealed class LegacyMigrationCoordinator
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
         _legacyDirectory = Path.GetFullPath(legacyDirectory);
         _legacyExecutable = Path.GetFullPath(legacyExecutable);
-        var installRoot = Directory.GetParent(_legacyDirectory)
-            ?? throw new ArgumentException("Legacy directory must have an install root.", nameof(legacyDirectory));
+        var installRoot = new DirectoryInfo(_legacyDirectory);
         _stableLauncher = Path.Combine(installRoot.FullName, "router-balancing.exe");
         _journalPath = Path.Combine(installRoot.FullName, "legacy-migration.json");
     }
