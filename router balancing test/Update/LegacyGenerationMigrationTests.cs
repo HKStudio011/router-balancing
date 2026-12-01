@@ -69,7 +69,8 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
         CreateLegacy();
         var coordinator = new LegacyMigrationCoordinator(Path.Combine(_root, "legacy"),
             Path.Combine(_root, "legacy", "router-balancing.exe"),
-            new OwnerLaunchRecord("generation", "package", "signature", "public-key", 8317));
+            new OwnerLaunchRecord("generation", "package", "signature", "public-key", 8317),
+            runtimeStateDirectory: _root);
 
         await coordinator.MigrateAsync(() => Task.CompletedTask,
             _ => Task.CompletedTask, _ => Task.CompletedTask);

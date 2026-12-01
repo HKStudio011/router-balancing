@@ -6,6 +6,8 @@ using RouterBalancing.Keeper.Requests;
 using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Server;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Domain;
 using KeeperControlGrpc = RouterBalancing.Contracts.Keeper.V1.KeeperControlService;
 using ContractsRequestPriority = RouterBalancing.Contracts.Keeper.V1.RequestPriority;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
@@ -24,13 +26,17 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     private readonly IProxyPool _proxyPool;
     private readonly ClientKeyAuthCache _authCache;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly ITraceFeed _trace;
+    private readonly ILogService _log;
+    private readonly GenerationBootstrap? _bootstrap;
     private ulong _configurationRevision;
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
     public KeeperControlService(IRequestQueue queue, KeeperLifecycle lifecycle,
         KeeperPendingRequestRegistry pendingRequests, KeeperEventBus eventBus,
         IAppSettingsService settings, IProxyPool proxyPool, ClientKeyAuthCache authCache,
-        IProviderQuotaGate quotaGate, IHostApplicationLifetime lifetime)
+        IProviderQuotaGate quotaGate, ITraceFeed trace, ILogService log,
+        IHostApplicationLifetime lifetime, GenerationBootstrap? bootstrap = null)
     {
         _queue = queue;
         _lifetime = lifetime;
@@ -40,14 +46,34 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         _proxyPool = proxyPool;
         _authCache = authCache;
         _quotaGate = quotaGate;
+        _trace = trace;
+        _log = log;
+        _bootstrap = bootstrap;
+        _trace.Published += OnTraceEvent;
+        _log.LogAdded += OnLogEntry;
         _lifecycle = lifecycle;
         _lifecycle.StartStandby();
     }
 
+    private void OnTraceEvent(TraceEvent item)
+    {
+        var payload = Google.Protobuf.ByteString.CopyFrom(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(item));
+        _eventBus.Publish("trace", payload);
+        _eventBus.Publish("monitor", payload);
+    }
+
+    private void OnLogEntry(LogEntry item) =>
+        _eventBus.Publish("log", Google.Protobuf.ByteString.CopyFrom(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(item)));
+
     /// <summary>Negotiate protocol và execute capability của single generation.</summary>
     public override Task<HandshakeResponse> Handshake(HandshakeRequest request, ServerCallContext context)
     {
-        var compatible = request.ProtocolMajor == 1;
+        var compatible = request.ProtocolMajor == 1
+            && (_bootstrap is null || (request.GenerationId == _bootstrap.GenerationId.ToString()
+                && request.ProcessStartedUtcTicks == _bootstrap.ProcessStartedUtcTicks
+                && request.ReleaseId == _bootstrap.ReleaseId));
         if (compatible) _lifecycle.ConfigureIdentity(request.GenerationId);
         return Task.FromResult(new HandshakeResponse
         {

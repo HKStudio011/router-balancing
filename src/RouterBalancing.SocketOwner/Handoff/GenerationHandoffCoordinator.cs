@@ -17,18 +17,20 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
 
     /// <summary>Start và validate new generation ở Holding trước khi đổi ingress.</summary>
     public Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName,
-        string? capability = null) =>
-        RunSerializedAsync(() => PrepareCoreAsync(oldGenerationId, newGenerationId, newPipeName, capability));
+        string? capability = null, string? releaseId = null, long? processStartedUtcTicks = null) =>
+        RunSerializedAsync(() => PrepareCoreAsync(oldGenerationId, newGenerationId, newPipeName,
+            capability, releaseId, processStartedUtcTicks));
 
     private async Task PrepareCoreAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName,
-        string? capability)
+        string? capability, string? releaseId, long? processStartedUtcTicks)
     {
         if (_abortedCleanup is not null) await _abortedCleanup;
         if (_session is not null && _session.State is not (HandoffLifecycleState.Committed
             or HandoffLifecycleState.Aborted))
             throw new InvalidOperationException("Another handoff is already in progress.");
 
-        await registry.RegisterAsync(newGenerationId, newPipeName, capability);
+        await registry.RegisterAsync(newGenerationId, newPipeName, capability,
+            releaseId, processStartedUtcTicks);
         _session = new HandoffSession(Guid.NewGuid(), ++_epoch, oldGenerationId, newGenerationId);
         _session.MarkReady();
     }
@@ -128,12 +130,12 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         _session = new HandoffSession(latest.HandoffId, latest.HandoffEpoch,
             latest.OldGenerationId, latest.NewGenerationId);
         _session.RestoreCommittedActivation(latest.Certificate, latest.ActivationCommittedAt.Value);
-        registry.SetDispatchOwner(latest.NewGenerationId);
         if (!registry.Contains(latest.NewGenerationId))
         {
             _session.RequireRecovery("Committed new generation is unavailable after restart.");
             return;
         }
+        registry.SetDispatchOwner(latest.NewGenerationId);
         var status = await registry.Get(latest.NewGenerationId).Control.GetStatusAsync(
             new StatusRequest { GenerationId = latest.NewGenerationId.ToString() });
         _session.ReconcileActivation(status);
@@ -151,22 +153,48 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             throw new InvalidOperationException("A committed handoff cannot roll back.");
         var newGeneration = registry.Get(session.NewGenerationId);
         var oldGeneration = registry.Get(session.OldGenerationId);
-        var command = Command(session, session.NewGenerationId.ToString());
-        var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
-        var rollback = new HandoffRollbackService(registry.Exchanges);
-        rollback.Rollback(session, withdrawn.Requests);
-        if (session.State == HandoffLifecycleState.RecoveryRequired)
-            throw new InvalidOperationException(session.FailureReason);
-
-        command.GenerationId = session.OldGenerationId.ToString();
-        await oldGeneration.Control.ReactivateAsync(command);
+        var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
+        {
+            GenerationId = session.NewGenerationId.ToString(),
+        });
+        var oldStatus = await oldGeneration.Control.GetStatusAsync(new StatusRequest
+        {
+            GenerationId = session.OldGenerationId.ToString(),
+        });
+        // Khôi phục authority trước mọi thao tác khác để ingress không kẹt ở candidate bị fence.
         registry.SetDispatchOwner(session.OldGenerationId);
         registry.SetIngress(session.OldGenerationId);
-        _abortedCleanup = RetireAbortedAsync(session, newGeneration);
+        if (newStatus.State == GenerationStatus.Types.State.HoldingIngress)
+        {
+            var command = Command(session, session.NewGenerationId.ToString());
+            var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
+            var rollback = new HandoffRollbackService(registry.Exchanges);
+            rollback.Rollback(session, withdrawn.Requests);
+        }
+        else
+        {
+            session.BeginRollback();
+            session.CompleteRollback();
+        }
+        if (session.State == HandoffLifecycleState.RecoveryRequired)
+            throw new InvalidOperationException(session.FailureReason);
+        if (oldStatus.State != GenerationStatus.Types.State.Active)
+        {
+            var command = Command(session, session.OldGenerationId.ToString());
+            await oldGeneration.Control.ReactivateAsync(command);
+        }
+        _abortedCleanup = RetireAbortedAsync(session, newGeneration, newStatus.State);
     }
 
-    private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration)
+    private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration,
+        GenerationStatus.Types.State newState)
     {
+        if (newState is not (GenerationStatus.Types.State.Faulted
+            or GenerationStatus.Types.State.HoldingIngress))
+        {
+            registry.Retire(session.NewGenerationId);
+            return;
+        }
         await registry.WaitForPublicWritersAsync(session.NewGenerationId);
         var command = Command(session, session.NewGenerationId.ToString());
         await newGeneration.Control.ShutdownAsync(command);

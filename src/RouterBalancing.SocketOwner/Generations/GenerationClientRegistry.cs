@@ -46,6 +46,7 @@ public sealed class GenerationClientRegistry : IDisposable
     private GenerationClient? _ingress;
     private long _admissionOrder;
     private bool _disposed;
+    private readonly PublicHttp.PublicBodyBufferGate _bodyBufferGate = new();
 
     /// <summary>Tạo registry với pipe hiện tại và giới hạn Holding hữu hạn.</summary>
     public GenerationClientRegistry(string? currentPipe = null,
@@ -120,6 +121,9 @@ public sealed class GenerationClientRegistry : IDisposable
             _ingress = generation;
         }
     }
+
+    /// <summary>Reserve pre-admission buffer budget trước khi đọc public body.</summary>
+    public PublicHttp.PublicBodyBufferGate.Lease? BeginBodyBuffering() => _bodyBufferGate.TryAcquire();
 
     /// <summary>Chọn generation, reserve Holding capacity và cấp admission order như một operation.</summary>
     public GenerationAdmission Admit(long bodyBytes)
@@ -209,7 +213,8 @@ public sealed class GenerationClientRegistry : IDisposable
     }
 
     /// <summary>Handshake, validate rồi activate generation duy nhất.</summary>
-    public async Task RegisterAsync(Guid generationId, string pipeName, string? capability = null)
+    public async Task RegisterAsync(Guid generationId, string pipeName, string? capability = null,
+        string? releaseId = null, long? processStartedUtcTicks = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var channel = KeeperChannelFactory.Create(pipeName, capability,
@@ -223,8 +228,8 @@ public sealed class GenerationClientRegistry : IDisposable
             {
                 ProtocolMajor = 1,
                 GenerationId = generationId.ToString(),
-                ReleaseId = "current",
-                ProcessStartedUtcTicks = DateTime.UtcNow.Ticks,
+                ReleaseId = releaseId ?? "current",
+                ProcessStartedUtcTicks = processStartedUtcTicks ?? DateTime.UtcNow.Ticks,
             });
             var negotiation = ProtocolNegotiator.Negotiate(1, 0,
                 handshake.ProtocolMajor, handshake.ProtocolMinor,

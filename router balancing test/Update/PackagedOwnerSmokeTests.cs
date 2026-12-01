@@ -15,6 +15,8 @@ public sealed class PackagedOwnerSmokeTests
     [Fact(Explicit = true)]
     public async Task PackagedOwner_UpdatesToNewGenerationAndUiDetachKeepsOwnerAlive()
     {
+        if (IsElevated())
+            Assert.Skip("Packaged updater smoke requires an unelevated process.");
         var root = Directory.CreateTempSubdirectory("rb-packaged-owner-");
         var ownerProcess = default(Process);
         try
@@ -50,6 +52,7 @@ public sealed class PackagedOwnerSmokeTests
                 Environment =
                 {
                     ["ROUTER_BALANCING_DATA_DIRECTORY"] = data,
+                    ["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64,
                 },
             }) ?? throw new InvalidOperationException("Cannot start packaged Owner.");
             await WaitForHealthAsync(ownerProcess, port);
@@ -159,6 +162,24 @@ public sealed class PackagedOwnerSmokeTests
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)), overwrite: true);
     }
+
+    private static bool IsElevated()
+    {
+        var sid = new byte[64];
+        if (!CreateWellKnownSid(26, IntPtr.Zero, sid, out var size)) return true;
+        Array.Resize(ref sid, size);
+        return CheckTokenMembership(IntPtr.Zero, sid, out var isMember) && isMember;
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateWellKnownSid(int sidType, IntPtr domainSid,
+        byte[] sid, out int sidSize);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CheckTokenMembership(IntPtr tokenHandle, byte[] sid,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool isMember);
 
     private static string RepositoryRoot
     {

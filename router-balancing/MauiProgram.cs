@@ -146,6 +146,10 @@ namespace router_balancing
             // T9 (UI) inject IProxyService — đăng ký tại đây để DI tự resolve ctor 4 tham số
             builder.Services.AddSingleton<IProxyService, ProxyService>();
             builder.Services.AddSingleton<IOwnerControlClient, OwnerControlClientFactory>();
+            builder.Services.AddSingleton<OwnerConfigurationInvalidator>();
+            builder.Services.AddSingleton<OwnerEventRelay>();
+            builder.Services.AddSingleton<IConfigurationChangeNotifier>(sp =>
+                sp.GetRequiredService<OwnerConfigurationInvalidator>());
             builder.Services.AddSingleton<IProxyHost, SocketOwnerProxyHost>();
             // provider-probe + free-model-sync: 2 outbound point dùng proxy (spec §6) —
             // AddHttpClient(name) lần 2 trả về builder cùng registry: config dồn vào

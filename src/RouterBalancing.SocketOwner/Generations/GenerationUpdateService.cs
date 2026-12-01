@@ -7,7 +7,8 @@ namespace RouterBalancing.SocketOwner.Generations;
 public sealed class GenerationUpdateService(
     GenerationClientRegistry registry,
     GenerationHandoffCoordinator coordinator,
-    GenerationProcessRegistry processes)
+    GenerationProcessRegistry processes,
+    Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null)
 {
     private Task _completion = Task.CompletedTask;
 
@@ -19,20 +20,37 @@ public sealed class GenerationUpdateService(
     {
         var generationsRoot = Directory.GetParent(Path.GetFullPath(request.FinalDirectory))?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
-        GenerationPackageInspector.Validate(request.FinalDirectory, generationsRoot, request.ReleaseId,
-            request.PackagePath, request.SignaturePath, request.PublicKeyBase64);
+        GenerationPackageInspector.ValidateTrusted(request.FinalDirectory, generationsRoot, request.ReleaseId,
+            request.PackagePath, request.SignaturePath);
         var oldId = registry.Current.Id;
         var newId = Guid.NewGuid();
-        var launch = GenerationProcessSupervisor.CreateLaunch(newId, request.FinalDirectory);
-        var process = await GenerationProcessSupervisor.StartAsync(launch);
-        processes.Register(process);
-        await coordinator.PrepareAsync(oldId, newId, launch.PipeName, launch.Capability);
+        var launch = GenerationProcessSupervisor.CreateLaunch(newId, request.FinalDirectory,
+            releaseId: request.ReleaseId);
+        try
+        {
+            var process = await GenerationProcessSupervisor.StartAsync(launch);
+            processes.Register(process);
+            await coordinator.PrepareAsync(oldId, newId, launch.PipeName, launch.Capability,
+                launch.ReleaseId, launch.ProcessStartedUtcTicks);
+        }
+        catch
+        {
+            await processes.RetireAsync(newId);
+            throw;
+        }
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
-        _completion = RunHandoffAsync(oldId, CancellationToken.None);
+        _completion = RunHandoffAsync(oldId, newId, CancellationToken.None);
         await Task.CompletedTask;
     }
 
-    private async Task RunHandoffAsync(Guid oldId, CancellationToken cancellationToken)
+    /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
+    public async Task StopListenerAsync()
+    {
+        await processes.RetireAllAsync();
+        if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
+    }
+
+    private async Task RunHandoffAsync(Guid oldId, Guid newId, CancellationToken cancellationToken)
     {
         try
         {
@@ -55,7 +73,12 @@ public sealed class GenerationUpdateService(
         catch (Exception ex) when (coordinator.Current?.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
-            await coordinator.RollbackAsync();
+            try { await coordinator.RollbackAsync(); }
+            catch (Exception rollbackError)
+            {
+                Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
+            }
+            await processes.RetireAsync(newId);
         }
     }
 }

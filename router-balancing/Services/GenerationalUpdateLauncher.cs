@@ -1,12 +1,27 @@
 using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Core.Update;
+using RouterBalancing.SocketOwner.ControlPlane;
 
 namespace router_balancing.Services;
 
 /// <summary>Chạy generation updater và để Owner điều phối handoff mà không quit UI.</summary>
 public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
 {
+    private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
+        OwnerControlGrpcClient owner)
+    {
+        for (var attempt = 0; attempt < 300; attempt++)
+        {
+            var snapshot = await owner.GetHandoffAsync();
+            if (snapshot.State == "Committed") return snapshot;
+            if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
+                throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("Handoff did not commit.");
+    }
+
     private readonly string _launchSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "router-balancing", "owner-launch.json");
@@ -39,6 +54,23 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Generation updater could not be started.");
         await process.WaitForExitAsync();
-        return process.ExitCode == 0;
+        if (process.ExitCode != 0) return false;
+        var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
+        using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
+        var committed = await WaitForCommitAsync(owner);
+        var finalDirectory = Path.Combine(generationsRoot, releaseId);
+        var current = new { releaseId, generationDirectory = finalDirectory };
+        var currentPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "router-balancing", "current-generation.json");
+        File.WriteAllText(currentPath, JsonSerializer.Serialize(current));
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(finalDirectory, "App", "router-balancing.exe"),
+            WorkingDirectory = Path.Combine(finalDirectory, "App"),
+            UseShellExecute = true,
+        });
+        _ = committed;
+        return true;
     }
 }

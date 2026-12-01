@@ -4,6 +4,7 @@ using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Storage;
+using RouterBalancing.Core.Settings;
 
 namespace RouterBalancing.Core.Proxies;
 
@@ -15,17 +16,20 @@ public sealed class ProxyService : IProxyService
     private readonly IProxyPool _pool;
     private readonly IProxyEchoClient _echo;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly IConfigurationChangeNotifier? _notifier;
 
     /// <inheritdoc/>
     public ProxyService(
         IDbContextFactory<RouterBalancingDbContext> db, ISecretProtector protector, IProxyPool pool,
-        IProxyEchoClient echo, IProviderQuotaGate quotaGate)
+        IProxyEchoClient echo, IProviderQuotaGate quotaGate,
+        IConfigurationChangeNotifier? notifier = null)
     {
         _db = db;
         _protector = protector;
         _pool = pool;
         _echo = echo;
         _quotaGate = quotaGate;
+        _notifier = notifier;
     }
 
     /// <inheritdoc/>
@@ -57,6 +61,7 @@ public sealed class ProxyService : IProxyService
         db.OutboundProxies.Add(proxy);
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
         return proxy;
     }
 
@@ -91,6 +96,7 @@ public sealed class ProxyService : IProxyService
         proxy.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
         return proxy;
     }
 
@@ -104,6 +110,7 @@ public sealed class ProxyService : IProxyService
         db.OutboundProxies.Remove(proxy);
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
     }
 
     /// <inheritdoc/>
@@ -117,6 +124,7 @@ public sealed class ProxyService : IProxyService
         proxy.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
     }
 
     /// <inheritdoc/>
@@ -218,6 +226,7 @@ public sealed class ProxyService : IProxyService
         provider.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
         // Gán proxy khác = đổi IP cửa outgoing. Với nhà cung cấp cap theo IP (OpenCode Zen),
         // đây chính là bằng chứng người dùng đang thử điều kiện mới → mở lại window quota.
         _quotaGate.Clear(providerId);
@@ -310,6 +319,7 @@ public sealed class ProxyService : IProxyService
         account.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         _pool.Invalidate();
+        _notifier?.Invalidate(["proxies"]);
         _quotaGate.Clear(account.ProviderId);
     }
 

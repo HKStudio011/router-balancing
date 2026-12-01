@@ -60,6 +60,8 @@ try {
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $staging "bundle.json") -Encoding utf8
     New-Item -ItemType Directory -Path $expectedParent -Force | Out-Null
     Move-Item -LiteralPath $staging -Destination $final
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "router-balancing-launcher.cmd") -Destination (Join-Path $root "router-balancing-launcher.cmd") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "start-current-generation.ps1") -Destination (Join-Path $root "start-current-generation.ps1") -Force
     Write-Output $final
 }
 catch {

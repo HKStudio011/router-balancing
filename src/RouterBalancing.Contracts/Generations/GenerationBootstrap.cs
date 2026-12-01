@@ -6,4 +6,5 @@ public sealed record GenerationBootstrap(
     Guid GenerationId,
     string Capability,
     long ProcessStartedUtcTicks,
-    bool MigrateDatabase = false);
+    bool MigrateDatabase = false,
+    string ReleaseId = "current");

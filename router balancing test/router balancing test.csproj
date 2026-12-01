@@ -70,6 +70,8 @@
     <Compile Include="..\RouterBalancing.Updater\GenerationInstallJournal.cs" Link="Update\GenerationInstallJournal.cs" />
     <Compile Include="..\RouterBalancing.Updater\LegacyMigrationCoordinator.cs" Link="Update\LegacyMigrationCoordinator.cs" />
     <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
+    <Content Include="..\scripts\router-balancing-launcher.cmd" CopyToOutputDirectory="PreserveNewest" Link="scripts\router-balancing-launcher.cmd" />
+    <Content Include="..\scripts\start-current-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\start-current-generation.ps1" />
     <Compile Include="..\router-balancing\Services\SocketOwnerProxyHost.cs" Link="SocketOwner\SocketOwnerProxyHost.cs" />
     <Compile Include="..\router-balancing\Platforms\Windows\StartupRegistration.cs" Link="Update\StartupRegistration.cs" />
     <Compile Include="..\router-balancing\Services\OwnerControlClientFactory.cs" Link="SocketOwner\OwnerControlClientFactory.cs" />

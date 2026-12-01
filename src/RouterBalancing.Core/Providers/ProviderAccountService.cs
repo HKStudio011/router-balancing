@@ -7,6 +7,7 @@ using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Storage;
+using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Usage;
 
 namespace RouterBalancing.Core.Providers;
@@ -20,6 +21,7 @@ public sealed class ProviderAccountService : IProviderAccountService
     private readonly ILogService _log;
     private readonly IUsageDailyService _usage;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly IConfigurationChangeNotifier? _notifier;
 
     /// <inheritdoc/>
     public ProviderAccountService(
@@ -28,7 +30,8 @@ public sealed class ProviderAccountService : IProviderAccountService
         IHttpClientFactory http,
         ILogService log,
         IUsageDailyService usage,
-        IProviderQuotaGate quotaGate)
+        IProviderQuotaGate quotaGate,
+        IConfigurationChangeNotifier? notifier = null)
     {
         _db = db;
         _protector = protector;
@@ -36,6 +39,7 @@ public sealed class ProviderAccountService : IProviderAccountService
         _log = log;
         _usage = usage;
         _quotaGate = quotaGate;
+        _notifier = notifier;
     }
 
     /// <inheritdoc/>
@@ -98,6 +102,7 @@ public sealed class ProviderAccountService : IProviderAccountService
         await db.SaveChangesAsync(ct);
         // Thêm tài khoản (key mới) = cơ hội quota mới → window cũ của provider phải mở lại.
         _quotaGate.Clear(draft.ProviderId);
+        _notifier?.Invalidate(["providers", "quota"]);
         return account;
     }
 
@@ -139,6 +144,7 @@ public sealed class ProviderAccountService : IProviderAccountService
         await db.SaveChangesAsync(ct);
         // Đổi key/bật-tắt TK của provider → điều kiện gọi đã đổi, cho thử lại ngay.
         _quotaGate.Clear(account.ProviderId);
+        _notifier?.Invalidate(["providers", "quota"]);
         return account;
     }
 
@@ -161,6 +167,7 @@ public sealed class ProviderAccountService : IProviderAccountService
         await db.SaveChangesAsync(ct);
         // Xóa TK làm thay đổi tập key khả dụng của provider → clear window còn lại.
         _quotaGate.Clear(account.ProviderId);
+        _notifier?.Invalidate(["providers", "quota"]);
     }
 
     /// <inheritdoc/>
@@ -174,6 +181,7 @@ public sealed class ProviderAccountService : IProviderAccountService
         await db.SaveChangesAsync(ct);
         // Bật lại một TK đã tắt thường là vì vừa đổi key/proxy cho nó → window cũ không còn đúng.
         _quotaGate.Clear(account.ProviderId);
+        _notifier?.Invalidate(["providers", "quota"]);
     }
 
     /// <inheritdoc/>

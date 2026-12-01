@@ -39,9 +39,34 @@ public sealed class OwnerControlGrpcClient : IOwnerControlClient, IDisposable
     public Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority) =>
         _client.SetPriorityAsync(new SetPriorityRequest { RequestId = requestId, Priority = priority }).ResponseAsync;
 
+    /// <inheritdoc/>
+    public async Task<bool> InvalidateConfigurationAsync(ulong revision,
+        IReadOnlyCollection<string> changedAreas)
+    {
+        var request = new ConfigurationRevision { Revision = revision };
+        request.ChangedAreas.AddRange(changedAreas);
+        return (await _client.InvalidateConfigurationAsync(request)).Accepted;
+    }
+
     /// <summary>Updater chỉ yêu cầu prepare; Owner tự điều phối activation.</summary>
     public Task<Acknowledgement> PrepareHandoffAsync(PrepareHandoffRequest request) =>
         _client.PrepareHandoffAsync(request).ResponseAsync;
+
+    /// <inheritdoc/>
+    public Task<Acknowledgement> StopListenerAsync() =>
+        _client.ShutdownAsync(new HandoffCommand()).ResponseAsync;
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+        IReadOnlyCollection<string> areas)
+    {
+        var request = new EventsRequest { AfterEventId = afterEventId };
+        request.EventAreas.AddRange(areas);
+        var result = new List<KeeperEvent>();
+        using var call = _client.WatchEvents(request);
+        while (await call.ResponseStream.MoveNext(CancellationToken.None)) result.Add(call.ResponseStream.Current);
+        return result;
+    }
 
     /// <summary>Đóng channel mà không thay đổi generation lifetime.</summary>
     public void Dispose() => _channel.Dispose();

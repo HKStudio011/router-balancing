@@ -181,6 +181,12 @@ public sealed class KeeperRequestService(
             if (PublicHeaderAllowlist.Contains(header.Key))
                 context.Request.Headers[header.Key] = header.Value;
         }
+        context.Request.Headers["X-Priority"] = request.Priority switch
+        {
+            ContractsRequestPriority.Highest => "max",
+            ContractsRequestPriority.High => "high",
+            _ => "normal",
+        };
         context.Items[ClientKeyItems.RequestId] = request.RequestId;
 
         var frameBody = new FrameResponseBody(request, responseStream, context);

@@ -123,6 +123,10 @@ public sealed class OwnerControlService : IOwnerControlClient
         return result;
     }
 
+    /// <summary>Stop listener theo operator action; local test host tương đương Shutdown.</summary>
+    public Task<Acknowledgement> StopListenerAsync() =>
+        Task.FromResult(new Acknowledgement { Accepted = true });
+
     /// <summary>Yêu cầu generation hiện tại dừng sau khi được phép retire.</summary>
     public Task<Acknowledgement> ShutdownAsync() =>
         registry.Current.Control.ShutdownAsync(new HandoffCommand

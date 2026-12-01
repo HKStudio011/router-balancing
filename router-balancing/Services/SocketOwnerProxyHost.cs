@@ -62,7 +62,23 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         try
         {
             if (!_isRunning) return;
-            // UI detach không retire Keeper; chỉ handoff coordinator được phép retire generation.
+            await _control.StopListenerAsync();
+            _isRunning = false;
+            Port = null;
+            StateChanged?.Invoke();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>UI detach giữ Owner/Keeper sống; không thay đổi public listener.</summary>
+    public async Task DetachAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
             _isRunning = false;
             Port = null;
             StateChanged?.Invoke();
@@ -77,6 +93,7 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     public async Task RestartAsync(CancellationToken cancellationToken = default)
     {
         await StopAsync(cancellationToken);
+        if (_control is OwnerControlClientFactory factory) factory.Reset();
         await StartAsync(cancellationToken);
     }
 
@@ -142,7 +159,7 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     {
         if (_disposed) return;
         _disposed = true;
-        await StopAsync();
+        await DetachAsync();
         _gate.Dispose();
         GC.SuppressFinalize(this);
     }

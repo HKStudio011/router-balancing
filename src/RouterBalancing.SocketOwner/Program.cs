@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using RouterBalancing.SocketOwner.ControlPlane;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using RouterBalancing.SocketOwner.Generations;
@@ -14,6 +15,13 @@ if (!OperatingSystem.IsWindows())
     return 1;
 }
 
+using var ownerMutex = new Mutex(initiallyOwned: false, "router-balancing-owner", out var ownerCreated);
+if (!ownerCreated)
+{
+    Console.Error.WriteLine("Another Socket Owner instance is already running.");
+    return 1;
+}
+
 try
 {
     var values = ParseArguments(args);
@@ -23,18 +31,19 @@ try
     var releaseId = Path.GetFileName(generationDirectory);
     var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
         ?? throw new InvalidOperationException("Generation directory has no parent.");
-    GenerationPackageInspector.Validate(generationDirectory, generationsRoot, releaseId,
-        Required("--package"), Required("--signature"), Required("--public-key"));
+    GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
+        Required("--package"), Required("--signature"));
     var port = values.TryGetValue("--port", out var configuredPort)
         ? int.Parse(configuredPort) : 5280;
     using var registry = new GenerationClientRegistry();
     using var processes = new GenerationProcessRegistry();
     var generationId = Guid.NewGuid();
     var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
-        initializeStorage: true);
+        initializeStorage: true, releaseId: releaseId);
     var process = await GenerationProcessSupervisor.StartAsync(launch);
     processes.Register(process);
-    await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability);
+    await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
+        launch.ReleaseId, launch.ProcessStartedUtcTicks);
     var coordinator = new GenerationHandoffCoordinator(registry,
         new HandoffJournal(Path.Combine(RuntimeDataDirectory(), "handoff-journal.json")));
     await coordinator.RecoverAsync();
@@ -46,19 +55,22 @@ try
         [OwnerRole.Updater] = await roleBootstrap.IssueAsync(OwnerRole.Updater, ownerPipe),
     };
     var control = new RouterBalancing.SocketOwner.ControlPlane.OwnerControlService(registry, coordinator);
-    var updates = new GenerationUpdateService(registry, coordinator, processes);
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseNamedPipes(options => options.CurrentUserOnly = true);
     builder.WebHost.ConfigureKestrel(options =>
     {
-        options.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+        if (values.TryGetValue("--lan-access", out var lanAccess) && bool.Parse(lanAccess))
+            options.Listen(System.Net.IPAddress.Any, port, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+        else
+            options.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
         options.ListenNamedPipe(ownerPipe, listen => listen.Protocols = HttpProtocols.Http2);
     });
     builder.Services.AddSingleton<IReadOnlyDictionary<OwnerRole, OwnerRoleConnection>>(roles);
     builder.Services.AddSingleton<OwnerRoleAuthorizationInterceptor>();
     builder.Services.AddGrpc(options => options.Interceptors.Add<OwnerRoleAuthorizationInterceptor>());
     builder.Services.AddSingleton(control);
-    builder.Services.AddSingleton(updates);
+    builder.Services.AddSingleton<GenerationUpdateService>(sp => new GenerationUpdateService(
+        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>()));
     builder.Logging.ClearProviders();
     var app = builder.Build();
     PublicRequestEndpoints.Map(app, registry);

@@ -86,6 +86,12 @@ public static class PublicRequestEndpoints
             return;
         }
 
+        using var bodyBuffer = registry.BeginBodyBuffering();
+        if (bodyBuffer is null)
+        {
+            await WriteErrorAsync(context, 503, "Public request buffering capacity is exhausted.");
+            return;
+        }
         await using var buffer = new MemoryStream();
         var chunk = new byte[81920];
         while (true)
@@ -95,6 +101,11 @@ public static class PublicRequestEndpoints
             if (buffer.Length + read > RequestEnvelopeValidator.MaxBodyBytes)
             {
                 context.Response.StatusCode = StatusCodes.Status413RequestEntityTooLarge;
+                return;
+            }
+            if (!bodyBuffer.Write(read))
+            {
+                await WriteErrorAsync(context, 503, "Public request buffering capacity is exhausted.");
                 return;
             }
             buffer.Write(chunk, 0, read);
@@ -157,7 +168,7 @@ public static class PublicRequestEndpoints
                     if (exchange.GenerationId == generation.Id
                         && exchange.OwnershipRevision == frame.OwnershipRevision)
                         throw new InvalidOperationException("Withdrawal could not be reassigned safely.");
-                    call.Dispose();
+                    // Stream cũ đã tới terminal nhưng vẫn có thể còn buffered frames; chỉ dispose cuối request.
                     generation = registry.Get(exchange.GenerationId);
                     envelope = CreateEnvelope(exchange);
                     attemptGenerationId = envelope.GenerationId;

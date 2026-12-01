@@ -327,6 +327,7 @@ public sealed class UpdateCoordinator : IDisposable
             if (await _generationalUpdater!.PrepareAsync(zipPath, release.TagName.TrimStart('v')))
             {
                 ReleaseDrainAndReset(runId);
+                _shutdown.Quit();
                 return;
             }
             Fail(UpdateError.InstallFailed, "Generational update preparation failed.");

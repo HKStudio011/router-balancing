@@ -10,4 +10,8 @@ public interface IOwnerControlClient
     Task<QueuedReply> GetQueuedAsync(string requestId);
     Task<CancelResponse> CancelAsync(string requestId);
     Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority);
+    Task<bool> InvalidateConfigurationAsync(ulong revision, IReadOnlyCollection<string> changedAreas);
+    Task<Acknowledgement> StopListenerAsync();
+    Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+        IReadOnlyCollection<string> areas);
 }

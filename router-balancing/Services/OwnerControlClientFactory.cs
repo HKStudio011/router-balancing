@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using Grpc.Core;
 using System.Text.Json;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Core.Settings;
 using RouterBalancing.SocketOwner.ControlPlane;
 
 namespace router_balancing.Services;
@@ -11,12 +13,17 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     private readonly string _launchSettingsPath;
     private readonly SemaphoreSlim _sync = new(1, 1);
     private IOwnerControlClient? _client;
+    private readonly IAppSettingsService? _appSettings;
 
     /// <summary>Dùng launch record trong AppData; test có thể truyền path riêng.</summary>
-    public OwnerControlClientFactory(string? launchSettingsPath = null) =>
+    public OwnerControlClientFactory(string? launchSettingsPath = null,
+        IAppSettingsService? appSettings = null)
+    {
+        _appSettings = appSettings;
         _launchSettingsPath = launchSettingsPath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "router-balancing", "owner-launch.json");
+    }
 
     private async Task<IOwnerControlClient> GetClientAsync()
     {
@@ -25,20 +32,36 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         try
         {
             if (_client is not null) return _client;
-            var settings = JsonSerializer.Deserialize<OwnerLaunchSettings>(
-                await File.ReadAllTextAsync(_launchSettingsPath))
-                ?? throw new InvalidOperationException("Owner launch settings are invalid.");
-            var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
-            OwnerRoleConnection connection;
+            var settings = File.Exists(_launchSettingsPath)
+                ? JsonSerializer.Deserialize<OwnerLaunchSettings>(await File.ReadAllTextAsync(_launchSettingsPath))
+                : null;
+            var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "router-balancing", "runtime");
+            var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
             try
             {
-                connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
+                var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
+                var client = new OwnerControlGrpcClient(existing);
+                try
+                {
+                    await client.GetStatusAsync();
+                    _client = client;
+                    return _client;
+                }
+                catch (RpcException)
+                {
+                    client.Dispose();
+                }
             }
             catch (InvalidDataException)
             {
-                StartOwner(settings);
-                connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30));
+                // Chưa có role record; launch record sẽ quyết định initial Owner payload.
             }
+            if (settings is null)
+                throw new InvalidOperationException("Owner is offline and launch settings are missing.");
+            StartOwner(settings);
+            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30));
             _client = new OwnerControlGrpcClient(connection);
             return _client;
         }
@@ -48,7 +71,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         }
     }
 
-    private static void StartOwner(OwnerLaunchSettings settings)
+    private void StartOwner(OwnerLaunchSettings settings)
     {
         var start = new ProcessStartInfo
         {
@@ -65,7 +88,12 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         start.ArgumentList.Add("--public-key");
         start.ArgumentList.Add(settings.PublicKeyBase64);
         start.ArgumentList.Add("--port");
-        start.ArgumentList.Add(settings.Port.ToString());
+        start.ArgumentList.Add((_appSettings?.Port ?? settings.Port).ToString());
+        if (_appSettings?.LanAccess == true || settings.LanAccess)
+        {
+            start.ArgumentList.Add("--lan-access");
+            start.ArgumentList.Add("true");
+        }
         _ = Process.Start(start) ?? throw new InvalidOperationException("Socket Owner could not be started.");
     }
 
@@ -87,6 +115,20 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     public async Task<CancelResponse> CancelAsync(string requestId) => await (await GetClientAsync()).CancelAsync(requestId);
     public async Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority) =>
         await (await GetClientAsync()).SetPriorityAsync(requestId, priority);
+    public async Task<bool> InvalidateConfigurationAsync(ulong revision,
+        IReadOnlyCollection<string> changedAreas) =>
+        await (await GetClientAsync()).InvalidateConfigurationAsync(revision, changedAreas);
+    public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+        IReadOnlyCollection<string> areas) =>
+        await (await GetClientAsync()).WatchEventsAsync(afterEventId, areas);
+    public async Task<Acknowledgement> StopListenerAsync() => await (await GetClientAsync()).StopListenerAsync();
+
+    /// <summary>Reset channel để restart dùng settings/LAN/port mới.</summary>
+    public void Reset()
+    {
+        if (_client is OwnerControlGrpcClient remote) remote.Dispose();
+        _client = null;
+    }
 
     /// <summary>Đóng client channel nhưng không kill Owner/Keeper.</summary>
     public void Dispose()
@@ -97,5 +139,6 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
 
     /// <summary>Launch metadata không chứa secret; role capability vẫn nằm trong DPAPI records.</summary>
     public sealed record OwnerLaunchSettings(string OwnerExecutablePath, string GenerationDirectory,
-        string PackagePath, string SignaturePath, string PublicKeyBase64, int Port, string RoleDirectory);
+        string PackagePath, string SignaturePath, string PublicKeyBase64, int Port, string RoleDirectory,
+        bool LanAccess = false);
 }

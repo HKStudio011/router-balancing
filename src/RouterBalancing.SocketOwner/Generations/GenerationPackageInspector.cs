@@ -7,6 +7,15 @@ namespace RouterBalancing.SocketOwner.Generations;
 /// <summary>Owner độc lập revalidate package signature, final path và payload trước launch.</summary>
 public static class GenerationPackageInspector
 {
+    /// <summary>Production validation với pinned release key; caller không cung cấp trust root.</summary>
+    public static GenerationBundleManifest ValidateTrusted(string finalDirectory, string generationsRoot,
+        string expectedReleaseId, string packagePath, string signaturePath)
+    {
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+        return Validate(finalDirectory, generationsRoot, expectedReleaseId, packagePath, signaturePath, publicKey);
+    }
+
     /// <summary>Validate final immutable path, ECDSA package signature và mọi file hash.</summary>
     public static GenerationBundleManifest Validate(string finalDirectory, string generationsRoot,
         string expectedReleaseId, string packagePath, string signaturePath, string publicKeyBase64)

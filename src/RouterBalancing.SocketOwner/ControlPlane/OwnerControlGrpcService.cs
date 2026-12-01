@@ -57,6 +57,13 @@ public sealed class OwnerControlGrpcService(
             await responseStream.WriteAsync(item);
     }
 
+    /// <summary>Operator stop: retire registered processes rồi dừng Owner listener.</summary>
+    public override async Task<Acknowledgement> Shutdown(HandoffCommand request, ServerCallContext context)
+    {
+        await updates.StopListenerAsync();
+        return new Acknowledgement { Accepted = true };
+    }
+
     public override async Task<Acknowledgement> PrepareHandoff(PrepareHandoffRequest request,
         ServerCallContext context)
     {

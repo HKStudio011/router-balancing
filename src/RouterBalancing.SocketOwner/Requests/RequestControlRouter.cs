@@ -11,7 +11,16 @@ public sealed class RequestControlRouter(GenerationClientRegistry generations)
         IReadOnlyDictionary<string, string> publicHeaders, CancellationToken cancellationToken = default)
     {
         if (!TryOwner(requestId, out var exchange, out var generation))
-            return new ControlAuthorizationResponse { StatusCode = 404, ContentType = "application/json" };
+        {
+            var current = generations.Current;
+            var fallback = new ControlAuthorizationRequest { GenerationId = current.Id.ToString() };
+            foreach (var header in publicHeaders) fallback.PublicHeaders.Add(header.Key, header.Value);
+            var authorization = await current.Requests.AuthorizeControlAsync(fallback,
+                cancellationToken: cancellationToken);
+            return authorization.StatusCode == 200
+                ? new ControlAuthorizationResponse { StatusCode = 404, ContentType = "application/json" }
+                : authorization;
+        }
         var request = new ControlAuthorizationRequest { GenerationId = exchange.GenerationId.ToString() };
         foreach (var header in publicHeaders) request.PublicHeaders.Add(header.Key, header.Value);
         return await generation.Requests.AuthorizeControlAsync(request, cancellationToken: cancellationToken);

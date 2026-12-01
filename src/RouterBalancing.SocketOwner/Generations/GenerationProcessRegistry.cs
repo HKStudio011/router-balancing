@@ -92,6 +92,13 @@ public sealed class GenerationProcessRegistry : IDisposable
         if (process is not null) await process.StopIfIdentityMatchesAsync();
     }
 
+    /// <summary>Retire toàn bộ registered processes theo operator stop.</summary>
+    public async Task RetireAllAsync()
+    {
+        foreach (var generationId in _processes.Keys.ToArray())
+            await RetireAsync(generationId);
+    }
+
     /// <summary>Đóng managed handles; process còn sống được để lại theo generation lifetime.</summary>
     public void Dispose()
     {
