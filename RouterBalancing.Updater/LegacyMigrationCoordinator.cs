@@ -47,8 +47,10 @@ internal sealed class LegacyMigrationCoordinator
         ArgumentNullException.ThrowIfNull(startOwnerAndFirstKeeper);
         ArgumentNullException.ThrowIfNull(repointStableLauncher);
         ArgumentNullException.ThrowIfNull(restoreLegacyLauncher);
+        var legacyPrefix = _legacyDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         if (!File.Exists(_legacyExecutable) || !Path.GetFullPath(_legacyExecutable).StartsWith(
-            _legacyDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            legacyPrefix, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Actual legacy executable is required for bridge migration.");
         try
         {

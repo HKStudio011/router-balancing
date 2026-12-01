@@ -52,7 +52,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                     var client = new OwnerControlGrpcClient(existing);
                     try
                     {
-                        await client.GetStatusAsync();
+                        await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(2));
                         _client = client;
                         _expectNewEpoch = false;
                         _lastEpoch = rejectedEpoch;
@@ -139,7 +139,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             var candidate = new OwnerControlGrpcClient(connection);
             try
             {
-                await candidate.GetStatusAsync();
+                await candidate.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(2));
                 return candidate;
             }
             catch (RpcException)

@@ -81,6 +81,20 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
         Assert.Equal(8317, document.RootElement.GetProperty("port").GetInt32());
     }
 
+    [Fact]
+    public async Task Migration_AcceptsLegacyDirectoryWithTrailingSeparator()
+    {
+        CreateLegacy();
+        var legacyDirectory = Path.Combine(_root, "legacy") + Path.DirectorySeparatorChar;
+        var coordinator = new LegacyMigrationCoordinator(legacyDirectory,
+            Path.Combine(legacyDirectory, "router-balancing.exe"));
+
+        await coordinator.MigrateAsync(() => Task.CompletedTask,
+            _ => Task.CompletedTask, _ => Task.CompletedTask);
+
+        Assert.Equal(LegacyMigrationState.Completed, coordinator.State);
+    }
+
     private string CreateLegacy()
     {
         Directory.CreateDirectory(_root);
