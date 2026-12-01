@@ -15,6 +15,16 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     /// <summary>Session hiện tại, null khi chưa prepare.</summary>
     public HandoffSession? Current => _session;
 
+    /// <summary>Finalize durable launch metadata trước khi Committed được publish.</summary>
+    public Func<Task>? CommitFinalizer { get; set; }
+
+    /// <summary>Ghi recovery terminal thay vì để launcher chờ vô hạn.</summary>
+    public void RequireRecovery(string reason)
+    {
+        RequireSession().RequireRecovery(reason);
+        journal?.Record(_session!);
+    }
+
     /// <summary>Start và validate new generation ở Holding trước khi đổi ingress.</summary>
     public Task PrepareAsync(Guid oldGenerationId, Guid newGenerationId, string newPipeName,
         string? capability = null, string? releaseId = null, long? processStartedUtcTicks = null) =>
@@ -108,7 +118,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             {
                 session.RequireRecovery("Activation committed but new status could not be confirmed.");
                 journal?.Record(session);
-                return;
+                throw new InvalidOperationException(session.FailureReason);
             }
             if (session.State == HandoffLifecycleState.RecoveryRequired)
                 throw new InvalidOperationException(session.FailureReason);
@@ -119,6 +129,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     private async Task CompleteActivationAsync(HandoffSession session)
     {
         registry.MarkActive(session.NewGenerationId);
+        if (CommitFinalizer is not null) await CommitFinalizer();
         if (session.State != HandoffLifecycleState.Committed) session.Complete();
         journal?.Record(session);
         if (registry.Contains(session.OldGenerationId))

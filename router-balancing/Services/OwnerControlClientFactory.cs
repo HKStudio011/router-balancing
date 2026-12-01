@@ -44,8 +44,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             try
             {
                 var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
-                _lastEpoch = existing.OwnerEpoch;
-                if (_expectNewEpoch && existing.OwnerEpoch == _lastEpoch)
+                var rejectedEpoch = existing.OwnerEpoch;
+                if (_expectNewEpoch && rejectedEpoch == _lastEpoch)
                     await Task.Delay(500);
                 else
                 {
@@ -55,7 +55,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                         await client.GetStatusAsync();
                         _client = client;
                         _expectNewEpoch = false;
-                        _lastEpoch = existing.OwnerEpoch;
+                        _lastEpoch = rejectedEpoch;
                         return _client;
                 }
                     catch (RpcException)
@@ -71,7 +71,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             if (settings is null)
                 throw new InvalidOperationException("Owner is offline and launch settings are missing.");
             StartOwner(settings);
-            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30), _lastEpoch);
+            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30),
+                _expectNewEpoch ? _lastEpoch : null);
             var verified = new OwnerControlGrpcClient(connection);
             await verified.GetStatusAsync();
             _client = verified;

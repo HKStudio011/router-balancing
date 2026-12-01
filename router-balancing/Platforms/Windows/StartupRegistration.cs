@@ -51,7 +51,8 @@ internal sealed class StartupRegistration : IStartupRegistration
         var releaseDirectory = appDirectory.Parent;
         var generationsDirectory = releaseDirectory?.Parent;
         if (generationsDirectory?.Name != "Generations" || generationsDirectory.Parent is null) return full;
-        var root = generationsDirectory.Parent.FullName;
+        var root = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+            .ResolveInstallRoot(full);
         var launcher = Path.Combine(root, "router-balancing-launcher.cmd");
         return File.Exists(launcher) ? launcher : Path.Combine(root, Path.GetFileName(full));
     }

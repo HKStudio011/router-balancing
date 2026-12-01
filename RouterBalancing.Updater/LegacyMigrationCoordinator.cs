@@ -96,7 +96,7 @@ internal sealed class LegacyMigrationCoordinator
         File.WriteAllText(Path.Combine(installRoot, "router-balancing-launcher.cmd"),
             "@echo off\r\npwsh -NoProfile -File \"%~dp0start-current-generation.ps1\"\r\n");
         File.WriteAllText(Path.Combine(installRoot, "start-current-generation.ps1"),
-            "$record = Get-Content -LiteralPath (Join-Path $env:APPDATA 'router-balancing/current-generation.json') -Raw | ConvertFrom-Json\n" +
+            "$record = Get-Content -LiteralPath (Join-Path $env:APPDATA 'router-balancing/owner-launch.json') -Raw | ConvertFrom-Json\n" +
             "$appDirectory = Join-Path $record.generationDirectory 'App'\n" +
             "Start-Process -FilePath (Join-Path $appDirectory 'router-balancing.exe') -WorkingDirectory $appDirectory\n");
     }

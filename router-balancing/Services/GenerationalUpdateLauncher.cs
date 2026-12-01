@@ -10,7 +10,8 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
 {
     private async Task<bool> RunInitialMigrationAsync(string zipPath, string releaseId)
     {
-        var installRoot = AppContext.BaseDirectory;
+        var installRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+            .ResolveInstallRoot(AppContext.BaseDirectory);
         var generationDirectory = Path.Combine(installRoot, "Generations", releaseId);
         var updater = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
         var ownerExe = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
@@ -56,13 +57,24 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
         await process.WaitForExitAsync();
         if (process.ExitCode != 0) return false;
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = Path.Combine(generationDirectory, "App", "router-balancing.exe"),
-            WorkingDirectory = Path.Combine(generationDirectory, "App"),
-            UseShellExecute = true,
-        });
+        StartApplicationAfterCurrentExit(generationDirectory);
         return true;
+    }
+
+    private static void StartApplicationAfterCurrentExit(string generationDirectory)
+    {
+        var appDirectory = Path.Combine(generationDirectory, "App");
+        var executable = Path.Combine(appDirectory, "router-balancing.exe");
+        var command = $"while (Get-Process -Id {Environment.ProcessId} -ErrorAction SilentlyContinue) " +
+            "{ Start-Sleep -Milliseconds 200 }; " +
+            $"Start-Process -FilePath '{executable.Replace("'", "''")}' " +
+            $"-WorkingDirectory '{appDirectory.Replace("'", "''")}'";
+        _ = Process.Start(new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+            ArgumentList = { "-NoProfile", "-Command", command },
+        });
     }
 
     private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
@@ -118,12 +130,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
         var committed = await WaitForCommitAsync(owner);
         var finalDirectory = Path.Combine(generationsRoot, releaseId);
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = Path.Combine(finalDirectory, "App", "router-balancing.exe"),
-            WorkingDirectory = Path.Combine(finalDirectory, "App"),
-            UseShellExecute = true,
-        });
+        StartApplicationAfterCurrentExit(finalDirectory);
         _ = committed;
         return true;
     }

@@ -11,8 +11,8 @@ public sealed class GenerationUpdateService(
     Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
     int publicPort = 5280)
 {
+    private readonly SemaphoreSlim _prepareGate = new(1, 1);
     private Task _completion = Task.CompletedTask;
-    private PrepareHandoffRequest? _launchRequest;
     private readonly int _publicPort = publicPort;
 
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
@@ -21,21 +21,28 @@ public sealed class GenerationUpdateService(
     /// <summary>Revalidate, launch new Keeper rồi bắt đầu handoff; updater không activate trực tiếp.</summary>
     public async Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default)
     {
-        _launchRequest = request.Clone();
+        await _prepareGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (coordinator.Current?.State is not (HandoffLifecycleState.Committed
+                or HandoffLifecycleState.Aborted or null))
+                throw new InvalidOperationException("Another handoff is already in progress.");
+            var launchRequest = request.Clone();
         var generationsRoot = Directory.GetParent(Path.GetFullPath(request.FinalDirectory))?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
-        GenerationPackageInspector.ValidateTrusted(request.FinalDirectory, generationsRoot, request.ReleaseId,
-            request.PackagePath, request.SignaturePath);
+        GenerationPackageInspector.ValidateTrusted(launchRequest.FinalDirectory, generationsRoot, launchRequest.ReleaseId,
+            launchRequest.PackagePath, launchRequest.SignaturePath);
         var oldId = registry.Current.Id;
         var newId = Guid.NewGuid();
-        var launch = GenerationProcessSupervisor.CreateLaunch(newId, request.FinalDirectory,
-            releaseId: request.ReleaseId);
+        var launch = GenerationProcessSupervisor.CreateLaunch(newId, launchRequest.FinalDirectory,
+            releaseId: launchRequest.ReleaseId);
         try
         {
             var process = await GenerationProcessSupervisor.StartAsync(launch);
             processes.Register(process);
             await coordinator.PrepareAsync(oldId, newId, launch.PipeName, launch.Capability,
                 launch.ReleaseId, launch.ProcessStartedUtcTicks);
+            coordinator.CommitFinalizer = () => PersistCommittedLaunchAsync(launchRequest);
         }
         catch
         {
@@ -43,23 +50,27 @@ public sealed class GenerationUpdateService(
             throw;
         }
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
-        _completion = RunHandoffAsync(oldId, newId, CancellationToken.None);
+        _completion = RunHandoffAsync(oldId, newId, launchRequest, CancellationToken.None);
         await Task.CompletedTask;
+        }
+        finally
+        {
+            _prepareGate.Release();
+        }
     }
 
-    private Task PersistCommittedLaunchAsync()
+    private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest)
     {
-        if (_launchRequest is null) return Task.CompletedTask;
         var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
             ? Path.GetFullPath(overrideDirectory)
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
         Directory.CreateDirectory(stateDirectory);
         var record = new
         {
-            ownerExecutablePath = Path.Combine(_launchRequest.FinalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
-            generationDirectory = _launchRequest.FinalDirectory,
-            packagePath = _launchRequest.PackagePath,
-            signaturePath = _launchRequest.SignaturePath,
+            ownerExecutablePath = Path.Combine(launchRequest.FinalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = launchRequest.FinalDirectory,
+            packagePath = launchRequest.PackagePath,
+            signaturePath = launchRequest.SignaturePath,
             publicKeyBase64 = RouterBalancing.Contracts.Generations.GenerationTrustedReleaseKey.PublicKeyBase64,
             port = _publicPort,
             roleDirectory = Path.Combine(stateDirectory, "runtime"),
@@ -78,7 +89,8 @@ public sealed class GenerationUpdateService(
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
     }
 
-    private async Task RunHandoffAsync(Guid oldId, Guid newId, CancellationToken cancellationToken)
+    private async Task RunHandoffAsync(Guid oldId, Guid newId, PrepareHandoffRequest launchRequest,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -96,7 +108,8 @@ public sealed class GenerationUpdateService(
                     await Task.Delay(50, cancellationToken);
                 }
             }
-            await PersistCommittedLaunchAsync();
+            if (coordinator.Current?.State != HandoffLifecycleState.Committed)
+                throw new InvalidOperationException("Handoff did not reach a committed state.");
             await processes.RetireAsync(oldId);
         }
         catch (Exception ex) when (coordinator.Current?.ActivationCommittedAt is null)
@@ -108,6 +121,11 @@ public sealed class GenerationUpdateService(
                 Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
             }
             await processes.RetireAsync(newId);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Handoff finalization failed: {ex.Message}");
+            coordinator.RequireRecovery("Committed launch metadata could not be finalized.");
         }
     }
 }
