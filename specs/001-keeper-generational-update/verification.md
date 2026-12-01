@@ -10,9 +10,9 @@ Ngày chạy: 2026-11-29. Worktree: `feat/keeper-generational-update`.
 | `dotnet build src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
 | `dotnet build RouterBalancing.Updater/RouterBalancing.Updater.csproj --nologo -v q` | 0 | 0 warnings, 0 errors |
-| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1741 passed, 0 failed, 2 explicit skips** (59s) |
+| `dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll"` | 0 | **1742 passed, 0 failed, 2 explicit skips** (1m05s) |
 
-Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1741/1741 là kết quả được chấp nhận. Hai explicit tests được chạy riêng theo mục đích của chúng.
+Direct Microsoft Testing Platform runner được dùng vì `dotnet test` orchestration có handshake mismatch đã ghi ở baseline. Hai full runs trung gian bị resource starvation từ public 256-stream test; test được thiết kế lại ở đúng Keeper transport boundary. Run cuối 1742/1742 là kết quả được chấp nhận. Hai explicit tests được chạy riêng theo mục đích của chúng.
 
 ## Focused acceptance evidence
 
@@ -107,6 +107,10 @@ T043 được hoàn tất với evidence dưới đây; T044 chờ independent r
 - Updater role bị cấm `/Shutdown`; migration cũng đi qua elevation broker; release trust root chỉ override trong Debug test builds.
 - Commit/Retire old cleanup tách khỏi committed state; cùng signed package được phép resume sau rollback.
 - Full suite sau các fixes: **1741 pass / 0 fail / 2 explicit skips**. Packaged updater smoke hiện skip khi process elevated, không được tính là executed pass.
+
+## Final independent review
+
+Sau các follow-up fixes, independent reviewer xác nhận **Ready to merge: Yes**. T043–T044 đều đã hoàn tất. Các giới hạn dưới đây được giữ minh bạch và không bị diễn giải thành coverage bổ sung.
 
 ## Phạm vi và giới hạn evidence
 
