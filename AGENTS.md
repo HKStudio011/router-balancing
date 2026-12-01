@@ -56,42 +56,54 @@ CodeGraph đã được cài sẵn — SQLite knowledge graph của symbols/edge
 
 ## Bản đồ công cụ & workflow
 
-### Nguyên tắc chọn workflow
+### Công cụ đã cài sẵn
 
-- **Superpowers là đường mặc định** cho feature/bug nếu người dùng không chọn một workflow riêng. Bắt đầu bằng `using-superpowers`, rồi process skill phù hợp trước implementation skill.
-- **Speckit là workflow riêng** khi người dùng gọi `/speckit.*` hoặc chọn Spec-Driven Development. Giữ chuỗi artifacts của Speckit làm trục chính; không thay bằng bộ spec/plan của Superpowers giữa chừng.
-- **Không trộn hai chuỗi duyệt/plan** trong cùng một feature. CodeGraph, TDD, test và review có thể bổ trợ, nhưng phải phục vụ workflow chính đã chọn.
-- Chỉ dùng công cụ khi phù hợp ngữ cảnh, không phải vì công cụ có sẵn. Khi cần flags chi tiết, đọc `--help` hoặc tài liệu chính thức thay vì đoán.
+| Công cụ | Vị trí cài đặt | Vai trò |
+|---|---|---|
+| **Superpowers** | Plugin của OpenCode | Process skills cho brainstorming, thiết kế, TDD, triển khai, delegation, review và verification. Bắt đầu bằng `using-superpowers`, rồi dùng process skill phù hợp trước implementation skill. |
+| **Spec Kit (`speckit`)** | Các command `/speckit.*` của OpenCode | Quản lý spec, technical plan, tasks và acceptance criteria; là **nguồn sự thật của dự án**. `analyze` kiểm tra consistency, `converge` hoàn thiện các phần còn thiếu sau implementation. |
+| **CodeGraph** | Đã cài sẵn | Khảo sát symbols, call paths và blast radius trước khi dùng grep/read rải rác khi repo có `.codegraph/`; xem section CodeGraph ở trên. Không tự `codegraph init`. |
+| **OCR Delegate** | Đã cài sẵn | Host-agent tự điều phối review: `ocr delegate preview` lấy file/mode/ref metadata, `ocr delegate rule` lấy resolved rules. Không gọi LLM qua OCR ở chế độ này. |
+| **`security-audit`** | Skill đã cài sẵn | Đánh giá bảo mật với phạm vi và mức độ phù hợp yêu cầu; findings phải có evidence và severity. |
+| **`frontend-design`** | Skill đã cài sẵn | Định hướng aesthetic, typography và lựa chọn UI có chủ đích khi tạo hoặc reshape giao diện. |
+| **Visual Companion** | Thuộc `brainstorming` của Superpowers | Trình bày mockup/diagram/prototype bằng browser khi việc nhìn trực quan hữu ích hơn text; chỉ dùng sau khi người dùng chấp nhận. |
 
-### Chọn công cụ theo tình huống
+Chỉ dùng công cụ khi phù hợp ngữ cảnh, không phải vì công cụ có sẵn. Khi cần flags chi tiết, đọc `--help` hoặc tài liệu chính thức thay vì đoán.
 
-| Nhu cầu | Công cụ và cách dùng |
-|---|---|
-| Hiểu/định vị code | **CodeGraph** trước grep/read khi repo có `.codegraph/`; xem section CodeGraph ở trên. Không tự `codegraph init`. |
-| Feature mặc định | **Superpowers**: `brainstorming` → design được duyệt → `writing-plans` → TDD/execution → verification và review. |
-| Bug/test failure/regression | **`systematic-debugging`** để tìm root cause trước fix; kết hợp CodeGraph và test RED trước production change. |
-| Spec-Driven Development | **Speckit**: `specify` → `clarify` khi cần → `plan` → `tasks` → `analyze` → `implement` → `converge`. |
-| Review trực tiếp bằng OCR LLM | **`ocr_review`** cho workspace/commit/range; dùng `preview` khi cần chốt scope trước. Dùng **`ocr_health`** khi nghi vấn cấu hình/kết nối OCR. |
-| Host-agent tự điều phối review | **`ocr delegate preview`** lấy file/mode/ref metadata, **`ocr delegate rule`** lấy resolved rules; không gọi LLM qua OCR. Không dùng trùng với `ocr_review` cho cùng một review seat. |
-| Security question/review | Skill **`security-audit`**, mức độ theo request. Full workflow chỉ khi explicit audit/pentest/full review/report; không tự biến bugfix thường thành pentest. |
-| UI mới hoặc reshaping UI | Skill **`frontend-design`** cho aesthetic direction, typography và lựa chọn không theo template; không bắt buộc cho mọi CSS/bug nhỏ. |
-| Cần người dùng chọn phần trực quan | **Visual Companion** của `brainstorming`: chỉ đề xuất just-in-time và chỉ dùng sau khi được chấp nhận; đọc `visual-companion.md` trước khi mở browser. |
+## Agent Workflow
 
-Ghi chú Speckit:
+Sử dụng **Spec Kit** và **Superpowers** như **một quy trình duy nhất**:
 
-- `checklist` kiểm tra chất lượng/completeness của requirements, **không phải test implementation**.
-- `constitution` chỉ tạo/cập nhật project constitution; `github.taskstoissues` chuyển tasks thành issues.
-- `analyze` là non-destructive consistency analysis giữa spec/plan/tasks, không thay thế code review.
+- **Spec Kit** quản lý spec, technical plan, tasks và acceptance criteria, đồng thời là nguồn sự thật của dự án.
+- **Superpowers** phụ trách brainstorming, thiết kế, TDD, triển khai, delegation, review và verification dựa trên artifact của Spec Kit.
+- Kết quả brainstorming là đầu vào cho `specify`; không giữ một design doc song song làm nguồn sự thật trừ khi người dùng yêu cầu.
+- **Không tạo plan hoặc task list trùng lặp.** Không dùng `writing-plans` để tạo plan song song với `/speckit.plan`; chỉ dùng khi người dùng yêu cầu một workflow ngoài Spec Kit. Nếu phạm vi thay đổi, cập nhật Spec Kit trước khi tiếp tục.
+- `/speckit.implement` là entry point đọc và điều phối tasks; các skill Superpowers phù hợp thực hiện TDD/execution và verification bên trong bước triển khai.
 
-### Pipeline mẫu
+Quy trình mặc định:
 
-1. **Bugfix:** `systematic-debugging` → CodeGraph → test RED → fix tối thiểu → focused/full tests → chọn `ocr_review` hoặc delegation.
-2. **Feature mặc định:** `brainstorming` → design approved → `writing-plans` → TDD/execution → verification → independent review.
-3. **Speckit:** `specify`/`clarify` → `plan` → `tasks` → `analyze` → `implement` → `converge` để bổ sung việc còn thiếu.
-4. **UI:** `frontend-design` → Visual Companion nếu người dùng muốn chọn bằng hình → implementation/tests → review UI.
-5. **Security:** chốt scope → `security-audit` đúng mức → findings kèm evidence/severity → test remediation nếu có fix.
+**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/review → Spec Kit convergence.**
 
-Visual Companion **không** dùng cho quyết định thuần kỹ thuật hoặc requirements còn mơ hồ; requirements/tradeoffs luôn làm rõ bằng text trước. Không tự mở browser khi chưa có chấp thuận của người dùng.
+Cụ thể:
+
+1. **Khảo sát:** dùng CodeGraph khi có index để hiểu code và blast radius; dùng `systematic-debugging` trước khi sửa bug/test failure/regression.
+2. **Làm rõ và thiết kế:** dùng `brainstorming`; khi là UI, bổ sung `frontend-design`. Visual Companion chỉ được đề xuất just-in-time và dùng sau khi người dùng chấp nhận.
+3. **Tạo artifact:** `/speckit.specify` → `/speckit.clarify` khi cần → `/speckit.plan` → `/speckit.tasks` → `/speckit.analyze`.
+4. **Triển khai:** đi theo tasks của Spec Kit, dùng Superpowers TDD/execution; test RED trước production change khi áp dụng TDD.
+5. **Kiểm chứng và review:** chạy focused/full tests phù hợp, chọn `ocr_review` hoặc OCR Delegate cho review; dùng `security-audit` khi nhiệm vụ có yêu cầu bảo mật.
+6. **Hội tụ:** `/speckit.converge` để kiểm tra implementation với spec/acceptance criteria và bổ sung phần còn thiếu.
+
+Chỉ đánh dấu hoàn thành khi implementation đáp ứng spec, acceptance criteria và đã được kiểm thử hoặc xác minh.
+
+### Quy tắc sử dụng công cụ bổ trợ
+
+- **Review trực tiếp bằng OCR LLM:** dùng `ocr_review` cho workspace/commit/range; dùng `preview` khi cần chốt scope trước. Dùng `ocr_health` khi nghi vấn cấu hình/kết nối OCR.
+- **OCR Delegate:** không dùng trùng với `ocr_review` cho cùng một review seat; host-agent tự thực hiện review bằng metadata/rules do delegate trả về.
+- **Security:** full `security-audit` workflow chỉ khi explicit audit/pentest/full review/report; không tự biến bugfix thường thành pentest.
+- **UI:** `frontend-design` không bắt buộc cho mọi CSS/bug nhỏ. Visual Companion không dùng cho quyết định thuần kỹ thuật hoặc requirements còn mơ hồ; requirements/tradeoffs luôn làm rõ bằng text trước và không tự mở browser khi chưa có chấp thuận.
+- **Spec Kit `checklist`:** kiểm tra chất lượng/completeness của requirements, **không phải test implementation**.
+- **Spec Kit `constitution`:** chỉ tạo/cập nhật project constitution; `github.taskstoissues` chuyển tasks thành issues.
+- **Spec Kit `analyze`:** non-destructive consistency analysis giữa spec/plan/tasks, không thay thế code review.
 
 ---
 

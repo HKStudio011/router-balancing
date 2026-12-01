@@ -1,0 +1,145 @@
+syntax = "proto3";
+
+package routerbalancing.keeper.v1;
+
+option csharp_namespace = "RouterBalancing.Contracts.Keeper.V1";
+
+import "keeper-request.proto";
+
+service KeeperControlService {
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
+  rpc OpenIngress(HandoffCommand) returns (GenerationStatus);
+  rpc CloseIngress(HandoffCommand) returns (GenerationStatus);
+  rpc GetStatus(StatusRequest) returns (GenerationStatus);
+  rpc ListQueued(StatusRequest) returns (QueuedList);
+  rpc GetQueued(QueuedLookup) returns (QueuedReply);
+  rpc TrySeal(HandoffCommand) returns (SealResponse);
+  rpc Activate(ActivateRequest) returns (GenerationStatus);
+  rpc Reactivate(HandoffCommand) returns (GenerationStatus);
+  rpc WithdrawPending(HandoffCommand) returns (WithdrawPendingResponse);
+  rpc InvalidateConfiguration(ConfigurationRevision) returns (Acknowledgement);
+  rpc WatchEvents(EventsRequest) returns (stream KeeperEvent);
+  rpc Shutdown(HandoffCommand) returns (Acknowledgement);
+}
+
+message QueuedLookup {
+  string request_id = 1;
+}
+
+message QueuedReply {
+  string id = 1;
+  string model = 2;
+  RequestPriority priority = 3;
+  bool found = 4;
+}
+
+message QueuedList {
+  repeated QueuedReply requests = 1;
+}
+
+message HandshakeRequest {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string generation_id = 3;
+  string release_id = 4;
+  int64 process_started_utc_ticks = 5;
+  repeated string capabilities = 6;
+}
+
+message HandshakeResponse {
+  bool compatible = 1;
+  uint32 protocol_major = 2;
+  uint32 protocol_minor = 3;
+  repeated string capabilities = 4;
+  string rejection_reason = 5;
+}
+
+message StatusRequest {
+  string generation_id = 1;
+  string handoff_id = 2;
+  uint64 handoff_epoch = 3;
+}
+
+message GenerationStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_STARTING = 1;
+    STATE_HOLDING_STANDBY = 2;
+    STATE_HOLDING_INGRESS = 3;
+    STATE_ACTIVE = 4;
+    STATE_DRAINING_INGRESS = 5;
+    STATE_SEALED = 6;
+    STATE_RETIRED = 7;
+    STATE_FAULTED = 8;
+  }
+  string generation_id = 1;
+  State state = 2;
+  bool ready_for_ingress = 3;
+  bool dispatch_allowed = 4;
+  int32 pending_count = 5;
+  int32 in_flight_count = 6;
+  int32 unsettled_response_count = 7;
+  int32 scheduler_activity_count = 8;
+  int32 holding_request_count = 9;
+  int64 holding_buffered_bytes = 10;
+  uint64 status_revision = 11;
+}
+
+message HandoffCommand {
+  string handoff_id = 1;
+  uint64 handoff_epoch = 2;
+  string generation_id = 3;
+  uint64 command_revision = 4;
+}
+
+message DrainCertificate {
+  string handoff_id = 1;
+  uint64 handoff_epoch = 2;
+  string generation_id = 3;
+  uint64 sealed_epoch = 4;
+  uint64 certificate_revision = 5;
+}
+
+message SealResponse {
+  bool sealed = 1;
+  DrainCertificate certificate = 2;
+  GenerationStatus current_status = 3;
+}
+
+message ActivateRequest {
+  HandoffCommand command = 1;
+  DrainCertificate old_drain_certificate = 2;
+  uint64 activation_revision = 3;
+}
+
+message WithdrawPendingResponse {
+  // Chỉ trả về sau khi admission đã quiesce và generation đã fence dispatch.
+  // Mọi envelope đều phải EverDispatched=false theo Holding invariant.
+  repeated RequestEnvelope requests = 1;
+  uint64 withdrawal_revision = 2;
+}
+
+message ConfigurationRevision {
+  string generation_id = 1;
+  uint64 revision = 2;
+  repeated string changed_areas = 3; // settings/client_keys/providers/proxies/quota; không chứa secret.
+}
+
+message Acknowledgement {
+  bool accepted = 1;
+  string reason = 2;
+  uint64 revision = 3;
+}
+
+message EventsRequest {
+  string generation_id = 1;
+  uint64 after_event_id = 2;
+  repeated string event_areas = 3;
+}
+
+message KeeperEvent {
+  string generation_id = 1;
+  uint64 event_id = 2;
+  string area = 3; // trace/monitor/dataset/log; payload theo contract version tương ứng.
+  bytes payload = 4;
+}

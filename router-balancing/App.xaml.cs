@@ -29,6 +29,8 @@ namespace router_balancing
         private readonly ErrorAlertAggregator _alerts;
         private readonly ErrorNotifier _notifier;
         private readonly AppNavigation _nav;
+        private readonly OwnerConfigurationInvalidator _configurationInvalidator;
+        private readonly OwnerEventRelay _eventRelay;
         private Window? _mainWindow;
 #if WINDOWS
         // Chỉ Windows dùng: phân biệt thoát từ tray với đóng cửa sổ về khay (AppWindow.Closing)
@@ -48,7 +50,9 @@ namespace router_balancing
             WindowState window,
             ErrorAlertAggregator alerts,
             ErrorNotifier notifier,
-            AppNavigation nav)
+            AppNavigation nav,
+            OwnerConfigurationInvalidator configurationInvalidator,
+            OwnerEventRelay eventRelay)
         {
             InitializeComponent();
             _log = log;
@@ -67,6 +71,9 @@ namespace router_balancing
             // StopProxyOnExit cắt subscription đó khi process thoát.
             _notifier = notifier;
             _nav = nav;
+            _configurationInvalidator = configurationInvalidator;
+            _eventRelay = eventRelay;
+            _eventRelay.Start();
 
             _log.Info("router-balancing khởi động.");
 
@@ -285,7 +292,7 @@ namespace router_balancing
             try
             {
                 // ProcessExit không chờ async — blocking với timeout để không treo process
-                _proxyHost.StopAsync().Wait(TimeSpan.FromSeconds(2));
+                _proxyHost.DetachAsync().Wait(TimeSpan.FromSeconds(2));
             }
             catch (Exception ex)
             {
@@ -313,6 +320,8 @@ namespace router_balancing
                 (_dataset as IAsyncDisposable)?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
                 _freeSync.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
                 _updateCheck.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+                _configurationInvalidator.Dispose();
+                _eventRelay.Dispose();
             }
             catch (Exception ex)
             {

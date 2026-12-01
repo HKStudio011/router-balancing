@@ -1,0 +1,74 @@
+using System.Text.Json;
+using RouterBalancing.Core.Domain;
+using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.SocketOwner.ControlPlane;
+
+namespace router_balancing.Services;
+
+/// <summary>Relay trace/log thật từ mọi Keeper generations vào MAUI stores.</summary>
+public sealed class OwnerEventRelay : IDisposable
+{
+    private readonly IOwnerControlClient _owner;
+    private readonly ITraceFeed _trace;
+    private readonly ILogService _log;
+    private readonly Dictionary<string, ulong> _cursors = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _loop;
+
+    /// <summary>Tạo relay cho UI stores dùng chung với engine.</summary>
+    public OwnerEventRelay(IOwnerControlClient owner, ITraceFeed trace, ILogService log)
+    {
+        _owner = owner;
+        _trace = trace;
+        _log = log;
+    }
+
+    /// <summary>Bắt đầu polling event journal theo generation cursor.</summary>
+    public void Start() => _loop ??= Task.Run(RunAsync);
+
+    private async Task RunAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            try
+            {
+                var events = await _owner.WatchEventsAsync(0, ["trace", "log"]);
+                foreach (var item in events.OrderBy(e => e.EventId)
+                             .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
+                {
+                    var cursor = _cursors.GetValueOrDefault(item.GenerationId);
+                    if (item.EventId <= cursor) continue;
+                    _cursors[item.GenerationId] = item.EventId;
+                    switch (item.Area)
+                    {
+                        case "trace":
+                        case "monitor":
+                            var trace = JsonSerializer.Deserialize<TraceEvent>(item.Payload.ToByteArray());
+                            if (trace is not null) _trace.Publish(trace);
+                            break;
+                        case "log":
+                            var log = JsonSerializer.Deserialize<LogEntry>(item.Payload.ToByteArray());
+                            if (log is not null) _log.Notify(log);
+                            break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                _log.Error("Owner event relay failed.", ex);
+            }
+            try { await Task.Delay(1000, _cts.Token); }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { _loop?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        _cts.Dispose();
+    }
+}

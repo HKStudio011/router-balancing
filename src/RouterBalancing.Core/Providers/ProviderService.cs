@@ -5,6 +5,7 @@ using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Storage;
+using RouterBalancing.Core.Settings;
 
 namespace RouterBalancing.Core.Providers;
 
@@ -16,6 +17,7 @@ public sealed class ProviderService : IProviderService
     private readonly IHttpClientFactory _http;
     private readonly ILogService _log;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly IConfigurationChangeNotifier? _notifier;
 
     /// <inheritdoc/>
     public ProviderService(
@@ -23,13 +25,15 @@ public sealed class ProviderService : IProviderService
         ISecretProtector protector,
         IHttpClientFactory http,
         ILogService log,
-        IProviderQuotaGate quotaGate)
+        IProviderQuotaGate quotaGate,
+        IConfigurationChangeNotifier? notifier = null)
     {
         _db = db;
         _protector = protector;
         _http = http;
         _log = log;
         _quotaGate = quotaGate;
+        _notifier = notifier;
     }
 
     /// <inheritdoc/>
@@ -96,6 +100,7 @@ public sealed class ProviderService : IProviderService
 
         db.Providers.Add(provider);
         await db.SaveChangesAsync(ct);
+        _notifier?.Invalidate(["providers", "quota"]);
         return provider;
     }
 
@@ -123,6 +128,7 @@ public sealed class ProviderService : IProviderService
         // Sửa cấu hình = điều kiện gọi upstream đã đổi (baseUrl, header, MaxConcurrent) →
         // cho phép thử lại ngay, không bắt người dùng chờ hết window quota còn lại.
         _quotaGate.Clear(id);
+        _notifier?.Invalidate(["providers", "quota"]);
     }
 
     /// <summary>
@@ -191,6 +197,7 @@ public sealed class ProviderService : IProviderService
         // Không dọn thì window theo id đã xóa không còn đường clear (gate không biết provider
         // đã biến mất) — id có thể được tái sử dụng ở provider mới.
         _quotaGate.Clear(id);
+        _notifier?.Invalidate(["providers", "quota"]);
     }
 
     /// <inheritdoc/>
@@ -205,6 +212,7 @@ public sealed class ProviderService : IProviderService
         await db.SaveChangesAsync(ct);
         // Bật/tắt provider là ý định mới của người dùng (vd vừa đổi key rồi bật lại) → clear window.
         _quotaGate.Clear(id);
+        _notifier?.Invalidate(["providers", "quota"]);
     }
 
     /// <inheritdoc/>

@@ -267,6 +267,8 @@ public sealed class DispatcherLoop(
                 attemptNo, null, null, null, DateTimeOffset.Now, null, AttemptDone: false));
             try
             {
+                // First dispatch commit phải trước upstream side effect; park/retry sau không reset history.
+                request.MarkDispatched();
                 // RequestAborted của client — disconnect giữa chừng cắt stream, không phải lỗi upstream (3A)
                 outcome = await handler.ForwardAsync(request.Context, candidate.Provider,
                     candidate.Model, request.Body, accountId,
@@ -1000,6 +1002,7 @@ public sealed class DispatcherLoop(
             request.Completion.TrySetResult(new DispatchOutcome.Aborted());
             return;
         }
+        request.MarkParked();
         if (!queue.Enqueue(request))
         {
             // Id đã có trong queue (rare) — không được nuốt im lặng, outcome luôn phải tới endpoint

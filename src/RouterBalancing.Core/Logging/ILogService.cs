@@ -11,6 +11,9 @@ public interface ILogService
     /// <summary>Ghi một dòng (Timestamp được set nếu đang là default).</summary>
     void Write(LogEntry entry);
 
+    /// <summary>Chỉ notify subscribers, không insert lại shared journal.</summary>
+    void Notify(LogEntry entry) { }
+
     void Info(string message, LogCategory category = LogCategory.App);
 
     void Warn(string message, LogCategory category = LogCategory.App);

@@ -7,7 +7,14 @@ using RouterBalancing.Core.Tools;
 namespace RouterBalancing.Core.Settings;
 
 /// <inheritdoc cref="IAppSettingsService"/>
-public sealed class AppSettingsService : IAppSettingsService, IDisposable
+public interface IReloadableSettings
+{
+    /// <summary>Nạp lại cache từ shared database sau invalidation liên process.</summary>
+    void Reload();
+}
+
+/// <inheritdoc cref="IAppSettingsService"/>
+public sealed class AppSettingsService : IAppSettingsService, IReloadableSettings, IDisposable
 {
     private readonly IDbContextFactory<RouterBalancingDbContext> _db;
     private readonly Dictionary<string, string> _cache = new();
@@ -105,6 +112,17 @@ public sealed class AppSettingsService : IAppSettingsService, IDisposable
         }
         // Phát ngoài lock: subscriber chậm không giữ lock chặn thread đọc khác
         SettingsChanged?.Invoke();
+    }
+
+    /// <inheritdoc/>
+    public void Reload()
+    {
+        using var context = _db.CreateDbContext();
+        lock (_cacheLock)
+        {
+            _cache.Clear();
+            foreach (var row in context.AppSettings.AsNoTracking()) _cache[row.Key] = row.ValueJson;
+        }
     }
 
     private void Persist(string key, string json)

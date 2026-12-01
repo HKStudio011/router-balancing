@@ -1,5 +1,8 @@
 <Solution>
+  <Project Path="src/RouterBalancing.Contracts/RouterBalancing.Contracts.csproj" />
   <Project Path="src/RouterBalancing.Core/RouterBalancing.Core.csproj" />
+  <Project Path="src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj" />
+  <Project Path="src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj" />
   <Project Path="src/RouterBalancing.Design/RouterBalancing.Design.csproj" />
   <Project Path="router balancing test/router balancing test.csproj" />
   <Project Path="RouterBalancing.Updater/RouterBalancing.Updater.csproj" />

@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- Test project dùng lại helper nội bộ (TestDb, FakeSettings…) -->
     <InternalsVisibleTo Include="router balancing test" />
+    <InternalsVisibleTo Include="RouterBalancing.Keeper" />
   </ItemGroup>
 
 </Project>

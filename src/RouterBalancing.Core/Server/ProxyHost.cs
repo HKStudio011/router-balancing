@@ -111,6 +111,8 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
             var app = builder.Build();
             ProxyApp.ConfigurePipeline(app);
 
+            // LEGACY-ONLY restore. Generational Owner/Keeper không đi qua ProxyHost này;
+            // request Pending được chuyển bằng WithdrawPending với EverDispatched=false.
             // Restore snapshot trước StartAsync: DispatcherLoop (BackgroundService) chưa chạy
             // nên không tranh Take; RestoreAsync tự xoá file đã thấy (spec §8). Lỗi đọc file
             // đã được nuốt trong restorer — chỉ lỗi hiếm (đĩa đầy…) mới nổ ra ngoài.

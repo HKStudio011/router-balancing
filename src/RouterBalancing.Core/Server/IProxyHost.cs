@@ -17,6 +17,9 @@ public interface IProxyHost : IAsyncDisposable
 
     Task StopAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>UI detach mà không thay đổi Owner/keeper lifetime; legacy host dùng Stop semantics.</summary>
+    Task DetachAsync() => StopAsync();
+
     /// <summary>Dừng rồi chạy lại — dùng sau khi đổi port setting.</summary>
     Task RestartAsync(CancellationToken cancellationToken = default);
 

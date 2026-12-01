@@ -5,9 +5,11 @@ public static class StoragePathProvider
 {
     /// <summary>Thư mục dữ liệu: %AppData%/router-balancing.</summary>
     public static string GetDataDirectory() =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "router-balancing");
+        Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
+            ? Path.GetFullPath(overrideDirectory)
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "router-balancing");
 
     /// <summary>Đường dẫn file SQLite: %AppData%/router-balancing/router-balancing.db.</summary>
     public static string GetDatabasePath() =>

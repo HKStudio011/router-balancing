@@ -21,6 +21,7 @@ using RouterBalancing.Core.Stats;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Tools;
 using RouterBalancing.Core.Update;
+using RouterBalancing.SocketOwner.ControlPlane;
 using RouterBalancing.Core.Usage;
 #if WINDOWS
 using router_balancing.Platforms.Windows;
@@ -144,7 +145,12 @@ namespace router_balancing
             builder.Services.AddSingleton<IProxySelectionResolver, ProxySelectionResolver>();
             // T9 (UI) inject IProxyService — đăng ký tại đây để DI tự resolve ctor 4 tham số
             builder.Services.AddSingleton<IProxyService, ProxyService>();
-            builder.Services.AddSingleton<IProxyHost, ProxyHost>();
+            builder.Services.AddSingleton<IOwnerControlClient, OwnerControlClientFactory>();
+            builder.Services.AddSingleton<OwnerConfigurationInvalidator>();
+            builder.Services.AddSingleton<OwnerEventRelay>();
+            builder.Services.AddSingleton<IConfigurationChangeNotifier>(sp =>
+                sp.GetRequiredService<OwnerConfigurationInvalidator>());
+            builder.Services.AddSingleton<IProxyHost, SocketOwnerProxyHost>();
             // provider-probe + free-model-sync: 2 outbound point dùng proxy (spec §6) —
             // AddHttpClient(name) lần 2 trả về builder cùng registry: config dồn vào
             // client timeout sẵn có, không tạo client thứ 3
@@ -205,13 +211,15 @@ namespace router_balancing
             // phải dùng chung instance gate đó; UpdateCheckService do App ctor gọi Start()
             builder.Services.AddSingleton<IAppUpdateService>(_ => new GitHubAppUpdateService(new HttpClient()));
             builder.Services.AddSingleton<IAppShutdown, MauiAppShutdown>();
+            builder.Services.AddSingleton<IGenerationalUpdateLauncher, GenerationalUpdateLauncher>();
             builder.Services.AddSingleton<UpdateCoordinator>(sp => new UpdateCoordinator(
                 sp.GetRequiredService<IAppUpdateService>(),
                 sp.GetRequiredService<DrainGate>(),
                 sp.GetRequiredService<IProxyHost>(),
                 sp.GetRequiredService<IAppShutdown>(),
                 sp.GetRequiredService<ILogService>(),
-                StoragePathProvider.GetQueueSnapshotPath()));
+                StoragePathProvider.GetQueueSnapshotPath(),
+                sp.GetRequiredService<IGenerationalUpdateLauncher>()));
             builder.Services.AddSingleton<UpdateCheckService>();
 
 #if DEBUG

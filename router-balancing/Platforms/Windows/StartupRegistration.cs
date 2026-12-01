@@ -22,7 +22,7 @@ internal sealed class StartupRegistration : IStartupRegistration
             var stored = key?.GetValue(ValueName) as string;
             var current = Environment.ProcessPath;
             if (stored is null || current is null) return false;
-            return string.Equals(Unquote(stored.Trim()), current, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(Unquote(stored.Trim()), ResolveStableLauncherPath(current), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -33,7 +33,7 @@ internal sealed class StartupRegistration : IStartupRegistration
         {
             var exe = Environment.ProcessPath
                 ?? throw new InvalidOperationException("Không xác định được đường dẫn exe để đăng ký khởi động.");
-            key.SetValue(ValueName, $"\"{exe}\"");
+            key.SetValue(ValueName, $"\"{ResolveStableLauncherPath(exe)}\"");
         }
         else
         {
@@ -42,6 +42,21 @@ internal sealed class StartupRegistration : IStartupRegistration
     }
 
     /// <summary>Bỏ nháy kép bọc ngoài — giá trị Run có thể do người dùng ghi tay không theo format của app.</summary>
+    /// <summary>Startup luôn trỏ root launcher; flat legacy path được giữ cho bridge migration.</summary>
+    internal static string ResolveStableLauncherPath(string processPath)
+    {
+        var full = Path.GetFullPath(processPath);
+        var appDirectory = Directory.GetParent(full);
+        if (appDirectory is null || appDirectory.Name != "App") return full;
+        var releaseDirectory = appDirectory.Parent;
+        var generationsDirectory = releaseDirectory?.Parent;
+        if (generationsDirectory?.Name != "Generations" || generationsDirectory.Parent is null) return full;
+        var root = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+            .ResolveInstallRoot(full);
+        var launcher = Path.Combine(root, "router-balancing-launcher.cmd");
+        return File.Exists(launcher) ? launcher : Path.Combine(root, Path.GetFileName(full));
+    }
+
     private static string Unquote(string value) =>
         value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
 }
