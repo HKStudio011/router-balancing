@@ -1,0 +1,146 @@
+using System.Diagnostics;
+using System.Text.Json;
+using RouterBalancing.LegacyMigrationBootstrap;
+
+namespace router_balancing_test.Update;
+
+public sealed class LegacyMigrationBootstrapTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("rb-bootstrap-").FullName;
+    private readonly string _state;
+
+    public LegacyMigrationBootstrapTests()
+    {
+        _state = Path.Combine(_root, "state");
+        Directory.CreateDirectory(_state);
+    }
+
+    [Fact]
+    public async Task Migrate_ValidNestedPackage_CommitsAndStartsNewApp()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(2, runner.RunCommands.Count);
+        Assert.Contains("--defer-legacy-restore", runner.RunCommands[1].Arguments);
+        Assert.Contains("1.13.2-legacy", runner.RunCommands[0].Arguments);
+        Assert.Contains("1.13.2-legacy", runner.RunCommands[1].Arguments);
+        var start = Assert.Single(runner.StartCommands);
+        Assert.Equal(Path.Combine(_root, "Generations", "1.13.2-legacy", "App", "router-balancing.exe"),
+            start.FileName);
+        var outcome = ReadOutcome();
+        Assert.Equal("Committed", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal("1.13.2-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
+        Assert.Equal(4242, outcome.RootElement.GetProperty("appProcessId").GetInt32());
+        Assert.Equal(0, outcome.RootElement.GetProperty("processExitCode").GetInt32());
+    }
+
+    [Fact]
+    public async Task StableLaunch_CommittedRecord_StartsOnlyRecordedApp()
+    {
+        var generation = Path.Combine(_root, "Generations", "1.13.2-legacy");
+        Directory.CreateDirectory(Path.Combine(generation, "App"));
+        Directory.CreateDirectory(Path.Combine(generation, "Owner"));
+        File.WriteAllText(Path.Combine(generation, "App", "router-balancing.exe"), "app");
+        File.WriteAllText(Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), JsonSerializer.Serialize(new
+        {
+            ownerExecutablePath = Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = generation,
+            packagePath = Path.Combine(_root, "Generations", "packages", "package.zip"),
+            signaturePath = Path.Combine(_root, "Generations", "packages", "package.zip.sig"),
+            publicKeyBase64 = "public-key",
+            port = 5280,
+            roleDirectory = Path.Combine(_state, "runtime"),
+            lanAccess = false,
+        }));
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Empty(runner.RunCommands);
+        var start = Assert.Single(runner.StartCommands);
+        Assert.Equal(Path.Combine(generation, "App", "router-balancing.exe"), start.FileName);
+    }
+
+    [Fact]
+    public async Task Migrate_InvalidMetadata_DoesNotStartAnyProcess()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
+        File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), """
+            {
+              "releaseId": "1.13.2-legacy",
+              "packagePath": "../package.zip",
+              "signaturePath": "LegacyMigration/package.zip.sig",
+              "legacyBackupPath": "LegacyBackup/v1.12.4"
+            }
+            """);
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        Assert.Empty(runner.RunCommands);
+        Assert.Empty(runner.StartCommands);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    private void WriteMetadata()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        File.WriteAllText(Path.Combine(_root, "App", "RouterBalancing.Updater.exe"), "updater");
+        File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), """
+            {
+              "releaseId": "1.13.2-legacy",
+              "packagePath": "LegacyMigration/package.zip",
+              "signaturePath": "LegacyMigration/package.zip.sig",
+              "legacyBackupPath": "LegacyBackup/v1.12.4"
+            }
+            """);
+        File.WriteAllText(Path.Combine(_root, "LegacyMigration", "package.zip"), "nested");
+        File.WriteAllText(Path.Combine(_root, "LegacyMigration", "package.zip.sig"), "signature");
+    }
+
+    private JsonDocument ReadOutcome() => JsonDocument.Parse(
+        File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-result.json")));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+}
+
+internal sealed class FakeProcessRunner : IMigrationProcessRunner
+{
+    public List<FakeCommand> RunCommands { get; } = [];
+    public List<FakeCommand> StartCommands { get; } = [];
+    public Queue<int> RunExitCodes { get; } = new([0, 0]);
+
+    public Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        RunCommands.Add(Capture(startInfo));
+        return Task.FromResult(RunExitCodes.Count > 0 ? RunExitCodes.Dequeue() : 0);
+    }
+
+    public Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        StartCommands.Add(Capture(startInfo));
+        return Task.FromResult(4242);
+    }
+
+    private static FakeCommand Capture(ProcessStartInfo start) => new(start.FileName,
+        start.ArgumentList.Select(argument => argument.ToString()).ToArray());
+}
+
+internal sealed record FakeCommand(string FileName, string[] Arguments);

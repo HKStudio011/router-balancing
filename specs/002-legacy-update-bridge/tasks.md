@@ -28,8 +28,8 @@
 
 - [X] T013 [P] [US1] Viết failing tests trong `router balancing test/Update/LegacyGenerationMigrationTests.cs` chứng minh `--defer-legacy-restore` giữ Owner/record cleanup nhưng không launch root entrypoint.
 - [X] T014 [US1] Implement optional `--defer-legacy-restore` trong `RouterBalancing.Updater/Program.cs` theo `contracts/legacy-migration-cli.md`, giữ behavior cũ khi không có flag.
-- [ ] T015 [P] [US1] Viết failing success-flow tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho nested stage, migrate command, committed outcome và new App launch.
-- [ ] T016 [US1] Implement `LegacyMigrationOrchestrator.cs` và `Program.cs` của bootstrapper cho Migrate mode; ghi `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/processExitCode` theo `data-model.md` và không chứa secret.
+- [X] T015 [P] [US1] Viết failing success-flow tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho nested stage, migrate command, committed outcome và new App launch.
+- [X] T016 [US1] Implement `LegacyMigrationOrchestrator.cs` và `Program.cs` của bootstrapper cho Migrate mode; ghi `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/processExitCode` theo `data-model.md` và không chứa secret.
 - [ ] T017 [P] [US1] Thêm failing pre-commit rollback/restore-failure tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho exact PID cleanup, released hashes, `RolledBack` và `RecoveryRequired`.
 - [ ] T018 [US1] Implement restore watcher trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyRestoreWatcher.cs`; chỉ ghi `MigrationOutcome.state=RolledBack` sau hash verification và dùng `legacyProcessId/error` theo `data-model.md`.
 - [ ] T019 [P] [US1] Thêm failing post-commit launch/outcome failure và second-launch tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs`.
