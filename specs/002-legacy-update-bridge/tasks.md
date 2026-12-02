@@ -54,7 +54,7 @@
 
 - [X] T029 [P] [US3] Viết failing manual fallback contract tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho explicit bridge asset requirement, signature verification và reject latest generation-only package.
 - [X] T030 [US3] Implement `scripts/Invoke-LegacyBridgeMigration.ps1` để chạy released `v1.12.4` updater với bridge asset được chỉ định trên install/state directories được kiểm soát.
-- [ ] T031 [P] [US3] Viết `docs/update/v1.12.4-manual-migration.md` và `specs/002-legacy-update-bridge/release-notes-template.md` với direct bridge link, package size, planned disconnect, recovery boundary và manual fallback.
+- [X] T031 [P] [US3] Viết `docs/update/v1.12.4-manual-migration.md` và `specs/002-legacy-update-bridge/release-notes-template.md` với direct bridge link, package size, planned disconnect, recovery boundary và manual fallback.
 - [ ] T032 [US3] Chạy manual fallback acceptance bằng `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` và ghi kết quả vào `specs/002-legacy-update-bridge/verification.md`.
 
 ## Phase 6: Polish & Cross-Cutting Verification
