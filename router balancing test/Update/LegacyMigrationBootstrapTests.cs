@@ -97,6 +97,43 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_AppLaunchFailureAfterCommit_ReturnsRecoveryRequiredWithoutRestore()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner { StartException = new InvalidOperationException("App launch failed") };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+        var outcome = ReadOutcome();
+        Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal("1.13.2-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
+        Assert.Equal(Path.Combine(_root, "Generations", "1.13.2-legacy"),
+            outcome.RootElement.GetProperty("generationDirectory").GetString());
+    }
+
+    [Fact]
+    public async Task Migrate_OutcomePersistenceFailureAfterCommit_WritesFallbackWithoutRestore()
+    {
+        WriteMetadata();
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-result.json"));
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+        var fallback = File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
+        Assert.Contains("RecoveryRequired", fallback);
+        Assert.Contains("1.13.2-legacy", fallback);
+    }
+
+    [Fact]
     public async Task Migrate_StageFailure_LaunchesCopiedRestoreWatcher()
     {
         WriteMetadata();
@@ -223,6 +260,7 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
     public List<FakeCommand> RunCommands { get; } = [];
     public List<FakeCommand> StartCommands { get; } = [];
     public Queue<int> RunExitCodes { get; set; } = new([0, 0]);
+    public Exception? StartException { get; set; }
 
     public Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
@@ -233,6 +271,7 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
     public Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
         StartCommands.Add(Capture(startInfo));
+        if (StartException is not null) throw StartException;
         return Task.FromResult(4242);
     }
 

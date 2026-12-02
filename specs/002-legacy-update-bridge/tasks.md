@@ -32,8 +32,8 @@
 - [X] T016 [US1] Implement `LegacyMigrationOrchestrator.cs` và `Program.cs` của bootstrapper cho Migrate mode; ghi `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/processExitCode` theo `data-model.md` và không chứa secret.
 - [X] T017 [P] [US1] Thêm failing pre-commit rollback/restore-failure tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho exact PID cleanup, released hashes, `RolledBack` và `RecoveryRequired`.
 - [X] T018 [US1] Implement restore watcher trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyRestoreWatcher.cs`; chỉ ghi `MigrationOutcome.state=RolledBack` sau hash verification và dùng `legacyProcessId/error` theo `data-model.md`.
-- [ ] T019 [P] [US1] Thêm failing post-commit launch/outcome failure và second-launch tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs`.
-- [ ] T020 [US1] Hoàn thiện post-commit `RecoveryRequired` và StableLaunch retry trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyMigrationOrchestrator.cs`, không kill Owner hoặc rollback committed generation.
+- [X] T019 [P] [US1] Thêm failing post-commit launch/outcome failure và second-launch tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs`.
+- [X] T020 [US1] Hoàn thiện post-commit `RecoveryRequired` và StableLaunch retry trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyMigrationOrchestrator.cs`, không kill Owner hoặc rollback committed generation.
 - [ ] T021 [P] [US1] Viết failing manual recovery tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho released hash restore và cấm start khi hash sai.
 - [ ] T022 [US1] Implement `scripts/LegacyRecovery.ps1` và `scripts/LegacyRecovery.cmd` theo `contracts/legacy-migration-cli.md`, dùng `LegacyBackupManifest.files` theo `data-model.md`.
 - [ ] T023 [P] [US1] Mở rộng `router balancing test/Update/ReleaseWorkflowTests.cs` để yêu cầu nested signing trước outer manifest, root runtimeconfig/hostfxr và bridge-only gating.

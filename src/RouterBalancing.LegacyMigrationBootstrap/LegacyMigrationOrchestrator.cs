@@ -81,17 +81,26 @@ public sealed class LegacyMigrationOrchestrator(
             return 1;
         }
 
-        var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
-        var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);
-        await outcomeStore.WriteAsync(new MigrationOutcome
+        try
         {
-            State = MigrationOutcomeState.Committed,
-            ReleaseId = metadata.ReleaseId,
-            GenerationDirectory = generation,
-            AppProcessId = appPid,
-            ProcessExitCode = 0,
-        }, cancellationToken);
-        return 0;
+            var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
+            var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);
+            await outcomeStore.WriteAsync(new MigrationOutcome
+            {
+                State = MigrationOutcomeState.Committed,
+                ReleaseId = metadata.ReleaseId,
+                GenerationDirectory = generation,
+                AppProcessId = appPid,
+                ProcessExitCode = 0,
+            }, cancellationToken);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            // Commit đã xảy ra: giữ Owner/generation, chỉ báo recovery cho stable launch retry.
+            return await WriteRecoveryAsync(ex.Message, cancellationToken,
+                metadata.ReleaseId, generation);
+        }
     }
 
     private async Task RunCheckedAsync(ProcessStartInfo start, CancellationToken cancellationToken)
@@ -117,14 +126,28 @@ public sealed class LegacyMigrationOrchestrator(
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
     }
 
-    private async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken)
+    private async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
+        string? releaseId = null, string? generationDirectory = null)
     {
-        await outcomeStore.WriteAsync(new MigrationOutcome
+        try
         {
-            State = MigrationOutcomeState.RecoveryRequired,
-            Error = error,
-            ProcessExitCode = 1,
-        }, cancellationToken);
+            await outcomeStore.WriteAsync(new MigrationOutcome
+            {
+                State = MigrationOutcomeState.RecoveryRequired,
+                ReleaseId = releaseId,
+                GenerationDirectory = generationDirectory,
+                Error = error,
+                ProcessExitCode = 1,
+            }, cancellationToken);
+        }
+        catch (Exception storeException)
+        {
+            Directory.CreateDirectory(_stateDirectory);
+            var fallback = $"RecoveryRequired\nReleaseId={releaseId}\nGenerationDirectory={generationDirectory}\n" +
+                $"Error={error}\nOutcomePersistenceError={storeException.Message}";
+            await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-recovery.log"),
+                fallback, CancellationToken.None);
+        }
         return 1;
     }
 }
