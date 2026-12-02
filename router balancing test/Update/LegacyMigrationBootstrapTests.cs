@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using RouterBalancing.LegacyMigrationBootstrap;
 
@@ -95,6 +96,102 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
     }
 
+    [Fact]
+    public async Task Migrate_StageFailure_LaunchesCopiedRestoreWatcher()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner();
+        runner.RunExitCodes = new Queue<int>([1]);
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        var watcher = Assert.Single(runner.StartCommands);
+        Assert.Contains("--restore", watcher.Arguments);
+        Assert.StartsWith(Path.Combine(_state, "restore"), watcher.FileName, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(watcher.FileName));
+        Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_RestoresReleasedHashesAndStartsLegacy()
+    {
+        WriteBackupManifest();
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.2-legacy", CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("legacy-app", File.ReadAllText(Path.Combine(_root, "router-balancing.exe")));
+        Assert.Equal("legacy-deps", File.ReadAllText(Path.Combine(_root, "router-balancing.deps.json")));
+        Assert.Equal("legacy-config", File.ReadAllText(Path.Combine(_root, "router-balancing.runtimeconfig.json")));
+        Assert.Equal("legacy-host", File.ReadAllText(Path.Combine(_root, "hostfxr.dll")));
+        var outcome = ReadOutcome();
+        Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal(4242, outcome.RootElement.GetProperty("legacyProcessId").GetInt32());
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_BackupHashMismatch_DoesNotModifyRootOrLaunch()
+    {
+        WriteBackupManifest();
+        var manifestPath = Path.Combine(_root, "LegacyBackup", "v1.12.4", "manifest.json");
+        var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var files = manifest.RootElement.GetProperty("files").EnumerateArray().Select(file =>
+            new { path = file.GetProperty("path").GetString(), sha256 = new string('0', 64),
+                length = file.GetProperty("length").GetInt64() }).ToArray();
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(new
+        {
+            sourceVersion = "1.12.4.0",
+            files,
+            allowedRootCollisions = new[] { "router-balancing.exe" },
+        }));
+        var before = File.ReadAllText(Path.Combine(_root, "router-balancing.exe"));
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.2-legacy", CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(_root, "router-balancing.exe")));
+        Assert.Empty(runner.StartCommands);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    private void WriteBackupManifest()
+    {
+        var backup = Path.Combine(_root, "LegacyBackup", "v1.12.4");
+        Directory.CreateDirectory(backup);
+        var files = new List<object>();
+        foreach (var pair in new Dictionary<string, string>
+        {
+            ["router-balancing.exe"] = "legacy-app",
+            ["router-balancing.deps.json"] = "legacy-deps",
+            ["router-balancing.runtimeconfig.json"] = "legacy-config",
+            ["hostfxr.dll"] = "legacy-host",
+        })
+        {
+            File.WriteAllText(Path.Combine(backup, pair.Key), pair.Value);
+            File.WriteAllText(Path.Combine(_root, pair.Key), "bootstrapper");
+            files.Add(new
+            {
+                path = pair.Key,
+                sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(backup, pair.Key))))
+                    .ToLowerInvariant(),
+                length = pair.Value.Length,
+            });
+        }
+        File.WriteAllText(Path.Combine(backup, "manifest.json"), JsonSerializer.Serialize(new
+        {
+            sourceVersion = "1.12.4.0",
+            files,
+            allowedRootCollisions = new[] { "router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll" },
+        }));
+    }
+
     private void WriteMetadata()
     {
         Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
@@ -125,7 +222,7 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
 {
     public List<FakeCommand> RunCommands { get; } = [];
     public List<FakeCommand> StartCommands { get; } = [];
-    public Queue<int> RunExitCodes { get; } = new([0, 0]);
+    public Queue<int> RunExitCodes { get; set; } = new([0, 0]);
 
     public Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {

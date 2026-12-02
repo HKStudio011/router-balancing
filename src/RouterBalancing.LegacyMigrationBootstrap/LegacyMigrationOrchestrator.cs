@@ -60,16 +60,26 @@ public sealed class LegacyMigrationOrchestrator(
             "--public-key", publicKey, "--release-id", metadata.ReleaseId,
             "--staging-root", Path.Combine(generationsRoot, "staging"),
             "--generations-root", generationsRoot);
-        await RunCheckedAsync(stage, cancellationToken);
+        try
+        {
+            await RunCheckedAsync(stage, cancellationToken);
 
-        var migrate = CreateStartInfo(updater);
+            var migrate = CreateStartInfo(updater);
         AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
             "--generation-dir", generation, "--package", package, "--signature", signature,
             "--public-key", publicKey, "--release-id", metadata.ReleaseId, "--port", "5280",
             "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
                 generation, "Owner/RouterBalancing.SocketOwner.exe"),
             "--state-directory", _stateDirectory, "--defer-legacy-restore");
-        await RunCheckedAsync(migrate, cancellationToken);
+            await RunCheckedAsync(migrate, cancellationToken);
+        }
+        catch
+        {
+            // Restore outcome do watcher ghi sau khi hashes thật được khôi phục.
+            await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
+                metadata.ReleaseId, processRunner, cancellationToken);
+            return 1;
+        }
 
         var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
         var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);

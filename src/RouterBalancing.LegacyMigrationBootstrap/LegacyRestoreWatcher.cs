@@ -1,0 +1,87 @@
+using System.Diagnostics;
+
+namespace RouterBalancing.LegacyMigrationBootstrap;
+
+/// <summary>Restore từ copied single-file executable để root bootstrapper không giữ lock khi bị thay thế.</summary>
+public sealed class LegacyRestoreWatcher(
+    string installRoot,
+    string stateDirectory,
+    IMigrationProcessRunner processRunner,
+    MigrationOutcomeStore outcomeStore)
+{
+    /// <summary>Launch restore copy và trả PID watcher; outcome RolledBack do watcher ghi sau restore.</summary>
+    public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string releaseId,
+        IMigrationProcessRunner processRunner, CancellationToken cancellationToken)
+    {
+        var restoreDirectory = Path.Combine(stateDirectory, "restore");
+        Directory.CreateDirectory(restoreDirectory);
+        var source = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Bootstrapper process path is unavailable.");
+        var watcherExecutable = Path.Combine(restoreDirectory, "router-balancing.exe");
+        File.Copy(source, watcherExecutable, overwrite: true);
+        var start = new ProcessStartInfo
+        {
+            FileName = watcherExecutable,
+            WorkingDirectory = restoreDirectory,
+            UseShellExecute = false,
+        };
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
+        foreach (var argument in new[] { "--restore", "--install-root", installRoot,
+            "--state-directory", stateDirectory, "--release-id", releaseId,
+            "--parent-pid", Environment.ProcessId.ToString() })
+        {
+            start.ArgumentList.Add(argument);
+        }
+        return await processRunner.StartAsync(start, cancellationToken);
+    }
+
+    /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
+    public async Task<int> RunAsync(int parentProcessId, string releaseId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            try
+            {
+                using var parent = Process.GetProcessById(parentProcessId);
+                await parent.WaitForExitAsync(cancellationToken);
+            }
+            catch (ArgumentException)
+            {
+                // Parent đã exit trước khi watcher bắt đầu chờ là điều kiện đạt được.
+            }
+
+            LegacyBackupRestorer.Restore(installRoot);
+            var legacy = Path.Combine(installRoot, "router-balancing.exe");
+            var start = new ProcessStartInfo
+            {
+                FileName = legacy,
+                WorkingDirectory = installRoot,
+                UseShellExecute = false,
+            };
+            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
+            var legacyPid = await processRunner.StartAsync(start, cancellationToken);
+            await outcomeStore.WriteAsync(new MigrationOutcome
+            {
+                State = MigrationOutcomeState.RolledBack,
+                ReleaseId = releaseId,
+                GenerationDirectory = Path.Combine(installRoot, "Generations", releaseId),
+                LegacyProcessId = legacyPid,
+                Error = "Migration failed before commit; released v1.12.4 was restored.",
+                ProcessExitCode = 0,
+            }, cancellationToken);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            await outcomeStore.WriteAsync(new MigrationOutcome
+            {
+                State = MigrationOutcomeState.RecoveryRequired,
+                ReleaseId = releaseId,
+                GenerationDirectory = Path.Combine(installRoot, "Generations", releaseId),
+                Error = ex.Message,
+                ProcessExitCode = 1,
+            }, cancellationToken);
+            return 1;
+        }
+    }
+}
