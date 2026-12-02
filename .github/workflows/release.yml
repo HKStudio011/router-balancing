@@ -22,6 +22,9 @@ env:
   KEEPER_DIR: publish-keeper
   OWNER_DIR: publish-owner
   BUNDLE_ROOT: generation-output
+  BOOTSTRAP_DIR: publish-legacy-bootstrap
+  LEGACY_BACKUP_DIR: released-v1.12.4
+  IS_LEGACY_BRIDGE: ${{ github.event_name == 'release' && vars.LEGACY_BRIDGE_PACKAGE_ID == github.ref_name }}
   # Job-level để if của bước Sign đọc được (step-level env không có trong if) —
   # true khi khai Azure Key Vault secrets, false → bỏ qua signing
   HAS_AZURE_SECRETS: ${{ secrets.AZURE_KEY_VAULT_URI != '' }}
@@ -100,6 +103,15 @@ jobs:
             }
           }
 
+      - name: Publish legacy migration bootstrapper
+        if: env.IS_LEGACY_BRIDGE == 'true'
+        run: |
+          dotnet publish src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained `
+            -o ${{ env.BOOTSTRAP_DIR }}
+
       # OIDC (workload identity federation) thay client secret lâu dài —
       # cần federated credential trên Entra app trỏ repo + environment 'release'
       - name: Azure login (OIDC)
@@ -130,9 +142,18 @@ jobs:
             "${{ env.APP_DIR }}/RouterBalancing.Updater.exe" `
             "${{ env.KEEPER_DIR }}/RouterBalancing.Keeper.exe" `
             "${{ env.OWNER_DIR }}/RouterBalancing.SocketOwner.exe"
+          if ($env:IS_LEGACY_BRIDGE -eq 'true') {
+            AzureSignTool sign `
+              -kvu "$env:AZURE_KEY_VAULT_URI" `
+              -kva "$token" `
+              -kvc "$env:AZURE_CERT_NAME" `
+              -tr "http://timestamp.digicert.com" `
+              -v "${{ env.BOOTSTRAP_DIR }}/router-balancing.exe"
+          }
 
       # Manifest phải hash binaries sau khi signing; ZIP chứa payload ở root App/Keeper/Owner.
       - name: Build immutable generation bundle
+        if: env.IS_LEGACY_BRIDGE != 'true'
         shell: pwsh
         run: |
           $final = & scripts/publish-generation.ps1 `
@@ -141,6 +162,35 @@ jobs:
             -AppSource "${{ env.APP_DIR }}" `
             -KeeperSource "${{ env.KEEPER_DIR }}" `
             -OwnerSource "${{ env.OWNER_DIR }}"
+          "GENERATION_DIR=$final" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Download released v1.12.4 backup
+        if: env.IS_LEGACY_BRIDGE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path "legacy-download" -Force | Out-Null
+          gh release download v1.12.4 --repo ${{ github.repository }} `
+            --pattern router-balancing-v1.12.4-win.zip --dir "legacy-download"
+          Expand-Archive -LiteralPath "legacy-download/router-balancing-v1.12.4-win.zip" `
+            -DestinationPath "${{ env.LEGACY_BACKUP_DIR }}"
+
+      - name: Build legacy bridge package
+        if: env.IS_LEGACY_BRIDGE == 'true'
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          $final = & scripts/publish-legacy-bridge.ps1 `
+            -ReleaseId "$env:RELEASE_ID" `
+            -PackageId "$env:PACKAGE_ID" `
+            -OutputRoot "${{ env.BUNDLE_ROOT }}" `
+            -AppSource "${{ env.APP_DIR }}" `
+            -KeeperSource "${{ env.KEEPER_DIR }}" `
+            -OwnerSource "${{ env.OWNER_DIR }}" `
+            -BootstrapperSource "${{ env.BOOTSTRAP_DIR }}" `
+            -LegacyBackupSource "${{ env.LEGACY_BACKUP_DIR }}"
           "GENERATION_DIR=$final" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Verify generation payload
@@ -153,6 +203,19 @@ jobs:
             "Keeper/RouterBalancing.Keeper.exe",
             "Owner/RouterBalancing.SocketOwner.exe"
           )
+          if ($env:IS_LEGACY_BRIDGE -eq 'true') {
+            $required += @(
+              "router-balancing.exe",
+              "router-balancing.runtimeconfig.json",
+              "hostfxr.dll",
+              "LegacyMigration/package.zip",
+              "LegacyMigration/package.zip.sig",
+              "LegacyMigration/metadata.json",
+              "LegacyBackup/v1.12.4/manifest.json",
+              "LegacyRecovery.ps1",
+              "LegacyRecovery.cmd"
+            )
+          }
           foreach ($relative in $required) {
             $path = Join-Path "$env:GENERATION_DIR" $relative
             if (-not (Test-Path $path -PathType Leaf)) {

@@ -36,8 +36,8 @@
 - [X] T020 [US1] Hoàn thiện post-commit `RecoveryRequired` và StableLaunch retry trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyMigrationOrchestrator.cs`, không kill Owner hoặc rollback committed generation.
 - [X] T021 [P] [US1] Viết failing manual recovery tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho released hash restore và cấm start khi hash sai.
 - [X] T022 [US1] Implement `scripts/LegacyRecovery.ps1` và `scripts/LegacyRecovery.cmd` theo `contracts/legacy-migration-cli.md`, dùng `LegacyBackupManifest.files` theo `data-model.md`.
-- [ ] T023 [P] [US1] Mở rộng `router balancing test/Update/ReleaseWorkflowTests.cs` để yêu cầu nested signing trước outer manifest, root runtimeconfig/hostfxr và bridge-only gating.
-- [ ] T024 [US1] Cập nhật `.github/workflows/release.yml` và `scripts/publish-legacy-bridge.ps1` để chỉ bridge release được chỉ định tạo dual-format; release khác giữ generation-only.
+- [X] T023 [P] [US1] Mở rộng `router balancing test/Update/ReleaseWorkflowTests.cs` để yêu cầu nested signing trước outer manifest, root runtimeconfig/hostfxr và bridge-only gating.
+- [X] T024 [US1] Cập nhật `.github/workflows/release.yml` và `scripts/publish-legacy-bridge.ps1` để chỉ bridge release được chỉ định tạo dual-format; release khác giữ generation-only.
 - [ ] T025 [US1] Tạo `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` cho released `v1.12.4` success, nested tamper, Owner failure, restore failure, post-commit retry, second launch và pre-bootstrap manual recovery; ghi evidence theo `quickstart.md`.
 
 ## Phase 4: User Story 2 — Cùng asset hoạt động từ v1.13.1 (P1)

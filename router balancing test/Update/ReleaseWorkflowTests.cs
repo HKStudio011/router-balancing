@@ -86,6 +86,28 @@ public sealed class ReleaseWorkflowTests
         }
     }
 
+    [Fact]
+    public void ReleaseWorkflow_BridgeSteps_AreExplicitlyGatedAndSignNestedBeforeOuter()
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "release.yml"));
+
+        Assert.Contains("vars.LEGACY_BRIDGE_PACKAGE_ID", workflow);
+        Assert.Contains("if: env.IS_LEGACY_BRIDGE != 'true'", workflow);
+        Assert.Contains("if: env.IS_LEGACY_BRIDGE == 'true'", workflow);
+        Assert.Contains("RouterBalancing.LegacyMigrationBootstrap", workflow);
+        Assert.Contains("scripts/publish-legacy-bridge.ps1", workflow);
+        Assert.Contains("LegacyMigration/package.zip.sig", workflow);
+        Assert.Contains("LegacyBackup/v1.12.4/manifest.json", workflow);
+        Assert.Contains("router-balancing.runtimeconfig.json", workflow);
+
+        var bridge = workflow.IndexOf("- name: Build legacy bridge package", StringComparison.Ordinal);
+        var package = workflow.IndexOf("- name: Package zip", StringComparison.Ordinal);
+        var signing = workflow.IndexOf("- name: Sign binaries (optional)", StringComparison.Ordinal);
+        Assert.True(signing >= 0);
+        Assert.True(bridge > signing, "Bridge composition must follow optional binary signing.");
+        Assert.True(package > bridge, "Nested signature and outer manifest must exist before outer ZIP packaging.");
+    }
+
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
