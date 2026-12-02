@@ -1,0 +1,74 @@
+using System.Diagnostics;
+
+namespace router_balancing_test.Update;
+
+public sealed class LegacyReleasedFixtureTests
+{
+    [Fact]
+    public void CreateProcess_UsesOnlyIsolatedDirectories()
+    {
+        using var fixture = new LegacyReleasedFixture();
+
+        var start = fixture.CreateProcess("pwsh");
+
+        Assert.Equal(fixture.InstallRoot, start.WorkingDirectory);
+        Assert.StartsWith(fixture.Root, start.Environment["APPDATA"], StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(fixture.Root, start.Environment["LOCALAPPDATA"], StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(fixture.StateDirectory, start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"]);
+    }
+
+    [Fact]
+    public void Constructor_ProductionRoot_IsRejected()
+    {
+        Assert.Throws<InvalidOperationException>(() => new LegacyReleasedFixture(
+            @"D:\Program Files\Router Balancing"));
+    }
+
+    [Fact]
+    public void RequireReleasedFile_Traversal_IsRejected()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-fixture-assets-");
+        try
+        {
+            Assert.Throws<InvalidDataException>(() => LegacyReleasedFixture.RequireReleasedFile(
+                root.FullName, "../outside.zip"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Dispose_StopsOnlyTrackedProcesses()
+    {
+        var fixture = new LegacyReleasedFixture();
+        var trackedStart = fixture.CreateProcess("pwsh");
+        trackedStart.ArgumentList.Add("-NoProfile");
+        trackedStart.ArgumentList.Add("-Command");
+        trackedStart.ArgumentList.Add("Start-Sleep -Seconds 30");
+        var tracked = Process.Start(trackedStart)!;
+        var trackedId = tracked.Id;
+        var unrelatedStart = new ProcessStartInfo("pwsh") { UseShellExecute = false };
+        unrelatedStart.ArgumentList.Add("-NoProfile");
+        unrelatedStart.ArgumentList.Add("-Command");
+        unrelatedStart.ArgumentList.Add("Start-Sleep -Seconds 30");
+        var unrelated = Process.Start(unrelatedStart)!;
+        try
+        {
+            fixture.Track(tracked);
+
+            fixture.Dispose();
+
+            Assert.Throws<ArgumentException>(() => Process.GetProcessById(trackedId));
+            Assert.False(unrelated.HasExited);
+        }
+        finally
+        {
+            if (!unrelated.HasExited) unrelated.Kill(entireProcessTree: true);
+            unrelated.Dispose();
+            tracked.Dispose();
+            fixture.Dispose();
+        }
+    }
+}

@@ -20,7 +20,7 @@
 - [X] T009 Extend `scripts/publish-generation.ps1` với AdditionalPayloadDirectory, giữ atomic immutable rename và reject additional `bundle.json`/path traversal.
 - [X] T010 [P] Viết failing tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho outer/nested identities, LegacyBackup collision allowlist và manual metadata schema.
 - [X] T011 Implement `scripts/publish-legacy-bridge.ps1` để tạo nested package và backup manifest; áp dụng `BridgePackageIdentity` fields cùng `LegacyBackupManifest.sourceVersion/files/allowedRootCollisions` theo `data-model.md`.
-- [ ] T012 [P] Tạo isolated released-fixture helpers trong `router balancing test/Update/LegacyReleasedFixture.cs` cho released ZIP cache, temp APPDATA/LOCALAPPDATA, exact PID cleanup và cấm production paths.
+- [X] T012 [P] Tạo isolated released-fixture helpers trong `router balancing test/Update/LegacyReleasedFixture.cs` cho released ZIP cache, temp APPDATA/LOCALAPPDATA, exact PID cleanup và cấm production paths.
 
 ## Phase 3: User Story 1 — Auto-update từ released v1.12.4 (P1, MVP)
 
