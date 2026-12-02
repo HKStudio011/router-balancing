@@ -54,12 +54,15 @@ jobs:
       - name: Resolve release identity
         shell: pwsh
         run: |
-          $releaseId = if ("${{ github.event_name }}" -eq "release") {
+          $packageId = if ("${{ github.event_name }}" -eq "release") {
             "${{ github.ref_name }}"
           } else {
             "$(Get-Date -Format 'yyyyMMdd.HHmm')"
           }
+          # UpdateCoordinator truyền TagName.TrimStart('v'); manifest phải dùng cùng identity.
+          $releaseId = $packageId.TrimStart('v')
           "RELEASE_ID=$releaseId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PACKAGE_ID=$packageId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # Publish từng process self-contained; publish-generation.ps1 chỉ copy và hash sau signing.
       - name: Publish generation payloads (Windows)
@@ -160,7 +163,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          Compress-Archive -Path "$env:GENERATION_DIR/*" -DestinationPath "router-balancing-$env:RELEASE_ID-win.zip"
+          Compress-Archive -Path "$env:GENERATION_DIR/*" -DestinationPath "router-balancing-$env:PACKAGE_ID-win.zip"
 
       # Ký zip bằng ECDSA P-256 (UPDATE_SIGNING_KEY = PKCS#8 Base64, environment secret).
       # Client verify bằng PackageSignatureVerifier.ReleasePublicKeyBase64 trước khi cài
