@@ -6,7 +6,8 @@ param(
     [string]$Configuration = "Release",
     [string]$AppSource,
     [string]$KeeperSource,
-    [string]$OwnerSource
+    [string]$OwnerSource,
+    [string]$AdditionalPayloadDirectory
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +40,26 @@ try {
         & dotnet publish "src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj" `
             -c $Configuration -r $RuntimeIdentifier --self-contained true -o $ownerOut
         if ($LASTEXITCODE -ne 0) { throw "Socket Owner publish failed." }
+    }
+
+    if ($AdditionalPayloadDirectory) {
+        $additional = [System.IO.Path]::GetFullPath($AdditionalPayloadDirectory)
+        if (-not (Test-Path -LiteralPath $additional -PathType Container)) {
+            throw "Additional payload directory does not exist."
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $additional -File -Recurse) {
+            $relative = [System.IO.Path]::GetRelativePath($additional, $file.FullName)
+            if ([string]::Equals($relative, "bundle.json", [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Additional payload cannot supply its own bundle.json."
+            }
+            $destination = Join-Path $staging $relative
+            if (Test-Path -LiteralPath $destination) {
+                throw "Additional payload collides with generation payload: $relative"
+            }
+            $parent = Split-Path -Parent $destination
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $destination
+        }
     }
 
     $files = @()
