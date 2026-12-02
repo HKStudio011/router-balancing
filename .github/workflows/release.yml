@@ -18,7 +18,10 @@ concurrency:
 env:
   DOTNET_VERSION: '10.0.x'
   PROJECT_PATH: router-balancing/router-balancing.csproj
-  OUTPUT_DIR: publish
+  APP_DIR: publish-app
+  KEEPER_DIR: publish-keeper
+  OWNER_DIR: publish-owner
+  BUNDLE_ROOT: generation-output
   # Job-level để if của bước Sign đọc được (step-level env không có trong if) —
   # true khi khai Azure Key Vault secrets, false → bỏ qua signing
   HAS_AZURE_SECRETS: ${{ secrets.AZURE_KEY_VAULT_URI != '' }}
@@ -48,25 +51,50 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore ${{ env.PROJECT_PATH }}
 
-      # Updater exe tự vào output khi publish qua ProjectReference
-      # OutputItemType=Content trong router-balancing.csproj — không cần build/copy riêng
-      - name: Publish router-balancing (Windows)
+      - name: Resolve release identity
+        shell: pwsh
+        run: |
+          $releaseId = if ("${{ github.event_name }}" -eq "release") {
+            "${{ github.ref_name }}"
+          } else {
+            "$(Get-Date -Format 'yyyyMMdd.HHmm')"
+          }
+          "RELEASE_ID=$releaseId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # Publish từng process self-contained; publish-generation.ps1 chỉ copy và hash sau signing.
+      - name: Publish generation payloads (Windows)
         run: |
           dotnet publish ${{ env.PROJECT_PATH }} `
             -f net10.0-windows10.0.19041.0 `
             -c Release `
+            -r win-x64 `
             --self-contained `
-            -o ${{ env.OUTPUT_DIR }}
+            -p:UseMonoRuntime=false `
+            -o ${{ env.APP_DIR }}
+          dotnet publish src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained `
+            -o ${{ env.KEEPER_DIR }}
+          dotnet publish src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained `
+            -o ${{ env.OWNER_DIR }}
 
-      # Updater bắt buộc phải cạnh app exe (InstallUpdateAsync tìm theo tên) — fail sớm nếu mất
-      - name: Verify updater exe in publish output
+      - name: Verify generation executables
         shell: pwsh
         run: |
-          if (-not (Test-Path "${{ env.OUTPUT_DIR }}/RouterBalancing.Updater.exe")) {
-            throw "RouterBalancing.Updater.exe missing from publish output"
-          }
-          if (-not (Test-Path "${{ env.OUTPUT_DIR }}/router-balancing.exe")) {
-            throw "router-balancing.exe missing from publish output"
+          $required = @(
+            "${{ env.APP_DIR }}/router-balancing.exe",
+            "${{ env.APP_DIR }}/RouterBalancing.Updater.exe",
+            "${{ env.KEEPER_DIR }}/RouterBalancing.Keeper.exe",
+            "${{ env.OWNER_DIR }}/RouterBalancing.SocketOwner.exe"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path -PathType Leaf)) {
+              throw "Required generation executable is missing: $path"
+            }
           }
 
       # OIDC (workload identity federation) thay client secret lâu dài —
@@ -95,18 +123,44 @@ jobs:
             -kva "$token" `
             -kvc "$env:AZURE_CERT_NAME" `
             -tr "http://timestamp.digicert.com" `
-            -v "${{ env.OUTPUT_DIR }}/router-balancing.exe" `
-            "${{ env.OUTPUT_DIR }}/RouterBalancing.Updater.exe"
+            -v "${{ env.APP_DIR }}/router-balancing.exe" `
+            "${{ env.APP_DIR }}/RouterBalancing.Updater.exe" `
+            "${{ env.KEEPER_DIR }}/RouterBalancing.Keeper.exe" `
+            "${{ env.OWNER_DIR }}/RouterBalancing.SocketOwner.exe"
+
+      # Manifest phải hash binaries sau khi signing; ZIP chứa payload ở root App/Keeper/Owner.
+      - name: Build immutable generation bundle
+        shell: pwsh
+        run: |
+          $final = & scripts/publish-generation.ps1 `
+            -ReleaseId "$env:RELEASE_ID" `
+            -OutputRoot "${{ env.BUNDLE_ROOT }}" `
+            -AppSource "${{ env.APP_DIR }}" `
+            -KeeperSource "${{ env.KEEPER_DIR }}" `
+            -OwnerSource "${{ env.OWNER_DIR }}"
+          "GENERATION_DIR=$final" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify generation payload
+        shell: pwsh
+        run: |
+          $required = @(
+            "bundle.json",
+            "App/router-balancing.exe",
+            "App/RouterBalancing.Updater.exe",
+            "Keeper/RouterBalancing.Keeper.exe",
+            "Owner/RouterBalancing.SocketOwner.exe"
+          )
+          foreach ($relative in $required) {
+            $path = Join-Path "$env:GENERATION_DIR" $relative
+            if (-not (Test-Path $path -PathType Leaf)) {
+              throw "Required generation payload is missing: $relative"
+            }
+          }
 
       - name: Package zip
         shell: pwsh
         run: |
-          $version = if ("${{ github.event_name }}" -eq "release") {
-            "${{ github.ref_name }}"
-          } else {
-            "$(Get-Date -Format 'yyyyMMdd.HHmm')"
-          }
-          Compress-Archive -Path ${{ env.OUTPUT_DIR }}/* -DestinationPath "router-balancing-$version-win.zip"
+          Compress-Archive -Path "$env:GENERATION_DIR/*" -DestinationPath "router-balancing-$env:RELEASE_ID-win.zip"
 
       # Ký zip bằng ECDSA P-256 (UPDATE_SIGNING_KEY = PKCS#8 Base64, environment secret).
       # Client verify bằng PackageSignatureVerifier.ReleasePublicKeyBase64 trước khi cài
