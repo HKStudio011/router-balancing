@@ -20,6 +20,7 @@
 - Single-file publish không tự sinh runtimeconfig/hostfxr, nên packaging phải thêm chúng tường minh.
 - Runtimeconfig tối thiểu có `includedFrameworks=[Microsoft.NETCore.App]` và `hostfxr.dll` từ released payload; probe EXE vẫn in `bootstrap-probe-ok`, exit 0.
 - Root contract của legacy `VerifySelfContained` đạt mà không có managed DLLs bổ sung.
+- Production project chỉ đặt `SelfContained=true` cho Release; Debug đặt `false` vì non-self-contained xUnit host không thể reference một self-contained executable (NETSDK1151).
 
 **Alternatives considered:** Full framework-dependent/self-contained non-single-file publish ghi đè nhiều legacy assemblies và làm rollback phức tạp/không đáng tin.
 

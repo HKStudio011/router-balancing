@@ -6,9 +6,9 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Tạo `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj` với `AssemblyName=router-balancing`, single-file `win-x64`, nullable/implicit usings và thêm project vào `router-balancing.slnx`.
-- [ ] T002 [P] Cập nhật `router balancing test/router balancing test.csproj` và `router balancing test/Contracts/ProjectTopologyTests.cs` để reference/bootstrap project và kiểm tra root publish contract từ `research.md` R2.
-- [ ] T003 [P] Ghi lại single-file probe configuration/runtimeconfig tối thiểu vào `specs/002-legacy-update-bridge/research.md` nếu implementation làm thay đổi giả định R2.
+- [X] T001 Tạo `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj` với `AssemblyName=router-balancing`, single-file `win-x64`, nullable/implicit usings và thêm project vào `router-balancing.slnx`.
+- [X] T002 [P] Cập nhật `router balancing test/router balancing test.csproj` và `router balancing test/Contracts/ProjectTopologyTests.cs` để reference/bootstrap project và kiểm tra root publish contract từ `research.md` R2.
+- [X] T003 [P] Ghi lại single-file probe configuration/runtimeconfig tối thiểu vào `specs/002-legacy-update-bridge/research.md` nếu implementation làm thay đổi giả định R2.
 
 ## Phase 2: Foundational — Shared contracts và package primitives
 

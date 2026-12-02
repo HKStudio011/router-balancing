@@ -57,6 +57,7 @@
     <ProjectReference Include="..\src\RouterBalancing.Contracts\RouterBalancing.Contracts.csproj" />
     <ProjectReference Include="..\src\RouterBalancing.Core\RouterBalancing.Core.csproj" />
     <ProjectReference Include="..\src\RouterBalancing.Keeper\RouterBalancing.Keeper.csproj" />
+    <ProjectReference Include="..\src\RouterBalancing.LegacyMigrationBootstrap\RouterBalancing.LegacyMigrationBootstrap.csproj" />
     <ProjectReference Include="..\src\RouterBalancing.SocketOwner\RouterBalancing.SocketOwner.csproj" />
     <!-- Compile trực tiếp UpdateStager (KHÔNG ProjectReference): reference assembly
          sẽ kéo RouterBalancing.Updater.exe vào test bin, phá test
