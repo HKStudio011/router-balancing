@@ -44,8 +44,8 @@
 
 **Independent Test:** Shipped `v1.13.1` dùng cùng outer asset, đạt `<release>` Committed và không chạy migration bootstrap.
 
-- [ ] T026 [P] [US2] Viết failing outer contract tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho complete App/Keeper/Owner, outer manifest coverage và migration files inert.
-- [ ] T027 [US2] Hoàn thiện outer composition trong `scripts/publish-legacy-bridge.ps1` để `v1.13.1` validator chấp nhận asset mà không thay đổi nested identity/signature.
+- [X] T026 [P] [US2] Viết failing outer contract tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho complete App/Keeper/Owner, outer manifest coverage và migration files inert.
+- [X] T027 [US2] Hoàn thiện outer composition trong `scripts/publish-legacy-bridge.ps1` để `v1.13.1` validator chấp nhận asset mà không thay đổi nested identity/signature.
 - [ ] T028 [US2] Thêm shipped `v1.13.1` acceptance vào `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs`: outer handoff `Committed`, connection continuity và bootstrap không tự chạy.
 
 ## Phase 5: User Story 3 — Manual fallback và late adopters (P2)

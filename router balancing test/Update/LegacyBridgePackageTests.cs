@@ -19,6 +19,7 @@ public sealed class LegacyBridgePackageTests : IDisposable
         var legacy = CreateLegacyBackup();
         Directory.CreateDirectory(bootstrapper);
         File.WriteAllText(Path.Combine(bootstrapper, "router-balancing.exe"), "single-file-bootstrapper");
+        File.WriteAllText(Path.Combine(bootstrapper, "RouterBalancing.Contracts.pdb"), "symbols-not-payload");
         using var key = ECDsa.Create();
         var privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
         var publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
@@ -62,6 +63,8 @@ public sealed class LegacyBridgePackageTests : IDisposable
             var collisions = backup.RootElement.GetProperty("allowedRootCollisions").EnumerateArray()
                 .Select(item => item.GetString()).ToHashSet();
             Assert.True(collisions.SetEquals(["router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll"]));
+            GenerationPackageValidator.Validate(outer, "1.13.2", "win-x64");
+            GenerationPackageValidator.Validate(nested, "1.13.2-legacy", "win-x64");
         }
         finally
         {
@@ -104,6 +107,7 @@ public sealed class LegacyBridgePackageTests : IDisposable
         Directory.CreateDirectory(path);
         File.WriteAllText(Path.Combine(path, executable), name);
         File.WriteAllText(Path.Combine(path, "hostfxr.dll"), "hostfxr");
+        File.WriteAllText(Path.Combine(path, executable.Replace(".exe", ".runtimeconfig.json")), "{}");
         return path;
     }
 
