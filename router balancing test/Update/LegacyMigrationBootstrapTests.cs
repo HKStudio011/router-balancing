@@ -42,6 +42,65 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_DebugTrustOverride_IsForwardedToNestedUpdater()
+    {
+        WriteMetadata();
+        Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY", "debug-test-key");
+        try
+        {
+            var runner = new FakeProcessRunner();
+            var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+                new MigrationOutcomeStore(_state));
+
+            var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+            Assert.Equal(0, exit);
+            Assert.Contains("debug-test-key", runner.RunCommands[0].Arguments);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY", null);
+        }
+    }
+
+    [Fact]
+    public async Task Migrate_InstallRootWithTrailingSeparator_Commits()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root + Path.DirectorySeparatorChar,
+            _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("Committed", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Migrate_PortOverride_IsForwardedToOwnerMigration()
+    {
+        WriteMetadata();
+        Environment.SetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT", "5444");
+        try
+        {
+            var runner = new FakeProcessRunner();
+            var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+                new MigrationOutcomeStore(_state));
+
+            var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+            Assert.Equal(0, exit);
+            Assert.Contains("5444", runner.RunCommands[1].Arguments);
+            Assert.DoesNotContain("5280", runner.RunCommands[1].Arguments);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT", null);
+        }
+    }
+
+    [Fact]
     public async Task StableLaunch_CommittedRecord_StartsOnlyRecordedApp()
     {
         var generation = Path.Combine(_root, "Generations", "1.13.2-legacy");
@@ -134,6 +193,62 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task SystemRunner_ProcessOutput_IsPersistedForFailureDiagnosis()
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+        };
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = _state;
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("Write-Output 'stdout-marker'; [Console]::Error.WriteLine('stderr-marker'); exit 3");
+        var runner = new SystemMigrationProcessRunner();
+
+        var exit = await runner.RunAsync(start, CancellationToken.None);
+
+        Assert.Equal(3, exit);
+        var log = File.ReadAllText(Path.Combine(_state, "legacy-updater.log"));
+        Assert.Contains("stdout-marker", log);
+        Assert.Contains("stderr-marker", log);
+    }
+
+    [Fact]
+    public async Task SystemRunner_ChildKeepsOutputOpen_ReturnsAfterParentExit()
+    {
+        var existingPwshIds = Process.GetProcessesByName("pwsh").Select(process => process.Id).ToHashSet();
+        var start = new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            UseShellExecute = false,
+        };
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = _state;
+        start.ArgumentList.Add("/c");
+        start.ArgumentList.Add("start /b pwsh -NoProfile -Command Start-Sleep -Seconds 30 & echo parent-done & exit");
+        start.ArgumentList.Add("--migrate-legacy");
+        var runner = new SystemMigrationProcessRunner();
+
+        try
+        {
+            var exit = await runner.RunAsync(start, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(0, exit);
+            Assert.False(start.RedirectStandardOutput);
+            Assert.False(start.RedirectStandardError);
+        }
+        finally
+        {
+            var children = Process.GetProcessesByName("pwsh").Where(process => !existingPwshIds.Contains(process.Id));
+            foreach (var child in children)
+            {
+                if (!child.HasExited) child.Kill(entireProcessTree: true);
+                child.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task Migrate_StageFailure_LaunchesCopiedRestoreWatcher()
     {
         WriteMetadata();
@@ -150,6 +265,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.StartsWith(Path.Combine(_state, "restore"), watcher.FileName, StringComparison.OrdinalIgnoreCase);
         Assert.True(File.Exists(watcher.FileName));
         Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+        Assert.Contains("exit code 1", File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-prefailure.log")));
     }
 
     [Fact]

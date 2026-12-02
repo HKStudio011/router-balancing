@@ -20,7 +20,7 @@ $staging = Join-Path $root (".bridge-" + [Guid]::NewGuid().ToString("N"))
 try {
     $bootstrapper = [System.IO.Path]::GetFullPath($BootstrapperSource)
     $unexpected = @(Get-ChildItem -LiteralPath $bootstrapper -File |
-        Where-Object Name -ne "router-balancing.exe")
+        Where-Object { $_.Name -ne "router-balancing.exe" -and $_.Extension -ne ".pdb" })
     if ($unexpected.Count -gt 0 -or (Get-ChildItem -LiteralPath $bootstrapper -Directory).Count -gt 0) {
         throw "Bootstrapper managed or unexpected payload files are not allowed at the legacy root."
     }

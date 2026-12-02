@@ -81,7 +81,18 @@ internal sealed class LegacyReleasedFixture : IDisposable
             }
             catch (InvalidOperationException) { }
         }
-        if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+        for (var attempt = 0; attempt < 20 && Directory.Exists(Root); attempt++)
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (Exception ex) when (ex is (IOException or UnauthorizedAccessException) && attempt < 19)
+            {
+                // Windows runtime/AV handles có thể nhả chậm sau exact-PID stop; retry có giới hạn.
+                Thread.Sleep(250);
+            }
+        }
     }
 
     private static string EnsureTemporaryRoot(string path)

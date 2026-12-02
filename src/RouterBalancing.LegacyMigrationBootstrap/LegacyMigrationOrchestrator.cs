@@ -10,7 +10,7 @@ public sealed class LegacyMigrationOrchestrator(
     IMigrationProcessRunner processRunner,
     MigrationOutcomeStore outcomeStore)
 {
-    private readonly string _installRoot = Path.GetFullPath(installRoot);
+    private readonly string _installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
     private readonly string _stateDirectory = stateDirectory;
 
     /// <summary>Ưu tiên committed launch record; chỉ migrate khi chưa có generation committed.</summary>
@@ -53,7 +53,12 @@ public sealed class LegacyMigrationOrchestrator(
         var generationsRoot = Path.Combine(_installRoot, "Generations");
         var generation = GenerationBundleManifestLoader.SafePayloadPath(generationsRoot, metadata.ReleaseId);
         var updater = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, "App/RouterBalancing.Updater.exe");
+#if DEBUG
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
         var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
 
         var stage = CreateStartInfo(updater);
         AddArguments(stage, "--generation", "--zip", package, "--signature", signature,
@@ -65,16 +70,20 @@ public sealed class LegacyMigrationOrchestrator(
             await RunCheckedAsync(stage, cancellationToken);
 
             var migrate = CreateStartInfo(updater);
+        var port = Environment.GetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT")
+            is { Length: > 0 } overridePort ? overridePort : "5280";
         AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
             "--generation-dir", generation, "--package", package, "--signature", signature,
-            "--public-key", publicKey, "--release-id", metadata.ReleaseId, "--port", "5280",
+            "--public-key", publicKey, "--release-id", metadata.ReleaseId, "--port", port,
             "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
                 generation, "Owner/RouterBalancing.SocketOwner.exe"),
             "--state-directory", _stateDirectory, "--defer-legacy-restore");
             await RunCheckedAsync(migrate, cancellationToken);
         }
-        catch
+        catch (Exception ex)
         {
+            await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
+                $"ReleaseId={metadata.ReleaseId}\nError={ex.Message}", cancellationToken);
             // Restore outcome do watcher ghi sau khi hashes thật được khôi phục.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
                 metadata.ReleaseId, processRunner, cancellationToken);

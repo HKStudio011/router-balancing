@@ -40,6 +40,23 @@ public sealed class LegacyReleasedFixtureTests
     }
 
     [Fact]
+    public async Task Dispose_TransientFileLock_RetriesUntilRelease()
+    {
+        var fixture = new LegacyReleasedFixture();
+        var path = Path.Combine(fixture.Root, "clrjit.dll");
+        File.WriteAllText(path, "runtime");
+        using var lockStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        var dispose = Task.Run(() => fixture.Dispose());
+        await Task.Delay(200);
+        Assert.False(dispose.IsCompleted);
+        await lockStream.DisposeAsync();
+
+        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(Directory.Exists(fixture.Root));
+    }
+
+    [Fact]
     public void Dispose_StopsOnlyTrackedProcesses()
     {
         var fixture = new LegacyReleasedFixture();
