@@ -14,4 +14,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RouterBalancing.Contracts\RouterBalancing.Contracts.csproj" />
+  </ItemGroup>
 </Project>

@@ -12,8 +12,8 @@
 
 ## Phase 2: Foundational — Shared contracts và package primitives
 
-- [ ] T004 [P] Viết failing tests trong `router balancing test/Update/LegacyMigrationMetadataTests.cs` cho metadata parsing, path validation và outcome state validation.
-- [ ] T005 Implement `LegacyMigrationMetadata.cs`, `BridgePackageIdentity.cs` và `MigrationOutcome.cs` trong `src/RouterBalancing.LegacyMigrationBootstrap/`; áp dụng canonical constraints cho `LegacyMigrationMetadata.releaseId/packagePath/signaturePath/legacyBackupPath`, `BridgePackageIdentity.OuterReleaseId/MigrationReleaseId/PackageId/OuterManifestHash/MigrationManifestHash` và `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/legacyProcessId/error/processExitCode` theo `data-model.md`.
+- [X] T004 [P] Viết failing tests trong `router balancing test/Update/LegacyMigrationMetadataTests.cs` cho metadata parsing, path validation và outcome state validation.
+- [X] T005 Implement `LegacyMigrationMetadata.cs`, `BridgePackageIdentity.cs` và `MigrationOutcome.cs` trong `src/RouterBalancing.LegacyMigrationBootstrap/`; áp dụng canonical constraints cho `LegacyMigrationMetadata.releaseId/packagePath/signaturePath/legacyBackupPath`, `BridgePackageIdentity.OuterReleaseId/MigrationReleaseId/PackageId/OuterManifestHash/MigrationManifestHash` và `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/legacyProcessId/error/processExitCode` theo `data-model.md`.
 - [ ] T006 [P] Viết failing tests trong `router balancing test/Update/StableLaunchResolverTests.cs` cho committed record hợp lệ, offline Owner, record ngoài install root và invalid record không được tự migrate.
 - [ ] T007 Implement `StableLaunchResolver.cs` trong `src/RouterBalancing.LegacyMigrationBootstrap/` để chain-load recorded App và phân biệt Migrate/StableLaunch/RecoveryRequired theo `contracts/legacy-migration-cli.md`.
 - [ ] T008 [P] Viết failing tests trong `router balancing test/Update/GenerationPackageTests.cs` cho AdditionalPayloadDirectory, manifest coverage và nested ZIP/signature được hash như payload bình thường.
