@@ -46,6 +46,8 @@ try {
     $backup = Join-Path $additional "LegacyBackup/v1.12.4"
     New-Item -ItemType Directory -Path $migration, $backup -Force | Out-Null
     Copy-Item -LiteralPath $bootstrapperExe -Destination (Join-Path $additional "router-balancing.exe")
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "LegacyRecovery.ps1") -Destination $additional
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "LegacyRecovery.cmd") -Destination $additional
     Copy-Item -LiteralPath (Join-Path $AppSource "hostfxr.dll") -Destination (Join-Path $additional "hostfxr.dll")
     @'
 {

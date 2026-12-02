@@ -54,6 +54,8 @@ public sealed class LegacyBridgePackageTests : IDisposable
             Assert.Contains("hostfxr.dll", outerFiles);
             Assert.Contains("LegacyMigration/package.zip.sig", outerFiles);
             Assert.Contains("LegacyBackup/v1.12.4/manifest.json", outerFiles);
+            Assert.Contains("LegacyRecovery.ps1", outerFiles);
+            Assert.Contains("LegacyRecovery.cmd", outerFiles);
 
             var backup = JsonDocument.Parse(File.ReadAllText(Path.Combine(
                 outer, "LegacyBackup", "v1.12.4", "manifest.json")));
