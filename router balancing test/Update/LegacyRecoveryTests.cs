@@ -46,6 +46,87 @@ public sealed class LegacyRecoveryTests : IDisposable
         Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
     }
 
+    [Fact]
+    public async Task ManualFallback_ValidateOnly_AcceptsSignedBridgeAndRejectsGenerationOnly()
+    {
+        using var key = new TestSigningKey();
+        var bridgeZip = CreatePackage(includeBridge: true);
+        var signature = bridgeZip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(bridgeZip)));
+
+        var accepted = await RunManualFallback(bridgeZip, signature, key.PublicKeyBase64);
+        Assert.True(accepted.ExitCode == 0, accepted.Error);
+
+        var generationOnly = CreatePackage(includeBridge: false);
+        var generationSignature = generationOnly + ".sig";
+        File.WriteAllText(generationSignature, key.SignToBase64(File.ReadAllBytes(generationOnly)));
+        var rejected = await RunManualFallback(generationOnly, generationSignature, key.PublicKeyBase64);
+        Assert.NotEqual(0, rejected.ExitCode);
+        Assert.Contains("bridge", rejected.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ManualFallback_InvalidSignature_IsRejectedBeforeUpdaterLaunch()
+    {
+        using var key = new TestSigningKey();
+        var bridgeZip = CreatePackage(includeBridge: true);
+        var signature = bridgeZip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(bridgeZip)));
+        File.AppendAllText(bridgeZip, "tamper");
+
+        var result = await RunManualFallback(bridgeZip, signature, key.PublicKeyBase64);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("signature", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string CreatePackage(bool includeBridge)
+    {
+        var directory = Path.Combine(_root, includeBridge ? "bridge-package" : "generation-package");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "bundle.json"), "{}");
+        if (includeBridge)
+        {
+            File.WriteAllText(Path.Combine(directory, "router-balancing.exe"), "bootstrapper");
+            File.WriteAllText(Path.Combine(directory, "router-balancing.runtimeconfig.json"), "{}");
+            File.WriteAllText(Path.Combine(directory, "hostfxr.dll"), "host");
+            Directory.CreateDirectory(Path.Combine(directory, "LegacyMigration"));
+            File.WriteAllText(Path.Combine(directory, "LegacyMigration", "package.zip"), "nested");
+            File.WriteAllText(Path.Combine(directory, "LegacyMigration", "package.zip.sig"), "sig");
+            File.WriteAllText(Path.Combine(directory, "LegacyMigration", "metadata.json"), "{}");
+        }
+        var zip = Path.Combine(_root, includeBridge ? "bridge.zip" : "generation.zip");
+        System.IO.Compression.ZipFile.CreateFromDirectory(directory, zip);
+        return zip;
+    }
+
+    private async Task<PowerShellResult> RunManualFallback(string zip, string signature, string publicKey)
+    {
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "Invoke-LegacyBridgeMigration.ps1"));
+        var start = new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-File");
+        start.ArgumentList.Add(script);
+        start.ArgumentList.Add("-PackagePath");
+        start.ArgumentList.Add(zip);
+        start.ArgumentList.Add("-SignaturePath");
+        start.ArgumentList.Add(signature);
+        start.ArgumentList.Add("-PublicKeyBase64");
+        start.ArgumentList.Add(publicKey);
+        start.ArgumentList.Add("-ValidateOnly");
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start pwsh.");
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return new PowerShellResult(process.ExitCode, await output, await error);
+    }
+
     private async Task<PowerShellResult> RunRecovery()
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "LegacyRecovery.ps1"));

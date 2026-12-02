@@ -76,6 +76,7 @@
     <Content Include="..\scripts\publish-legacy-bridge.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-legacy-bridge.ps1" />
     <Content Include="..\scripts\LegacyRecovery.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\LegacyRecovery.ps1" />
     <Content Include="..\scripts\LegacyRecovery.cmd" CopyToOutputDirectory="PreserveNewest" Link="scripts\LegacyRecovery.cmd" />
+    <Content Include="..\scripts\Invoke-LegacyBridgeMigration.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\Invoke-LegacyBridgeMigration.ps1" />
     <Content Include="..\scripts\router-balancing-launcher.cmd" CopyToOutputDirectory="PreserveNewest" Link="scripts\router-balancing-launcher.cmd" />
     <Content Include="..\scripts\start-current-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\start-current-generation.ps1" />
     <Compile Include="..\router-balancing\Services\SocketOwnerProxyHost.cs" Link="SocketOwner\SocketOwnerProxyHost.cs" />
