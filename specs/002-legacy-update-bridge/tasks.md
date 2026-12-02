@@ -26,8 +26,8 @@
 
 **Independent Test:** Released `v1.12.4` xử lý bridge asset, committed `<release>-legacy`, second launch ổn định và pre-commit failures khôi phục được.
 
-- [ ] T013 [P] [US1] Viết failing tests trong `router balancing test/Update/LegacyGenerationMigrationTests.cs` chứng minh `--defer-legacy-restore` giữ Owner/record cleanup nhưng không launch root entrypoint.
-- [ ] T014 [US1] Implement optional `--defer-legacy-restore` trong `RouterBalancing.Updater/Program.cs` theo `contracts/legacy-migration-cli.md`, giữ behavior cũ khi không có flag.
+- [X] T013 [P] [US1] Viết failing tests trong `router balancing test/Update/LegacyGenerationMigrationTests.cs` chứng minh `--defer-legacy-restore` giữ Owner/record cleanup nhưng không launch root entrypoint.
+- [X] T014 [US1] Implement optional `--defer-legacy-restore` trong `RouterBalancing.Updater/Program.cs` theo `contracts/legacy-migration-cli.md`, giữ behavior cũ khi không có flag.
 - [ ] T015 [P] [US1] Viết failing success-flow tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho nested stage, migrate command, committed outcome và new App launch.
 - [ ] T016 [US1] Implement `LegacyMigrationOrchestrator.cs` và `Program.cs` của bootstrapper cho Migrate mode; ghi `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/processExitCode` theo `data-model.md` và không chứa secret.
 - [ ] T017 [P] [US1] Thêm failing pre-commit rollback/restore-failure tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho exact PID cleanup, released hashes, `RolledBack` và `RecoveryRequired`.

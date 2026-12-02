@@ -95,6 +95,32 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
         Assert.Equal(LegacyMigrationState.Completed, coordinator.State);
     }
 
+    [Fact]
+    public void DeferredFlag_WithoutValue_IsParsed()
+    {
+        var parsed = LegacyMigrationArguments.Parse(
+            ["--migrate-legacy", "--legacy-dir", @"C:\legacy", "--defer-legacy-restore"]);
+
+        Assert.True(parsed.DeferLegacyRestore);
+        Assert.Equal(@"C:\legacy", parsed.Values["--legacy-dir"]);
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public void Rollback_DeferredFlag_ControlsOnlyLegacyRelaunch(bool deferred, int expectedRelaunches)
+    {
+        var cleanupCalls = 0;
+        var relaunchCalls = 0;
+
+        LegacyMigrationRollback.Execute(deferred,
+            () => cleanupCalls++,
+            () => relaunchCalls++);
+
+        Assert.Equal(1, cleanupCalls);
+        Assert.Equal(expectedRelaunches, relaunchCalls);
+    }
+
     private string CreateLegacy()
     {
         Directory.CreateDirectory(_root);

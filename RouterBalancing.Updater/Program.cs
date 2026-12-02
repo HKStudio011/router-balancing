@@ -118,12 +118,8 @@ static async Task<int> RunLegacyMigration(string[] args)
 {
     try
     {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var index = 1; index < args.Length; index += 2)
-        {
-            if (index + 1 >= args.Length) throw new ArgumentException("Migration arguments are incomplete.");
-            values.Add(args[index], args[index + 1]);
-        }
+        var arguments = LegacyMigrationArguments.Parse(args);
+        var values = arguments.Values;
         string Required(string name) => values.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value)
             ? value : throw new ArgumentException($"Missing {name} argument.");
         var legacyDirectory = Required("--legacy-dir");
@@ -170,15 +166,19 @@ static async Task<int> RunLegacyMigration(string[] args)
         _ => Task.CompletedTask,
         _ =>
         {
-            owner?.Kill(entireProcessTree: true);
-            File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
-            File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
-                WorkingDirectory = legacyDirectory,
-                UseShellExecute = true,
-            });
+            LegacyMigrationRollback.Execute(arguments.DeferLegacyRestore,
+                () =>
+                {
+                    owner?.Kill(entireProcessTree: true);
+                    File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
+                    File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
+                },
+                () => Process.Start(new ProcessStartInfo
+                {
+                    FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
+                    WorkingDirectory = legacyDirectory,
+                    UseShellExecute = true,
+                }));
             return Task.CompletedTask;
         }));
         return 0;
