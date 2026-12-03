@@ -116,6 +116,8 @@ finally
 
 static async Task<int> RunLegacyMigration(string[] args)
 {
+    Process? owner = null;
+    var stateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
     try
     {
         var arguments = LegacyMigrationArguments.Parse(args);
@@ -128,8 +130,8 @@ static async Task<int> RunLegacyMigration(string[] args)
         var signature = Required("--signature");
         var publicKey = Required("--public-key");
         var port = int.Parse(Required("--port"));
-        var stateDirectory = values.TryGetValue("--state-directory", out var state)
-            ? state : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        stateDirectory = values.TryGetValue("--state-directory", out var state)
+            ? state : stateDirectory;
         var packageDirectory = Path.Combine(Directory.GetParent(generationDirectory)!.FullName, "packages");
         Directory.CreateDirectory(packageDirectory);
         var releaseId = Required("--release-id");
@@ -141,7 +143,6 @@ static async Task<int> RunLegacyMigration(string[] args)
             Path.Combine(legacyDirectory, "router-balancing.exe"),
             new OwnerLaunchRecord(generationDirectory, durableZip, durableSignature, publicKey, port),
             stateDirectory);
-        Process? owner = null;
         await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
         {
             var ownerExe = Required("--owner-exe");
