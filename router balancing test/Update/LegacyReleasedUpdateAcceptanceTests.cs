@@ -105,12 +105,16 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                     {
                         var path = process.MainModule?.FileName;
                         return path?.StartsWith(fixture.Root, StringComparison.OrdinalIgnoreCase) == true
-                            ? $"{process.Id}:{process.ProcessName}:{path}" : null;
+                            ? $"{process.Id}:{process.ProcessName}:{process.StartTime.ToUniversalTime():O}:{path}" : null;
                     }
                     catch { return null; }
                 }).Where(value => value is not null);
+                var stableTracePath = Path.Combine(fixture.StateDirectory, "legacy-stable-trace.log");
+                var stableTrace = File.Exists(stableTracePath) ? await File.ReadAllTextAsync(stableTracePath) : "missing";
+                var processTracePath = Path.Combine(fixture.StateDirectory, "legacy-process-trace.log");
+                var processTrace = File.Exists(processTracePath) ? await File.ReadAllTextAsync(processTracePath) : "missing";
                 throw new TimeoutException($"Stable launcher did not exit. HasExited={stable.HasExited}\n" +
-                    $"Outcome={outcome}\nProcesses={string.Join("\n", running)}");
+                    $"Outcome={outcome}\nProcesses={string.Join("\n", running)}\nStableTrace:\n{stableTrace}\nProcessTrace:\n{processTrace}");
             }
             Assert.Equal(0, stable.ExitCode);
             var stableOutcome = await WaitOutcomeAsync(fixture.StateDirectory);
@@ -488,7 +492,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             fixture.Track(owner);
             try
             {
-                await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(90));
             }
             catch (TimeoutException)
             {

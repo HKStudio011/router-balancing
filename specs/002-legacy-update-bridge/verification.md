@@ -12,13 +12,13 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 
 | Scenario | Kết quả | Evidence |
 |---|---|---|
-| `LegacyV1124_BridgePackage_MigratesAndStableLaunches` | PASS (5m33s, launch-state GREEN) | Released `v1.12.4` updater → nested `1.13.2-legacy` Committed, Owner healthy, default App `OwnerControlClientFactory.GetStatus` authenticated thành công trong isolated state, UI detach giữ Owner và second stable launch không tạo Owner mới. |
+| `LegacyV1124_BridgePackage_MigratesAndStableLaunches` | PASS (3m12s, `1.13.0`) | Released `v1.12.4` updater → nested `1.13.0-legacy` Committed, Owner healthy, default App `OwnerControlClientFactory.GetStatus` authenticated thành công trong isolated state, UI detach giữ Owner và second stable launch không tạo Owner mới. |
 | `LegacyV1124_NestedSignatureTamper_RollsBackReleasedHashes` | PASS (2m03s) | Outer signature hợp lệ, nested signature tamper bị từ chối; released `v1.12.4` hashes khôi phục, không Owner sót. |
 | `LegacyV1124_OwnerFailure_RollsBackReleasedHashes` | PASS (4m20s) | Port bị chiếm làm Owner fail sau candidate creation; rollback hashes đúng. |
 | `LegacyV1124_RestoreFailure_ReturnsRecoveryRequired` | PASS (4m38s) | Backup tamper làm restore fail; outcome `RecoveryRequired`, không giả `RolledBack`. |
 | `LegacyV1124_BootstrapStartFailure_ManualRecoveryRestores` | PASS (1m06s) | Bootstrapper invalid làm launch fail; `LegacyRecovery.ps1` khôi phục đúng released hashes. |
 | `LegacyV1124_PostCommitAppFailure_PreservesOwnerAndRetries` | PASS (2m52s) | Invalid App sau commit → `RecoveryRequired`, Owner vẫn healthy; thay App hợp lệ và stable retry Committed. |
-| `GenerationalV1131Updater_BridgePackage_CommitsWithoutRunningBootstrap` | PASS (3m41s, sau Keeper drain fix) | Shipped `v1.13.1` Updater stage outer `1.13.2`; current Owner/updater prepare → handoff `Committed`, root bootstrap không chạy. |
+| `GenerationalV1131Updater_BridgePackage_CommitsWithoutRunningBootstrap` | PASS (2m41s, `1.13.0`) | Shipped `v1.13.1` Updater stage outer `1.13.0`; current Owner/updater prepare → handoff `Committed`, root bootstrap không chạy. |
 | `LegacyV1124_ManualFallback_Migrates` | PASS (2m03s) | `Invoke-LegacyBridgeMigration.ps1` với explicit bridge asset → nested Committed và Owner healthy. |
 | `OwnerStartupFailure_RetiresInitialKeeperAndOwner` | PASS (1m03s, sau Keeper drain fix) | Trước fix tái hiện Owner kẹt sau `KeeperStarted`; sau khi Owner drain Keeper stdout/stderr, invalid-port startup exit và exact Keeper/Owner cleanup đạt. |
 
@@ -31,6 +31,7 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 - Combined run 10 scenarios trước Keeper drain fix là **7 pass / 3 fail** (`PostCommitAppFailure`, main stable launch và `OwnerStartupFailure`). Sau fix, main stable launch và `OwnerStartupFailure` được rerun riêng và PASS; không gán kết quả này cho toàn bộ matrix mà chưa combined rerun.
 - Theo Scope Clarification 2026-12-03, gate cuối ưu tiên đường update thành công; các finding ngoài đường này là accepted residual, không phải evidence đã sửa.
 - Chưa có production-signed bridge asset nên outer/nested production hashes, package size và post-publish provenance/acceptance vẫn là release gate. Test packages tạm và test-only ECDSA key không thay thế evidence này.
+- `gh release view v1.13.0` trả `release not found`, nhưng remote tag `v1.13.0` vẫn tồn tại tại commit `7344ec9` (ancestor của branch). Trước publish phải xác nhận asset cũ chưa từng public và có duyệt retarget tag; agent không tự xóa/di chuyển tag.
 
 ## Package và process fixes được kiểm chứng
 
@@ -45,11 +46,13 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 ## Full verification
 
 - Baseline trước implementation: **1769 passed / 0 failed / 2 explicit skips**.
-- Final full .NET suite sau Keeper drain fix: **1810 passed / 0 failed / 12 explicit skips** (3m23s). Gồm 10 released-binary acceptance tests được skip mặc định và chạy riêng theo evidence ở trên, một 10-minute grace test và một packaged smoke test.
+- Final full .NET suite sau Phase 7 launch-state/startup remediation: **1810 passed / 0 failed / 12 explicit skips** (2m14s). Gồm 10 released-binary acceptance tests được skip mặc định và chạy riêng theo evidence ở trên, một 10-minute grace test và một packaged smoke test.
+- Focused `1.13.0` identity/package suites: **44 passed / 0 failed**. Một trace regression (`KeyNotFoundException` che PE validation) được full suite bắt và sửa bằng `TryGetValue`; focused regression và full rerun đều GREEN.
 - Windows MAUI build: **0 warnings / 0 errors**; `FileVersion=1.13.1.0` tại commit `5b488a3`.
 - Go test/vet: `go test ./...` và `go vet ./...` pass tại `sidecar/opencode-proxy` (cached rerun sau lỗi unlinkat test binary tạm thởi).
 - Independent final review: **đã chạy** tại `358283e`; verdict `No` trước Scope Clarification. Success-path blocker được sửa và các residual còn lại được người dùng chấp nhận theo danh sách dưới đây.
 - Spec Kit convergence: **converged theo Scope Clarification 2026-12-03**; 18 FR, 6 SC, 8 acceptance scenarios, 8 edge cases và 12 plan decisions đã đối chiếu; không có actionable gap mới trong scoped gate.
+- Phase 7 convergence: `FR-005`, `FR-015`, `SC-001`, plan Phase 5 và T037–T041 đạt; scoped implementation đã hội tụ. Production-signed/post-publish acceptance và remote-tag handling vẫn là release gate riêng.
 
 ## Independent review remediation
 
@@ -62,6 +65,7 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 - `OwnerControlService` trả `ReleaseId` của ingress generation để health không chấp nhận stale Owner/service.
 - Keeper startup blocker được reproduce bằng trace dừng sau `KeeperStarted`; Owner hiện drain Keeper stdout/stderr ngay khi start, tránh full pipe chặn handshake.
 - Launch-state regression RED đúng `Owner is offline and launch settings are missing` tại factory line 74. Sau khi App factory/update launcher/scripts dùng shared state resolver, main scenario GREEN với authenticated App `GetStatus`; Keeper/DB startup traces được giữ để chẩn đoán cold-start không ổn định.
+- Migration health có bounded deadline 2 phút cho cold-start/SQLite diagnostics; fixture cleanup chờ exact tracked PID tối đa 30 giây trước khi xóa temp, tránh xóa runtime DLL khi process chưa thoát.
 
 ## Accepted residuals theo quyết định phạm vi 2026-12-03
 

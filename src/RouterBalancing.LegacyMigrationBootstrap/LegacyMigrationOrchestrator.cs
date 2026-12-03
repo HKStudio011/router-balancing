@@ -24,7 +24,10 @@ public sealed class LegacyMigrationOrchestrator(
                 return await WriteRecoveryAsync(decision.Error ?? "Committed launch record is invalid.", cancellationToken);
             if (decision.Mode == StableLaunchMode.StableLaunch)
             {
+                TraceStable("StableResolved");
+                TraceStable("AppStartRequested");
                 var appPid = await processRunner.StartAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                TraceStable($"AppStarted={appPid}");
                 var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
                 await outcomeStore.WriteAsync(new MigrationOutcome
                 {
@@ -34,6 +37,7 @@ public sealed class LegacyMigrationOrchestrator(
                     AppProcessId = appPid,
                     ProcessExitCode = 0,
                 }, cancellationToken);
+                TraceStable("OutcomePersisted");
                 return 0;
             }
 
@@ -156,6 +160,20 @@ public sealed class LegacyMigrationOrchestrator(
     private static void AddArguments(ProcessStartInfo start, params string[] arguments)
     {
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
+    }
+
+    private void TraceStable(string stage)
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDirectory);
+            File.AppendAllText(Path.Combine(_stateDirectory, "legacy-stable-trace.log"),
+                $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Trace không được thay đổi stable-launch outcome.
+        }
     }
 
     /// <summary>Persist RecoveryRequired/fallback cho pending hoặc post-commit failure.</summary>

@@ -173,7 +173,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                 var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
                 using var client = new OwnerControlGrpcClient(connection);
                 return await client.GetStatusAsync();
-            }, releaseId, TimeSpan.FromSeconds(30), message =>
+            }, releaseId, TimeSpan.FromMinutes(2), message =>
             {
                 Directory.CreateDirectory(stateDirectory);
                 File.AppendAllText(Path.Combine(stateDirectory, "legacy-owner-health.log"), message + Environment.NewLine);

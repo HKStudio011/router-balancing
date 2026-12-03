@@ -77,7 +77,8 @@ internal sealed class LegacyReleasedFixture : IDisposable
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5000);
+                    if (!process.WaitForExit(30_000))
+                        throw new TimeoutException($"Tracked process {process.Id} did not exit before fixture cleanup.");
                 }
                 process.Dispose();
             }

@@ -43,7 +43,7 @@ public static class DbInitializer
         progress?.Invoke("DatabaseLockChecked");
         db.Database.Migrate();
         progress?.Invoke("DatabaseMigrated");
-        SeedFreeProviders(db);
+        SeedFreeProviders(db, progress);
         progress?.Invoke("FreeProvidersSeeded");
         BackfillIdentifiers(db);
         progress?.Invoke("IdentifiersBackfilled");
@@ -117,9 +117,12 @@ public static class DbInitializer
     /// đổi tên (§13: không nhân đôi) hay sửa URL không bao giờ bị đụng tới/ghé lại.
     /// Chạy trước BackfillIdentifiers để Identifier được slugify từ Name ngay lần đầu.
     /// </summary>
-    private static void SeedFreeProviders(RouterBalancingDbContext db)
+    private static void SeedFreeProviders(RouterBalancingDbContext db, Action<string>? progress = null)
     {
-        if (db.Providers.Any(p => p.IsPreset)) return;
+        progress?.Invoke("FreeProviderSeedQuery");
+        var hasPresets = db.Providers.Any(p => p.IsPreset);
+        progress?.Invoke("FreeProviderSeedQueried");
+        if (hasPresets) return;
 
         foreach (var entry in FreeProviderCatalog.Entries)
         {
@@ -133,7 +136,9 @@ public static class DbInitializer
                 MaxConcurrent = 4,
             });
         }
+        progress?.Invoke("FreeProviderSeedSave");
         db.SaveChanges();
+        progress?.Invoke("FreeProviderSeedSaved");
     }
 
     /// <summary>

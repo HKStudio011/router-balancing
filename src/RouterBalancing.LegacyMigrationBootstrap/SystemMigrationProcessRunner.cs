@@ -53,10 +53,31 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
 
     public Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
+        TraceStart(startInfo, "ValidateStarted");
         ValidateWindowsExecutable(startInfo.FileName);
+        TraceStart(startInfo, "ValidateCompleted");
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Application process could not be started.");
-        return Task.FromResult(process.Id);
+        TraceStart(startInfo, $"ProcessStarted={process.Id}");
+        var processId = process.Id;
+        TraceStart(startInfo, "ReturningProcessId");
+        return Task.FromResult(processId);
+    }
+
+    private static void TraceStart(ProcessStartInfo startInfo, string stage)
+    {
+        try
+        {
+            if (!startInfo.Environment.TryGetValue("ROUTER_BALANCING_DATA_DIRECTORY", out var stateDirectory)
+                || string.IsNullOrEmpty(stateDirectory)) return;
+            Directory.CreateDirectory(stateDirectory);
+            File.AppendAllText(Path.Combine(stateDirectory, "legacy-process-trace.log"),
+                $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Trace không được thay đổi process-start outcome.
+        }
     }
 
     private static void ValidateWindowsExecutable(string fileName)
