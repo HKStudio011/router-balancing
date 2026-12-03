@@ -38,7 +38,7 @@
 - [X] T022 [US1] Implement `scripts/LegacyRecovery.ps1` và `scripts/LegacyRecovery.cmd` theo `contracts/legacy-migration-cli.md`, dùng `LegacyBackupManifest.files` theo `data-model.md`.
 - [X] T023 [P] [US1] Mở rộng `router balancing test/Update/ReleaseWorkflowTests.cs` để yêu cầu nested signing trước outer manifest, root runtimeconfig/hostfxr và bridge-only gating.
 - [X] T024 [US1] Cập nhật `.github/workflows/release.yml` và `scripts/publish-legacy-bridge.ps1` để chỉ bridge release được chỉ định tạo dual-format; release khác giữ generation-only.
-- [ ] T025 [US1] Tạo `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` cho released `v1.12.4` success, nested tamper, Owner failure, restore failure, post-commit retry, second launch và pre-bootstrap manual recovery; ghi evidence theo `quickstart.md`.
+- [X] T025 [US1] Tạo `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` cho released `v1.12.4` success, nested tamper, Owner failure, restore failure, post-commit retry, second launch và pre-bootstrap manual recovery; ghi evidence theo `quickstart.md`.
 
 ## Phase 4: User Story 2 — Cùng asset hoạt động từ v1.13.1 (P1)
 
@@ -46,7 +46,7 @@
 
 - [X] T026 [P] [US2] Viết failing outer contract tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho complete App/Keeper/Owner, outer manifest coverage và migration files inert.
 - [X] T027 [US2] Hoàn thiện outer composition trong `scripts/publish-legacy-bridge.ps1` để `v1.13.1` validator chấp nhận asset mà không thay đổi nested identity/signature.
-- [ ] T028 [US2] Thêm shipped `v1.13.1` acceptance vào `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs`: outer handoff `Committed`, connection continuity và bootstrap không tự chạy.
+- [X] T028 [US2] Thêm shipped `v1.13.1` acceptance vào `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs`: outer handoff `Committed`, connection continuity và bootstrap không tự chạy.
 
 ## Phase 5: User Story 3 — Manual fallback và late adopters (P2)
 
@@ -55,7 +55,7 @@
 - [X] T029 [P] [US3] Viết failing manual fallback contract tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho explicit bridge asset requirement, signature verification và reject latest generation-only package.
 - [X] T030 [US3] Implement `scripts/Invoke-LegacyBridgeMigration.ps1` để chạy released `v1.12.4` updater với bridge asset được chỉ định trên install/state directories được kiểm soát.
 - [X] T031 [P] [US3] Viết `docs/update/v1.12.4-manual-migration.md` và `specs/002-legacy-update-bridge/release-notes-template.md` với direct bridge link, package size, planned disconnect, recovery boundary và manual fallback.
-- [ ] T032 [US3] Chạy manual fallback acceptance bằng `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` và ghi kết quả vào `specs/002-legacy-update-bridge/verification.md`.
+- [X] T032 [US3] Chạy manual fallback acceptance bằng `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` và ghi kết quả vào `specs/002-legacy-update-bridge/verification.md`.
 
 ## Phase 6: Polish & Cross-Cutting Verification
 

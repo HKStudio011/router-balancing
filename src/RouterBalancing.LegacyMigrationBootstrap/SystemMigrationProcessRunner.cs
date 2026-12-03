@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 
@@ -52,8 +53,28 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
 
     public Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
+        ValidateWindowsExecutable(startInfo.FileName);
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Application process could not be started.");
         return Task.FromResult(process.Id);
+    }
+
+    private static void ValidateWindowsExecutable(string fileName)
+    {
+        using var stream = File.OpenRead(fileName);
+        Span<byte> signature = stackalloc byte[2];
+        if (stream.Read(signature) != 2 || signature[0] != (byte)'M' || signature[1] != (byte)'Z')
+            throw new InvalidDataException("Application executable is not a valid Windows image.");
+        stream.Position = 0x3c;
+        Span<byte> offsetBytes = stackalloc byte[4];
+        if (stream.Read(offsetBytes) != 4) throw new InvalidDataException("Windows image header is incomplete.");
+        var peOffset = BinaryPrimitives.ReadUInt32LittleEndian(offsetBytes);
+        if (peOffset > int.MaxValue || peOffset + 4 > stream.Length)
+            throw new InvalidDataException("Windows image header is invalid.");
+        stream.Position = peOffset;
+        Span<byte> peSignature = stackalloc byte[4];
+        if (stream.Read(peSignature) != 4 || peSignature[0] != (byte)'P' || peSignature[1] != (byte)'E'
+            || peSignature[2] != 0 || peSignature[3] != 0)
+            throw new InvalidDataException("Application executable is not a valid Windows image.");
     }
 }

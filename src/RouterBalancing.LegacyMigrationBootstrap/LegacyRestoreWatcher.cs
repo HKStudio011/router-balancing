@@ -19,6 +19,8 @@ public sealed class LegacyRestoreWatcher(
             ?? throw new InvalidOperationException("Bootstrapper process path is unavailable.");
         var watcherExecutable = Path.Combine(restoreDirectory, "router-balancing.exe");
         File.Copy(source, watcherExecutable, overwrite: true);
+        await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
+            $"WatcherCreated={watcherExecutable}\n", cancellationToken);
         var start = new ProcessStartInfo
         {
             FileName = watcherExecutable,
@@ -32,14 +34,19 @@ public sealed class LegacyRestoreWatcher(
         {
             start.ArgumentList.Add(argument);
         }
-        return await processRunner.StartAsync(start, cancellationToken);
+        var watcherPid = await processRunner.StartAsync(start, cancellationToken);
+        await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
+            $"WatcherStarted={watcherPid}\n", cancellationToken);
+        return watcherPid;
     }
 
     /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
     public async Task<int> RunAsync(int parentProcessId, string releaseId, CancellationToken cancellationToken)
     {
+        var logPath = Path.Combine(stateDirectory, "legacy-restore.log");
         try
         {
+            await File.AppendAllTextAsync(logPath, "WaitingForParent\n", cancellationToken);
             try
             {
                 using var parent = Process.GetProcessById(parentProcessId);
@@ -50,7 +57,9 @@ public sealed class LegacyRestoreWatcher(
                 // Parent đã exit trước khi watcher bắt đầu chờ là điều kiện đạt được.
             }
 
+            await File.AppendAllTextAsync(logPath, "ParentExited\n", cancellationToken);
             LegacyBackupRestorer.Restore(installRoot);
+            await File.AppendAllTextAsync(logPath, "Restored\n", cancellationToken);
             var legacy = Path.Combine(installRoot, "router-balancing.exe");
             var start = new ProcessStartInfo
             {
@@ -73,6 +82,7 @@ public sealed class LegacyRestoreWatcher(
         }
         catch (Exception ex)
         {
+            await File.AppendAllTextAsync(logPath, $"Error={ex.Message}\n", CancellationToken.None);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.RecoveryRequired,

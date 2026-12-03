@@ -93,6 +93,8 @@ public sealed class LegacyMigrationOrchestrator(
         try
         {
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
+            await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
+                $"Starting={app}\n", cancellationToken);
             var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
@@ -106,6 +108,8 @@ public sealed class LegacyMigrationOrchestrator(
         }
         catch (Exception ex)
         {
+            await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
+                $"Error={ex.Message}\n", CancellationToken.None);
             // Commit đã xảy ra: giữ Owner/generation, chỉ báo recovery cho stable launch retry.
             return await WriteRecoveryAsync(ex.Message, cancellationToken,
                 metadata.ReleaseId, generation);

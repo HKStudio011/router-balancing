@@ -10,6 +10,7 @@ param(
         Join-Path $env:APPDATA "router-balancing"
     }),
     [int]$ParentProcessId = 99999999,
+    [int]$Port = 0,
     [switch]$ValidateOnly
 )
 
@@ -78,6 +79,8 @@ try {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = $StateDirectory
+    $start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = $PublicKeyBase64
+    if ($Port -gt 0) { $start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = [string]$Port }
     foreach ($argument in @("--zip", $zip, "--pid", [string]$ParentProcessId, "--app-dir", $root)) {
         $start.ArgumentList.Add($argument)
     }

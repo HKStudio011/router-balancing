@@ -249,6 +249,19 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task StartAsync_InvalidExecutable_FailsBeforeNativeLaunch()
+    {
+        var invalid = Path.Combine(_root, "invalid.exe");
+        File.WriteAllText(invalid, "not-an-executable");
+        var runner = new SystemMigrationProcessRunner();
+        var start = new ProcessStartInfo { FileName = invalid, UseShellExecute = false };
+
+        var exception = await Assert.ThrowsAnyAsync<Exception>(() => runner.StartAsync(start, CancellationToken.None));
+
+        Assert.IsType<InvalidDataException>(exception);
+    }
+
+    [Fact]
     public async Task Migrate_StageFailure_LaunchesCopiedRestoreWatcher()
     {
         WriteMetadata();
