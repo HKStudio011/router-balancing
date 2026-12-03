@@ -23,6 +23,26 @@ public static class LegacyRestorePending
         }
     }
 
+    /// <summary>Acquire theo acquire-check-release-wait, không giữ lock khi chờ watcher.</summary>
+    public static async Task<IDisposable> AcquireAfterRestoreAsync(string stateDirectory, TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException("A legacy restore is still pending.");
+            var handle = LegacyMigrationLock.Acquire(remaining);
+            if (!IsPending(stateDirectory)) return handle;
+            handle.Dispose();
+            await WaitForClearAsync(stateDirectory, remaining, cancellationToken);
+        }
+    }
+
+    /// <summary>True khi restore watcher vẫn giữ quyền handoff.</summary>
+    public static bool IsPending(string stateDirectory) =>
+        File.Exists(Path.Combine(stateDirectory, "legacy-restore-pending"));
+
     /// <summary>Xóa marker sau khi outcome/fallback đã được ghi.</summary>
     public static void Complete(string stateDirectory)
     {

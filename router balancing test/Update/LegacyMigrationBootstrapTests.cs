@@ -266,6 +266,47 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreWatcher_LogFailure_StillPersistsOutcome()
+    {
+        WriteBackupManifest();
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-restore.log"));
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.2-legacy", CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("RolledBack", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_AllOutcomeWritesFail_PreservesPendingMarker()
+    {
+        WriteBackupManifest();
+        await LegacyRestorePending.MarkAsync(_state, CancellationToken.None);
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-result.json"));
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.2-legacy", CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.True(File.Exists(Path.Combine(_state, "legacy-restore-pending")));
+    }
+
+    [Fact]
+    public async Task RestoreLaunch_LogFailure_DoesNotClearPending()
+    {
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-restore.log"));
+        var runner = new FakeProcessRunner();
+
+        await LegacyRestoreWatcher.LaunchAsync(_root, _state, "1.13.2-legacy", runner, CancellationToken.None);
+
+        Assert.True(File.Exists(Path.Combine(_state, "legacy-restore-pending")));
+    }
+
+    [Fact]
     public async Task StartAsync_InvalidExecutable_FailsBeforeNativeLaunch()
     {
         var invalid = Path.Combine(_root, "invalid.exe");

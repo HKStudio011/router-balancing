@@ -13,11 +13,21 @@ if (args is ["--restore", ..])
     var restoreState = Required("--state-directory");
     var watcher = new LegacyRestoreWatcher(Required("--install-root"), restoreState,
         new SystemMigrationProcessRunner(), new MigrationOutcomeStore(restoreState));
-    using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
-    // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
-    return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
-        values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
-        CancellationToken.None);
+    try
+    {
+        using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
+        // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
+        return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
+            values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
+            CancellationToken.None);
+    }
+    catch (Exception ex)
+    {
+        var recoveryReleaseId = values.TryGetValue("--release-id", out var value) ? value : null;
+        var persisted = await watcher.WriteRecoveryAsync(recoveryReleaseId, ex, CancellationToken.None);
+        if (persisted) LegacyRestorePending.Complete(restoreState);
+        return 1;
+    }
 }
 
 var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY")
@@ -25,6 +35,6 @@ var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_D
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 var orchestrator = new LegacyMigrationOrchestrator(AppContext.BaseDirectory, stateDirectory,
     new SystemMigrationProcessRunner(), new MigrationOutcomeStore(stateDirectory));
-using var migrationLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
-await LegacyRestorePending.WaitForClearAsync(stateDirectory, TimeSpan.FromMinutes(15), CancellationToken.None);
+using var migrationLock = await LegacyRestorePending.AcquireAfterRestoreAsync(
+    stateDirectory, TimeSpan.FromMinutes(15), CancellationToken.None);
 return await orchestrator.RunAsync(CancellationToken.None);

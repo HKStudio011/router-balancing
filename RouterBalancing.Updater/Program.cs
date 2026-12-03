@@ -216,7 +216,7 @@ static async Task<int> RunLegacyMigration(string[] args)
     }
     catch (Exception ex)
     {
-        if (owner?.ExitCode == 3 || ex is OwnerCleanupFailedException)
+        if (ex is OwnerCleanupFailedException || (owner is { HasExited: true } && owner.ExitCode == 3))
         {
             try
             {

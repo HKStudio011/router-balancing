@@ -19,8 +19,7 @@ public sealed class LegacyRestoreWatcher(
             ?? throw new InvalidOperationException("Bootstrapper process path is unavailable.");
         var watcherExecutable = Path.Combine(restoreDirectory, "router-balancing.exe");
         File.Copy(source, watcherExecutable, overwrite: true);
-        await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
-            $"WatcherCreated={watcherExecutable}\n", cancellationToken);
+        await TryAppendRestoreLogAsync(stateDirectory, $"WatcherCreated={watcherExecutable}\n", cancellationToken);
         var start = new ProcessStartInfo
         {
             FileName = watcherExecutable,
@@ -33,27 +32,27 @@ public sealed class LegacyRestoreWatcher(
         if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         await LegacyRestorePending.MarkAsync(stateDirectory, cancellationToken);
+        int watcherPid;
         try
         {
-            var watcherPid = await processRunner.StartAsync(start, cancellationToken);
-            await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
-                $"WatcherStarted={watcherPid}\n", cancellationToken);
-            return watcherPid;
+            watcherPid = await processRunner.StartAsync(start, cancellationToken);
         }
         catch
         {
             LegacyRestorePending.Complete(stateDirectory);
             throw;
         }
+        await TryAppendRestoreLogAsync(stateDirectory, $"WatcherStarted={watcherPid}\n", cancellationToken);
+        return watcherPid;
     }
 
     /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
     public async Task<int> RunAsync(int parentProcessId, string? releaseId, CancellationToken cancellationToken)
     {
-        var logPath = Path.Combine(stateDirectory, "legacy-restore.log");
+        var terminalRecordPersisted = false;
         try
         {
-            await File.AppendAllTextAsync(logPath, "WaitingForParent\n", cancellationToken);
+            await TryAppendRestoreLogAsync(stateDirectory, "WaitingForParent\n", cancellationToken);
             try
             {
                 using var parent = Process.GetProcessById(parentProcessId);
@@ -64,9 +63,9 @@ public sealed class LegacyRestoreWatcher(
                 // Parent đã exit trước khi watcher bắt đầu chờ là điều kiện đạt được.
             }
 
-            await File.AppendAllTextAsync(logPath, "ParentExited\n", cancellationToken);
+            await TryAppendRestoreLogAsync(stateDirectory, "ParentExited\n", cancellationToken);
             LegacyBackupRestorer.Restore(installRoot);
-            await File.AppendAllTextAsync(logPath, "Restored\n", cancellationToken);
+            await TryAppendRestoreLogAsync(stateDirectory, "Restored\n", cancellationToken);
             var legacy = Path.Combine(installRoot, "router-balancing.exe");
             var start = new ProcessStartInfo
             {
@@ -85,20 +84,35 @@ public sealed class LegacyRestoreWatcher(
                 Error = "Migration failed before commit; released v1.12.4 was restored.",
                 ProcessExitCode = 0,
             }, cancellationToken);
+            terminalRecordPersisted = true;
             return 0;
         }
         catch (Exception ex)
         {
-            await File.AppendAllTextAsync(logPath, $"Error={ex.Message}\n", CancellationToken.None);
-            return await WriteRecoveryAsync(releaseId, ex, cancellationToken);
+            await TryAppendRestoreLogAsync(stateDirectory, $"Error={ex.Message}\n", CancellationToken.None);
+            terminalRecordPersisted = await WriteRecoveryAsync(releaseId, ex, cancellationToken);
+            return 1;
         }
         finally
         {
-            LegacyRestorePending.Complete(stateDirectory);
+            if (terminalRecordPersisted) LegacyRestorePending.Complete(stateDirectory);
         }
     }
 
-    private async Task<int> WriteRecoveryAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
+    private static async Task TryAppendRestoreLogAsync(string stateDirectory, string message, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"), message, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Trace lỗi không được thay đổi restore/outcome hay quyền sở hữu pending marker.
+        }
+    }
+
+    /// <summary>Persist RecoveryRequired/fallback và cho biết có terminal record để clear pending hay không.</summary>
+    public async Task<bool> WriteRecoveryAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
     {
         try
         {
@@ -110,14 +124,22 @@ public sealed class LegacyRestoreWatcher(
                 Error = exception.Message,
                 ProcessExitCode = 1,
             }, cancellationToken);
+            return true;
         }
         catch (Exception storeException)
         {
-            Directory.CreateDirectory(stateDirectory);
-            await File.WriteAllTextAsync(Path.Combine(stateDirectory, "legacy-bootstrap-recovery.log"),
-                $"RecoveryRequired\nReleaseId={releaseId}\nError={exception.Message}\nOutcomePersistenceError={storeException.Message}",
-                CancellationToken.None);
+            try
+            {
+                Directory.CreateDirectory(stateDirectory);
+                await File.WriteAllTextAsync(Path.Combine(stateDirectory, "legacy-bootstrap-recovery.log"),
+                    $"RecoveryRequired\nReleaseId={releaseId}\nError={exception.Message}\nOutcomePersistenceError={storeException.Message}",
+                    CancellationToken.None);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
-        return 1;
     }
 }
