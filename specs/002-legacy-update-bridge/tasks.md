@@ -59,8 +59,8 @@
 
 ## Phase 6: Polish & Cross-Cutting Verification
 
-- [ ] T033 Chạy full .NET suite với `--max-threads 4`, Windows MAUI build/FileVersion và Go test/vet; lưu commands/counts vào `specs/002-legacy-update-bridge/verification.md`.
-- [ ] T034 [P] Hoàn thiện `specs/002-legacy-update-bridge/verification.md` với outer/nested hashes, package size, released-binary process outcomes và mọi explicit skip/giới hạn.
+- [X] T033 Chạy full .NET suite với `--max-threads 4`, Windows MAUI build/FileVersion và Go test/vet; lưu commands/counts vào `specs/002-legacy-update-bridge/verification.md`.
+- [X] T034 [P] Hoàn thiện `specs/002-legacy-update-bridge/verification.md` với outer/nested hashes, package size, released-binary process outcomes và mọi explicit skip/giới hạn.
 - [ ] T035 Chạy independent final review cho toàn branch; sửa Critical/Important findings bằng TDD và rerun affected/full suites.
 - [ ] T036 Chạy Spec Kit convergence giữa `spec.md`, acceptance criteria, implementation và `verification.md`; chỉ đóng feature khi mọi evidence bắt buộc đạt.
 
