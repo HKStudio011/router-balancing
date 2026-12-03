@@ -6,6 +6,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
+using router_balancing.Services;
 
 namespace router_balancing_test.Update;
 
@@ -47,6 +48,10 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             if (File.Exists(healthLog)) failureDetails += "\n" + await File.ReadAllTextAsync(healthLog);
             var ownerStartupLog = Path.Combine(fixture.StateDirectory, "legacy-owner-startup.log");
             if (File.Exists(ownerStartupLog)) failureDetails += "\n" + await File.ReadAllTextAsync(ownerStartupLog);
+            var ownerTrace = Path.Combine(fixture.StateDirectory, "owner-startup-trace.log");
+            if (File.Exists(ownerTrace)) failureDetails += "\n" + await File.ReadAllTextAsync(ownerTrace);
+            var keeperTrace = Path.Combine(fixture.StateDirectory, "keeper-startup-trace.log");
+            if (File.Exists(keeperTrace)) failureDetails += "\n" + await File.ReadAllTextAsync(keeperTrace);
             Assert.True(committed.State == "Committed", failureDetails);
             Assert.Equal("1.13.2-legacy", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
@@ -56,6 +61,26 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.True(File.Exists(Path.Combine(generation, "App", "router-balancing.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Keeper", "RouterBalancing.Keeper.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe")));
+
+            var previousState = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY");
+            var previousAppData = Environment.GetEnvironmentVariable("APPDATA");
+            var previousLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            try
+            {
+                Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", fixture.StateDirectory);
+                Environment.SetEnvironmentVariable("APPDATA", fixture.AppDataDirectory);
+                Environment.SetEnvironmentVariable("LOCALAPPDATA", fixture.LocalAppDataDirectory);
+                using var appControl = new OwnerControlClientFactory();
+                var appStatus = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.Equal("1.13.2-legacy", appStatus.ReleaseId);
+                Assert.True(appStatus.DispatchAllowed);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", previousState);
+                Environment.SetEnvironmentVariable("APPDATA", previousAppData);
+                Environment.SetEnvironmentVariable("LOCALAPPDATA", previousLocalAppData);
+            }
 
             await StopProcessAsync(committed.AppProcessId!.Value);
             await WaitForHealthAsync(port);
@@ -469,7 +494,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             {
                 var tracePath = Path.Combine(fixture.StateDirectory, "owner-startup-trace.log");
                 var trace = File.Exists(tracePath) ? await File.ReadAllTextAsync(tracePath) : "missing";
-                throw new TimeoutException($"Owner startup did not exit. Trace:\n{trace}");
+                var keeperTracePath = Path.Combine(fixture.StateDirectory, "keeper-startup-trace.log");
+                var keeperTrace = File.Exists(keeperTracePath) ? await File.ReadAllTextAsync(keeperTracePath) : "missing";
+                throw new TimeoutException($"Owner startup did not exit. Trace:\n{trace}\nKeeper:\n{keeperTrace}");
             }
 
             Assert.NotEqual(0, owner.ExitCode);

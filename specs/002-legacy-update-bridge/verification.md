@@ -12,7 +12,7 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 
 | Scenario | Kết quả | Evidence |
 |---|---|---|
-| `LegacyV1124_BridgePackage_MigratesAndStableLaunches` | PASS (5m51s, sau Keeper drain fix) | Released `v1.12.4` updater → nested `1.13.2-legacy` Committed, Owner healthy, UI detach giữ Owner, second stable launch không tạo Owner mới. |
+| `LegacyV1124_BridgePackage_MigratesAndStableLaunches` | PASS (5m33s, launch-state GREEN) | Released `v1.12.4` updater → nested `1.13.2-legacy` Committed, Owner healthy, default App `OwnerControlClientFactory.GetStatus` authenticated thành công trong isolated state, UI detach giữ Owner và second stable launch không tạo Owner mới. |
 | `LegacyV1124_NestedSignatureTamper_RollsBackReleasedHashes` | PASS (2m03s) | Outer signature hợp lệ, nested signature tamper bị từ chối; released `v1.12.4` hashes khôi phục, không Owner sót. |
 | `LegacyV1124_OwnerFailure_RollsBackReleasedHashes` | PASS (4m20s) | Port bị chiếm làm Owner fail sau candidate creation; rollback hashes đúng. |
 | `LegacyV1124_RestoreFailure_ReturnsRecoveryRequired` | PASS (4m38s) | Backup tamper làm restore fail; outcome `RecoveryRequired`, không giả `RolledBack`. |
@@ -61,6 +61,7 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 - Restore/manual recovery có last-resort logs khi outcome store lỗi.
 - `OwnerControlService` trả `ReleaseId` của ingress generation để health không chấp nhận stale Owner/service.
 - Keeper startup blocker được reproduce bằng trace dừng sau `KeeperStarted`; Owner hiện drain Keeper stdout/stderr ngay khi start, tránh full pipe chặn handshake.
+- Launch-state regression RED đúng `Owner is offline and launch settings are missing` tại factory line 74. Sau khi App factory/update launcher/scripts dùng shared state resolver, main scenario GREEN với authenticated App `GetStatus`; Keeper/DB startup traces được giữ để chẩn đoán cold-start không ổn định.
 
 ## Accepted residuals theo quyết định phạm vi 2026-12-03
 
@@ -69,6 +70,5 @@ Independent review ở `358283e` trả **Ready to merge: No** trước khi ngư�
 - TOCTOU giữa restore-pending check và zero-timeout lock acquisition.
 - Long-lived Owner có thể giữ stdout/stderr pipes sau updater exit và ảnh hưởng một số handoff failure paths sau bridge.
 - Lỗi journal write cuối có thể đi nhầm vào rollback sau committed launch record.
-- App/update launcher dùng default AppData thay vì isolated `ROUTER_BALANCING_DATA_DIRECTORY`; production mặc định trùng state path, nhưng isolated acceptance chưa chứng minh authenticated App control-plane.
 - Post-commit launch logging có thể làm mất release/generation metadata trong recovery outcome khi chính log path lỗi.
 - `PostCommitAppFailure` trong combined run trước Keeper fix timeout ở stable retry; chưa có combined rerun sau fix và không được tính là PASS mới.

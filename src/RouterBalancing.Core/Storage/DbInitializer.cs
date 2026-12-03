@@ -32,16 +32,23 @@ public static class DbInitializer
         Initialize(new SimpleFactory(options), legacyKeyProtector);
     }
 
+    /// <param name="progress">Nhận mốc startup không chứa dữ liệu nhạy cảm để chẩn đoán cold-start.</param>
     public static void Initialize(IDbContextFactory<RouterBalancingDbContext> factory,
-        ISecretProtector? legacyKeyProtector = null)
+        ISecretProtector? legacyKeyProtector = null, Action<string>? progress = null)
     {
         Directory.CreateDirectory(StoragePathProvider.GetDataDirectory());
         using var db = factory.CreateDbContext();
-        DeleteStaleMigrationLock(db);
+        progress?.Invoke("DatabaseLockCheck");
+        DeleteStaleMigrationLock(db, progress);
+        progress?.Invoke("DatabaseLockChecked");
         db.Database.Migrate();
+        progress?.Invoke("DatabaseMigrated");
         SeedFreeProviders(db);
+        progress?.Invoke("FreeProvidersSeeded");
         BackfillIdentifiers(db);
+        progress?.Invoke("IdentifiersBackfilled");
         MigrateLegacyApiKey(db, legacyKeyProtector);
+        progress?.Invoke("LegacyApiKeyMigrated");
     }
 
     /// <summary>
@@ -54,7 +61,7 @@ public static class DbInitializer
     /// khi chạm DB nên instance này là instance duy nhất của file — hàng kẹt chắc chắn là
     /// di sản của process đã chết, không có migrator nào đang sống thật sự để tranh lock.
     /// </summary>
-    private static void DeleteStaleMigrationLock(RouterBalancingDbContext db)
+    private static void DeleteStaleMigrationLock(RouterBalancingDbContext db, Action<string>? progress = null)
     {
         // File chưa tồn tại = DB mới tinh, không thể có lock kẹt. Bắt buộc skip tại đây,
         // không chỉ check bảng: connection mở với Mode=ReadWriteCreate sẽ TẠO file rỗng
@@ -62,13 +69,20 @@ public static class DbInitializer
         // (nơi chạy PRAGMA journal_mode='wal') → DB chạy rollback-journal thay vì WAL,
         // writer kẹt với reader → lỗi "database is locked" ngẫu nhiên ở pipeline.
         var dataSource = db.Database.GetDbConnection().DataSource;
-        if (!File.Exists(dataSource)) return;
+        progress?.Invoke("DatabasePathResolved");
+        if (!File.Exists(dataSource))
+        {
+            progress?.Invoke("DatabaseMissing");
+            return;
+        }
+        progress?.Invoke("DatabaseExists");
 
         // Bảng được EF tạo lázay trong lần Migrate đầu tiên — file có thể tồn tại nhưng
         // chưa từng migrate, DELETE sẽ ném "no such table" nếu không kiểm tra trước.
         var lockTableExists = db.Database
             .SqlQueryRaw<string>("SELECT name FROM sqlite_master WHERE type='table' AND name='__EFMigrationsLock'")
             .ToList();
+        progress?.Invoke("MigrationLockTableQueried");
         if (lockTableExists.Count == 0) return;
 
         // Đọc Timestamp trước khi xóa để log ghi được dấu vết thời điểm process đã chết
@@ -76,9 +90,11 @@ public static class DbInitializer
         var leftover = db.Database
             .SqlQueryRaw<string>("SELECT \"Timestamp\" FROM \"__EFMigrationsLock\"")
             .ToList();
+        progress?.Invoke("MigrationLockRowsQueried");
         if (leftover.Count == 0) return;
 
         db.Database.ExecuteSqlRaw("DELETE FROM \"__EFMigrationsLock\"");
+        progress?.Invoke("StaleMigrationLockDeleted");
 
         // Chỉ ghi startup-error.log khi đang vận hành DB production — test chạy trên DB tạm
         // trong thư mục temp, không được ghi nhiễu (và hiểu sai) log lỗi khởi động thật.
