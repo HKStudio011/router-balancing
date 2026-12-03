@@ -26,7 +26,7 @@ public sealed class StableLaunchResolverTests : IDisposable
     [Fact]
     public void Resolve_CommittedRecord_ReturnsRecordedAppWithoutOwnerProbe()
     {
-        var generation = CreateGeneration("1.13.2-legacy");
+        var generation = CreateGeneration("1.13.0-legacy");
         WriteLaunchRecord(generation);
 
         var decision = StableLaunchResolver.Resolve(_root, _stateDirectory);
@@ -71,7 +71,7 @@ public sealed class StableLaunchResolverTests : IDisposable
     [Fact]
     public void Resolve_MissingRecordedApp_ReturnsRecoveryRequired()
     {
-        var generation = Path.Combine(_root, "Generations", "1.13.2-legacy");
+        var generation = Path.Combine(_root, "Generations", "1.13.0-legacy");
         WriteLaunchRecord(generation);
 
         var decision = StableLaunchResolver.Resolve(_root, _stateDirectory);

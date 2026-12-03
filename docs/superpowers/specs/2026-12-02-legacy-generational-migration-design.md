@@ -47,7 +47,7 @@ Có thể qua được `VerifySelfContained` nhưng app mới vẫn thiếu `own
 
 ## 5. Package contract
 
-Với release thường có ID `<release>` (ví dụ `1.13.2`), outer package và nested package có identity khác nhau:
+Với release thường có ID `<release>` (ví dụ `1.13.0`), outer package và nested package có identity khác nhau:
 
 - Outer: `releaseId=<release>`, dành cho update từ `v1.13.1`.
 - Nested: `releaseId=<release>-legacy`, chỉ dành cho migration từ `v1.12.4`.
@@ -170,7 +170,7 @@ Mọi process test dùng APPDATA/LOCALAPPDATA/state directories tạm và fake p
 
 - Triển khai trên feature worktree, qua Spec Kit tasks và TDD RED→GREEN.
 - Release candidate phải pass full .NET suite, Windows build, Go test/vet, independent review và hai released-binary acceptance paths.
-- Không rewrite tag `v1.13.0`/`v1.13.1`. Version release mới được quyết định ở release task sau khi implementation đạt.
+- Bridge target là `v1.13.0` theo Addendum 2026-12-03. Không rewrite signed asset đã phân phối; trước packaging phải xác minh identity chưa từng có public payload khác và dừng nếu cần chọn identity mới.
 - Chỉ bridge release dùng dual-format. Release ngay sau đó quay lại generation-only package; release notes của bridge và các bản sau phải giữ direct link tới bridge cùng hướng dẫn chạy migration thủ công cho người `v1.12.4` cập nhật muộn.
 - Giới hạn package size, vùng rollback trước bootstrapper và manual recovery phải ghi rõ; migration từ `v1.12.4` được phép một planned disconnect.
 
