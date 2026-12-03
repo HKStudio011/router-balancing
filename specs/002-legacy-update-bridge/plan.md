@@ -112,6 +112,14 @@ router balancing test/
 - Fault-inject nested tamper, Owner failure, restore failure, post-commit App failure, pre-bootstrap recovery và second launch.
 - Ghi `verification.md`, manual fallback guide, package size và independent review trước release decision.
 
+### Phase 5 — `v1.13.0` launch-state remediation
+
+- Chỉ `v1.13.0` là bridge; outer `1.13.0`, nested `1.13.0-legacy`, các release sau generation-only.
+- Thêm released-binary regression cho `OwnerControlClientFactory` mặc định dùng isolated state và authenticated `GetStatus`; xác nhận RED trước production change.
+- Dùng `StoragePathProvider.GetDataDirectory()` trong App factory/update launcher và resolver tương đương trong launch scripts; truyền state override cho initial migration.
+- Giữ committed launch record trước App launch, không tự suy Owner từ payload chưa xác thực.
+- Chuyển acceptance/package identities sang `1.13.0`; chạy focused/full/released suites và cập nhật verification/convergence. Không mở auto-update trước production-signed acceptance.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

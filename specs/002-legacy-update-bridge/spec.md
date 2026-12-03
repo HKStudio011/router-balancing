@@ -10,7 +10,7 @@
 
 ## Scope Clarification — 2026-12-03
 
-Đây là bước chuyển tiếp một lần, chỉ phục vụ một bridge version. Release gate được ưu tiên cho đường update thành công từ released `v1.12.4` và khả năng app mới chạy ổn định; không mở rộng thêm hardening cho các process race/fault hiếm không xuất hiện trên đường bắt buộc này. Các independent-review findings ngoài success path phải được ghi là accepted residual, không tuyên bố đã sửa hoặc đã được chứng minh. Các cam kết trust/signature, exact PID cleanup, không production AppData/provider quota và manual recovery trước bootstrap vẫn giữ nguyên.
+Đây là bước chuyển tiếp một lần, chỉ phục vụ bridge **`v1.13.0`** cho released `v1.12.4`; outer identity `1.13.0`, nested identity `1.13.0-legacy`. Các release sau `v1.13.0` đều generation-only và không hỗ trợ flat migration; late `v1.12.4` phải dùng manual bridge fallback. Release gate ưu tiên đường update thành công và App thật kết nối được authenticated Owner sau migration; không mở rộng thêm hardening cho các process race/fault hiếm ngoài đường bắt buộc này. Các independent-review findings ngoài success path vẫn là accepted residual, không tuyên bố đã sửa. Trust/signature, exact PID cleanup, không production AppData/provider quota và manual recovery trước bootstrap giữ nguyên. Auto-update chỉ mở sau production-signed post-publish acceptance; identity `1.13.0` không được reuse nếu đã từng phân phối signed asset khác.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -80,7 +80,7 @@ Sau khi latest chuyển sang release generation-only kế tiếp, người còn 
 - **FR-002**: Bridge release phải dùng một asset hỗ trợ cả legacy update từ `v1.12.4` và generational update từ `v1.13.1`.
 - **FR-003**: Legacy và migration payloads phải có release identities riêng, không cho phép cùng immutable identity trỏ tới hai manifest khác nhau.
 - **FR-004**: Mọi package và payload được dùng phải được xác thực bằng trust root hiện có; thiếu/sai chữ ký hoặc hash phải dừng update.
-- **FR-005**: Legacy migration chỉ được commit sau khi Owner/Keeper healthy và committed launch metadata đã được ghi.
+- **FR-005**: Legacy migration chỉ được commit sau khi Owner/Keeper healthy và committed launch metadata đã được ghi. App, updater, bootstrapper và launch scripts phải đọc/ghi metadata trong cùng resolved state directory; App phải tạo authenticated Owner client từ record này.
 - **FR-006**: Lỗi trước commit phải dừng candidate/Owner đã tạo, xóa uncommitted launch state và khôi phục released `v1.12.4` sau khi bootstrapper nhận quyền điều khiển.
 - **FR-007**: Khoảng sau khi legacy updater copy payload nhưng trước khi bootstrapper start được phải có manual recovery khôi phục released `v1.12.4`; không tuyên bố automatic rollback cho khoảng này.
 - **FR-008**: Lỗi sau commit phải giữ generation/Owner, báo `RecoveryRequired` và cho phép lần launch sau retry; không rollback generation đã commit.
@@ -90,7 +90,7 @@ Sau khi latest chuyển sang release generation-only kế tiếp, người còn 
 - **FR-012**: Update từ `v1.13.1` phải giữ handoff, connection continuity và request ownership semantics hiện có; migration bootstrap không được tự chạy trong đường này.
 - **FR-013**: Mọi process cleanup phải dùng exact identity/PID; không broad-kill process theo tên chung.
 - **FR-014**: Logs/outcomes không được chứa API key, capability, request/response body hoặc private signing material.
-- **FR-015**: Chỉ bridge release được chỉ định dùng dual-format; release sau quay lại generation-only và phải có manual bridge fallback cho người `v1.12.4` cập nhật muộn.
+- **FR-015**: Chỉ `v1.13.0` dùng dual-format cho flat migration từ `v1.12.4`; mọi release sau quay lại generation-only, không hỗ trợ flat migration và phải giữ manual `v1.13.0` bridge fallback cho người cập nhật muộn.
 - **FR-016**: Release notes phải nêu package size lớn, một planned disconnect, vùng recovery trước bootstrapper và hướng dẫn manual fallback.
 - **FR-017**: Acceptance phải dùng released binaries và dữ liệu tạm, không dùng production AppData hoặc real provider quota.
 - **FR-018**: Không thay đổi exactly-once/crash semantics đã công bố; migration chỉ được phép một planned disconnect.
@@ -108,7 +108,7 @@ Sau khi latest chuyển sang release generation-only kế tiếp, người còn 
 
 ### Measurable Outcomes
 
-- **SC-001**: 100% acceptance runs từ released `v1.12.4` đạt app mới healthy và second launch không tạo thêm Owner hoặc chạy lại migration.
+- **SC-001**: Acceptance từ released `v1.12.4` đạt app mới healthy, `OwnerControlClientFactory` mặc định tạo authenticated client và `GetStatus` thành công trong isolated state, second launch không tạo thêm Owner hoặc chạy lại migration.
 - **SC-002**: 100% acceptance runs từ `v1.13.1` đạt `Committed` bằng cùng asset mà không thay đổi handoff semantics.
 - **SC-003**: 100% injected pre-commit failures sau khi bootstrapper chạy khôi phục đúng released `v1.12.4` hashes và không để candidate chạy sót.
 - **SC-004**: 100% injected post-commit failures giữ generation/Owner và được retry ở lần launch sau.

@@ -173,3 +173,30 @@ Mọi process test dùng APPDATA/LOCALAPPDATA/state directories tạm và fake p
 - Không rewrite tag `v1.13.0`/`v1.13.1`. Version release mới được quyết định ở release task sau khi implementation đạt.
 - Chỉ bridge release dùng dual-format. Release ngay sau đó quay lại generation-only package; release notes của bridge và các bản sau phải giữ direct link tới bridge cùng hướng dẫn chạy migration thủ công cho người `v1.12.4` cập nhật muộn.
 - Giới hạn package size, vùng rollback trước bootstrapper và manual recovery phải ghi rõ; migration từ `v1.12.4` được phép một planned disconnect.
+
+## 13. Addendum 2026-12-03 — launch-state fix và bridge `v1.13.0`
+
+### Vấn đề mới được xác nhận
+
+Production `v1.13.1` có thể mở App nhưng `OwnerEventRelay` ném `Owner is offline and launch settings are missing` khi cả role record và `owner-launch.json` đều không có. `D:\a\...` trong stack trace chỉ là source path trong PDB của GitHub Actions, không phải runtime hardcode. App, updater và generated launch scripts phải dùng cùng runtime state directory; chỉ kiểm Owner `/health` hoặc process PID chưa chứng minh App dùng được authenticated control-plane.
+
+### Quyết định đã được người dùng duyệt
+
+- Chỉ **`v1.13.0`** là flat-to-generation bridge duy nhất cho released `v1.12.4`; outer identity `1.13.0`, nested identity `1.13.0-legacy`.
+- Các release sau `v1.13.0` đều generation-only và không hỗ trợ flat migration. Late `v1.12.4` phải dùng direct bridge link/manual migration, không dùng latest generation-only.
+- Người dùng đã thu hồi các release `1.13+` và auto-update vẫn bị khóa cho tới khi có production-signed post-publish acceptance. Trước packaging phải kiểm `v1.13.0` chưa từng phân phối một signed asset khác; nếu đã từng có, dừng để quyết định identity mới thay vì rewrite immutable release.
+- Không để App tự suy ra Owner từ payload không được xác thực và không tạo `owner-launch.json` giả để che exception.
+
+### Thay đổi tối thiểu
+
+1. `OwnerControlClientFactory`, `GenerationalUpdateLauncher` và generated/current-generation launch scripts dùng cùng `StoragePathProvider.GetDataDirectory()` hoặc resolver PowerShell tương đương cho `ROUTER_BALANCING_DATA_DIRECTORY`.
+2. Initial/migration updater truyền state directory nhất quán; child App/Owner giữ environment override khi chạy isolated acceptance.
+3. Durable signed package/signature và committed launch records được ghi trước App launch như flow hiện có. Lỗi record vẫn đi recovery, không launch Owner chưa xác thực.
+4. Released-binary acceptance bổ sung `OwnerControlClientFactory` mặc định đọc isolated state và thực hiện authenticated `GetStatus`; đây là regression bắt buộc phải RED trước production fix.
+
+### Verification và rollout
+
+- Chạy focused/full .NET suites và released `v1.12.4` → `1.13.0-legacy` acceptance với App control-plane assertion.
+- Giữ generational handoff acceptance cho cùng outer asset; không thay đổi request/exactly-once semantics.
+- Chưa mở auto-update hoặc publish khi chưa có production-signed outer/nested hashes, package size, provenance và post-publish acceptance trên temp roots.
+- Các accepted residuals trước addendum vẫn được giữ trong `verification.md`; addendum này chỉ sửa missing/mismatched launch state trên required success path.

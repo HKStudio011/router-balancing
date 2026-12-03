@@ -85,3 +85,12 @@
 - US2 là gate bắt buộc vì cùng asset không được phá `v1.13.1`.
 - Không release cho tới khi US3 manual fallback và final verification/review hoàn tất.
 - Commit theo từng test→implementation group; không đổi version hoặc publish khi chưa có release decision riêng.
+
+## Phase 7: `v1.13.0` launch-state remediation
+
+- [X] T037 Cập nhật approved design/Spec Kit: chỉ `v1.13.0` là bridge, các bản sau generation-only, bổ sung shared launch-state và authenticated App acceptance theo quyết định người dùng 2026-12-03.
+- [ ] T038 [US1] Thêm released-binary regression trong `LegacyReleasedUpdateAcceptanceTests.cs` để default `OwnerControlClientFactory` đọc isolated state và gọi authenticated `GetStatus`; chạy scenario và ghi RED trước production change.
+- [ ] T039 [US1] Dùng `StoragePathProvider.GetDataDirectory()` trong `OwnerControlClientFactory`/`GenerationalUpdateLauncher`, truyền state cho initial migration và cập nhật launch scripts để cùng resolver; rerun T038 tới GREEN.
+- [ ] T040 Chuyển bridge acceptance/package identities và release/manual docs từ ví dụ `1.13.2` sang `1.13.0`/`1.13.0-legacy`; giữ generational outer identity và release-only gating.
+- [ ] T041 Chạy focused/full .NET suites cùng released `v1.12.4` main acceptance và generational outer acceptance; cập nhật `verification.md` với App control-plane evidence và các giới hạn còn lại.
+- [ ] T042 Chạy Spec Kit convergence cho Phase 7; chỉ đóng scoped implementation, không mở auto-update/publish trước production-signed post-publish acceptance và kiểm tra immutable `1.13.0` identity.
