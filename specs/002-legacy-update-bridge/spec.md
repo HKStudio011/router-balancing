@@ -8,6 +8,10 @@
 
 **Input**: User description: "Cho phép released v1.12.4 auto-update trực tiếp lên một bridge release v1.13 mới bằng cùng asset với người dùng v1.13.1; chỉ hỗ trợ một bridge release, có migration an toàn, recovery và released-binary acceptance tests."
 
+## Scope Clarification — 2026-12-03
+
+Đây là bước chuyển tiếp một lần, chỉ phục vụ một bridge version. Release gate được ưu tiên cho đường update thành công từ released `v1.12.4` và khả năng app mới chạy ổn định; không mở rộng thêm hardening cho các process race/fault hiếm không xuất hiện trên đường bắt buộc này. Các independent-review findings ngoài success path phải được ghi là accepted residual, không tuyên bố đã sửa hoặc đã được chứng minh. Các cam kết trust/signature, exact PID cleanup, không production AppData/provider quota và manual recovery trước bootstrap vẫn giữ nguyên.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

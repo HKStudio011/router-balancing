@@ -66,7 +66,27 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             using var stable = Process.Start(stableStart)
                 ?? throw new InvalidOperationException("Cannot start stable bootstrapper.");
             fixture.Track(stable);
-            await stable.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            try
+            {
+                await stable.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (TimeoutException)
+            {
+                var outcomePath = Path.Combine(fixture.StateDirectory, "legacy-bootstrap-result.json");
+                var outcome = File.Exists(outcomePath) ? await File.ReadAllTextAsync(outcomePath) : "missing";
+                var running = Process.GetProcesses().Select(process =>
+                {
+                    try
+                    {
+                        var path = process.MainModule?.FileName;
+                        return path?.StartsWith(fixture.Root, StringComparison.OrdinalIgnoreCase) == true
+                            ? $"{process.Id}:{process.ProcessName}:{path}" : null;
+                    }
+                    catch { return null; }
+                }).Where(value => value is not null);
+                throw new TimeoutException($"Stable launcher did not exit. HasExited={stable.HasExited}\n" +
+                    $"Outcome={outcome}\nProcesses={string.Join("\n", running)}");
+            }
             Assert.Equal(0, stable.ExitCode);
             var stableOutcome = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", stableOutcome.State);
@@ -441,7 +461,16 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             using var owner = Process.Start(ownerStart)
                 ?? throw new InvalidOperationException("Cannot start Owner with invalid port.");
             fixture.Track(owner);
-            await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            try
+            {
+                await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (TimeoutException)
+            {
+                var tracePath = Path.Combine(fixture.StateDirectory, "owner-startup-trace.log");
+                var trace = File.Exists(tracePath) ? await File.ReadAllTextAsync(tracePath) : "missing";
+                throw new TimeoutException($"Owner startup did not exit. Trace:\n{trace}");
+            }
 
             Assert.NotEqual(0, owner.ExitCode);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(initial.GenerationDirectory, "Owner")));
