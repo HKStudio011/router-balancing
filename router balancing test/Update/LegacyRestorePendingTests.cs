@@ -21,19 +21,15 @@ public sealed class LegacyRestorePendingTests : IDisposable
     }
 
     [Fact]
-    public async Task AcquireAfterRestore_Pending_DoesNotHoldLockWhileWaiting()
+    public async Task AcquireAfterRestore_Pending_FailsFastWithoutHoldingLock()
     {
         await LegacyRestorePending.MarkAsync(_state, CancellationToken.None);
-        var acquisition = LegacyRestorePending.AcquireAfterRestoreAsync(_state, TimeSpan.FromSeconds(5),
-            CancellationToken.None);
 
-        await Task.Delay(200);
-        Assert.False(acquisition.IsCompleted);
-        using (LegacyMigrationLock.Acquire(TimeSpan.FromMilliseconds(50))) { }
-        LegacyRestorePending.Complete(_state);
+        var exception = await Assert.ThrowsAsync<TimeoutException>(() =>
+            LegacyRestorePending.AcquireAfterRestoreAsync(_state, TimeSpan.FromSeconds(5), CancellationToken.None));
 
-        using var handle = await acquisition;
-        Assert.NotNull(handle);
+        Assert.Contains("pending", exception.Message, StringComparison.OrdinalIgnoreCase);
+        using var probe = LegacyMigrationLock.Acquire(TimeSpan.FromMilliseconds(50));
     }
 
     public void Dispose() => Directory.Delete(_state, recursive: true);

@@ -450,6 +450,51 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         finally { TrackRootProcesses(fixture); }
     }
 
+    [Fact(Explicit = true)]
+    public async Task LegacyV1124_SecondBootstrapperDuringRestore_FailsFastWithoutImageConflict()
+    {
+        if (IsElevated()) Assert.Skip("Second bootstrapper acceptance requires an unelevated process.");
+        using var fixture = new LegacyReleasedFixture();
+        using var key = new TestSigningKey();
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.IPv6Any, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            var artifact = await BuildBridgeAsync(fixture, key);
+            var update = RunLegacyUpdaterAsync(fixture, key, artifact.LegacyBinaries, artifact.OuterZip, port);
+            await WaitForFileAsync(Path.Combine(fixture.StateDirectory, "legacy-restore-pending"));
+            var second = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            second.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+            second.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
+            using var secondary = Process.Start(second)
+                ?? throw new InvalidOperationException("Cannot start secondary bootstrapper.");
+            fixture.Track(secondary);
+            await secondary.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.NotEqual(0, secondary.ExitCode);
+            Assert.Equal(0, await update);
+            var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RolledBack");
+            AssertLegacyHashes(fixture, artifact.LegacyBinaries);
+            if (outcome.LegacyProcessId > 0) await StopProcessAsync(outcome.LegacyProcessId.Value);
+        }
+        finally
+        {
+            listener.Stop();
+            TrackRootProcesses(fixture);
+        }
+    }
+
+    private static async Task WaitForFileAsync(string path)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(120);
+        while (!File.Exists(path))
+        {
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Restore pending marker was not created.");
+            await Task.Delay(10);
+        }
+    }
+
     private static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, TestSigningKey key,
         string legacy, string zip, int port)
     {

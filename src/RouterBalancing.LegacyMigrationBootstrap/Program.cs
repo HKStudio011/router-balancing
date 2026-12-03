@@ -35,6 +35,13 @@ var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_D
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 var orchestrator = new LegacyMigrationOrchestrator(AppContext.BaseDirectory, stateDirectory,
     new SystemMigrationProcessRunner(), new MigrationOutcomeStore(stateDirectory));
-using var migrationLock = await LegacyRestorePending.AcquireAfterRestoreAsync(
-    stateDirectory, TimeSpan.FromMinutes(15), CancellationToken.None);
-return await orchestrator.RunAsync(CancellationToken.None);
+try
+{
+    using var migrationLock = await LegacyRestorePending.AcquireAfterRestoreAsync(
+        stateDirectory, TimeSpan.FromMinutes(15), CancellationToken.None);
+    return await orchestrator.RunAsync(CancellationToken.None);
+}
+catch (TimeoutException ex)
+{
+    return await orchestrator.WriteRecoveryAsync(ex.Message, CancellationToken.None);
+}

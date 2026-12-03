@@ -158,7 +158,8 @@ public sealed class LegacyMigrationOrchestrator(
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
     }
 
-    private async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
+    /// <summary>Persist RecoveryRequired/fallback cho pending hoặc post-commit failure.</summary>
+    public async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
         string? releaseId = null, string? generationDirectory = null)
     {
         try

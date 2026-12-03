@@ -24,19 +24,12 @@ public static class LegacyRestorePending
     }
 
     /// <summary>Acquire theo acquire-check-release-wait, không giữ lock khi chờ watcher.</summary>
-    public static async Task<IDisposable> AcquireAfterRestoreAsync(string stateDirectory, TimeSpan timeout,
+    public static Task<IDisposable> AcquireAfterRestoreAsync(string stateDirectory, TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + timeout;
-        while (true)
-        {
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero) throw new TimeoutException("A legacy restore is still pending.");
-            var handle = LegacyMigrationLock.Acquire(remaining);
-            if (!IsPending(stateDirectory)) return handle;
-            handle.Dispose();
-            await WaitForClearAsync(stateDirectory, remaining, cancellationToken);
-        }
+        if (IsPending(stateDirectory)) throw new TimeoutException("A legacy restore is pending.");
+        // Secondary root bootstrapper phải exit nhanh thay vì giữ image bị restore overwrite.
+        return Task.FromResult(LegacyMigrationLock.Acquire(TimeSpan.Zero));
     }
 
     /// <summary>True khi restore watcher vẫn giữ quyền handoff.</summary>

@@ -117,6 +117,7 @@ finally
 static async Task<int> RunLegacyMigration(string[] args)
 {
     Process? owner = null;
+    OwnerOutputBuffer? ownerOutput = null;
     var stateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
     try
     {
@@ -155,12 +156,15 @@ static async Task<int> RunLegacyMigration(string[] args)
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
+            ownerOutput = new OwnerOutputBuffer(owner);
             var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
-            await MigrationOwnerHealth.WaitAsync(() =>
+            try
+            {
+                await MigrationOwnerHealth.WaitAsync(() =>
             {
                 if (owner is { HasExited: true })
                 {
-                    CaptureOwnerOutput(owner, stateDirectory);
+                    CaptureOwnerOutput(owner, ownerOutput, stateDirectory);
                     return true;
                 }
                 return owner is null;
@@ -174,6 +178,11 @@ static async Task<int> RunLegacyMigration(string[] args)
                 Directory.CreateDirectory(stateDirectory);
                 File.AppendAllText(Path.Combine(stateDirectory, "legacy-owner-health.log"), message + Environment.NewLine);
             });
+            }
+            finally
+            {
+                ownerOutput.Dispose();
+            }
         },
         _ => Task.CompletedTask,
         _ =>
@@ -190,7 +199,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                                 owner.Kill(entireProcessTree: true);
                                 if (!owner.WaitForExit(10_000))
                                     throw new TimeoutException("Owner process tree did not exit during rollback.");
-                                CaptureOwnerOutput(owner, stateDirectory);
+                                CaptureOwnerOutput(owner, ownerOutput, stateDirectory);
                             }
                         }
                         finally
@@ -236,13 +245,12 @@ static async Task<int> RunLegacyMigration(string[] args)
     }
 }
 
-static void CaptureOwnerOutput(Process owner, string stateDirectory)
+static void CaptureOwnerOutput(Process owner, OwnerOutputBuffer? output, string stateDirectory)
 {
     try
     {
         Directory.CreateDirectory(stateDirectory);
-        var content = $"ExitCode={owner.ExitCode}\nSTDOUT\n{owner.StandardOutput.ReadToEnd()}\n" +
-            $"STDERR\n{owner.StandardError.ReadToEnd()}";
+        var content = $"ExitCode={owner.ExitCode}\n{output?.Snapshot() ?? "Output unavailable"}";
         File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-startup.log"), content);
     }
     catch (Exception ex) when (ex is IOException or InvalidOperationException)
