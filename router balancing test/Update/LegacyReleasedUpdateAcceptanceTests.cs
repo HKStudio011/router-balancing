@@ -269,6 +269,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             AssertLegacyHashes(fixture, artifact.LegacyBinaries);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
                 fixture.InstallRoot, "Generations", "1.13.2-legacy", "Owner")));
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(
+                fixture.InstallRoot, "Generations", "1.13.2-legacy", "Keeper")));
             if (outcome.LegacyProcessId > 0) await StopProcessAsync(outcome.LegacyProcessId.Value);
         }
         finally { TrackRootProcesses(fixture); }
@@ -292,6 +294,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             AssertLegacyHashes(fixture, artifact.LegacyBinaries);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
                 fixture.InstallRoot, "Generations", "1.13.2-legacy", "Owner")));
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(
+                fixture.InstallRoot, "Generations", "1.13.2-legacy", "Keeper")));
             if (outcome.LegacyProcessId > 0) await StopProcessAsync(outcome.LegacyProcessId.Value);
         }
         finally
@@ -411,6 +415,33 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.Equal("1.13.2-legacy", committed.ReleaseId);
             await WaitForHealthAsync(port);
             await StopProcessAsync(committed.AppProcessId!.Value);
+        }
+        finally { TrackRootProcesses(fixture); }
+    }
+
+    [Fact(Explicit = true)]
+    public async Task OwnerStartupFailure_RetiresInitialKeeperAndOwner()
+    {
+        if (IsElevated()) Assert.Skip("Owner startup acceptance requires an unelevated process.");
+        using var fixture = new LegacyReleasedFixture();
+        using var key = new TestSigningKey();
+        try
+        {
+            var initial = await BuildInitialGenerationAsync(fixture, key);
+            var ownerExe = Path.Combine(initial.GenerationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
+            var ownerStart = fixture.CreateProcess(ownerExe);
+            ownerStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+            AddArguments(ownerStart, "--generation-dir", initial.GenerationDirectory,
+                "--package", initial.PackagePath, "--signature", initial.PackagePath + ".sig",
+                "--public-key", key.PublicKeyBase64, "--port", "-1");
+            using var owner = Process.Start(ownerStart)
+                ?? throw new InvalidOperationException("Cannot start Owner with invalid port.");
+            fixture.Track(owner);
+            await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.NotEqual(0, owner.ExitCode);
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(initial.GenerationDirectory, "Owner")));
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(initial.GenerationDirectory, "Keeper")));
         }
         finally { TrackRootProcesses(fixture); }
     }

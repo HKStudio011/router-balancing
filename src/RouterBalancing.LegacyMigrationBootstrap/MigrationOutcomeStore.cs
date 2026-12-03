@@ -21,7 +21,7 @@ public sealed class MigrationOutcomeStore(string stateDirectory)
         ArgumentNullException.ThrowIfNull(outcome);
         outcome.Validate();
         Directory.CreateDirectory(stateDirectory);
-        var temporary = _path + ".tmp";
+        var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(outcome, JsonOptions), cancellationToken);
         File.Move(temporary, _path, overwrite: true);
     }

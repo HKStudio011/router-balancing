@@ -16,7 +16,7 @@ public sealed class LegacyBridgePackageTests : IDisposable
         var keeper = CreatePayload("keeper", "RouterBalancing.Keeper.exe");
         var owner = CreatePayload("owner", "RouterBalancing.SocketOwner.exe");
         var bootstrapper = Path.Combine(_root, "bootstrapper");
-        var legacy = CreateLegacyBackup();
+        var legacy = await CreateLegacyBackup();
         Directory.CreateDirectory(bootstrapper);
         File.WriteAllText(Path.Combine(bootstrapper, "router-balancing.exe"), "single-file-bootstrapper");
         File.WriteAllText(Path.Combine(bootstrapper, "RouterBalancing.Contracts.pdb"), "symbols-not-payload");
@@ -89,7 +89,7 @@ public sealed class LegacyBridgePackageTests : IDisposable
             var result = await RunPowerShell(["-ReleaseId", "1.13.2", "-PackageId", "v1.13.2",
                 "-OutputRoot", Path.Combine(_root, "output"), "-AppSource", app,
                 "-KeeperSource", keeper, "-OwnerSource", owner,
-                "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", CreateLegacyBackup()]);
+                "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", await CreateLegacyBackup()]);
 
             Assert.NotEqual(0, result.ExitCode);
             Assert.Contains("managed", result.Error, StringComparison.OrdinalIgnoreCase);
@@ -99,6 +99,45 @@ public sealed class LegacyBridgePackageTests : IDisposable
         {
             Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", null);
         }
+    }
+
+    [Fact]
+    public async Task PublishLegacyBackup_MissingOrWrongFileVersion_IsRejected()
+    {
+        var app = CreatePayload("app", "router-balancing.exe");
+        var keeper = CreatePayload("keeper", "RouterBalancing.Keeper.exe");
+        var owner = CreatePayload("owner", "RouterBalancing.SocketOwner.exe");
+        var bootstrapper = Path.Combine(_root, "bootstrapper");
+        Directory.CreateDirectory(bootstrapper);
+        File.WriteAllText(Path.Combine(bootstrapper, "router-balancing.exe"), "bootstrapper");
+        using var key = ECDsa.Create();
+        Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", Convert.ToBase64String(key.ExportPkcs8PrivateKey()));
+        try
+        {
+            var result = await RunPowerShell(["-ReleaseId", "1.13.2", "-PackageId", "v1.13.2",
+                "-OutputRoot", Path.Combine(_root, "output"), "-AppSource", app,
+                "-KeeperSource", keeper, "-OwnerSource", owner,
+                "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", CreateLegacyBackupWithoutVersion()]);
+
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("1.12.4.0", result.Error, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", null);
+        }
+    }
+
+    private string CreateLegacyBackupWithoutVersion()
+    {
+        var path = Path.Combine(_root, "legacy-without-version");
+        Directory.CreateDirectory(path);
+        foreach (var file in new[] { "router-balancing.exe", "router-balancing.deps.json",
+            "router-balancing.runtimeconfig.json", "hostfxr.dll" })
+        {
+            File.WriteAllText(Path.Combine(path, file), file);
+        }
+        return path;
     }
 
     private string CreatePayload(string name, string executable)
@@ -111,11 +150,13 @@ public sealed class LegacyBridgePackageTests : IDisposable
         return path;
     }
 
-    private string CreateLegacyBackup()
+    private async Task<string> CreateLegacyBackup()
     {
         var path = Path.Combine(_root, "legacy");
         Directory.CreateDirectory(path);
-        foreach (var file in new[] { "router-balancing.exe", "router-balancing.deps.json",
+        var released = await LegacyReleasedFixture.EnsureReleasedV1124Async();
+        File.Copy(Path.Combine(released, "router-balancing.exe"), Path.Combine(path, "router-balancing.exe"));
+        foreach (var file in new[] { "router-balancing.deps.json",
             "router-balancing.runtimeconfig.json", "hostfxr.dll" })
         {
             File.WriteAllText(Path.Combine(path, file), "legacy-" + file);

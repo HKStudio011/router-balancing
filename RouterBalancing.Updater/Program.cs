@@ -132,7 +132,8 @@ static async Task<int> RunLegacyMigration(string[] args)
             ? state : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
         var packageDirectory = Path.Combine(Directory.GetParent(generationDirectory)!.FullName, "packages");
         Directory.CreateDirectory(packageDirectory);
-        var durableZip = Path.Combine(packageDirectory, Required("--release-id") + ".zip");
+        var releaseId = Required("--release-id");
+        var durableZip = Path.Combine(packageDirectory, releaseId + ".zip");
         var durableSignature = durableZip + ".sig";
         File.Copy(package, durableZip, overwrite: true);
         File.Copy(signature, durableSignature, overwrite: true);
@@ -151,17 +152,13 @@ static async Task<int> RunLegacyMigration(string[] args)
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
-            using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
-            for (var attempt = 0; attempt < 300; attempt++)
+            var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
+            await MigrationOwnerHealth.WaitAsync(() => owner is null || owner.HasExited, async () =>
             {
-                try
-                {
-                    if ((await client.GetAsync("/health")).IsSuccessStatusCode) return;
-                }
-                catch (HttpRequestException) { }
-                await Task.Delay(100);
-            }
-            throw new InvalidOperationException("Owner did not become healthy during migration.");
+                var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
+                using var client = new OwnerControlGrpcClient(connection);
+                return await client.GetStatusAsync();
+            }, releaseId, TimeSpan.FromSeconds(30));
         },
         _ => Task.CompletedTask,
         _ =>
@@ -169,7 +166,12 @@ static async Task<int> RunLegacyMigration(string[] args)
             LegacyMigrationRollback.Execute(arguments.DeferLegacyRestore,
                 () =>
                 {
-                    owner?.Kill(entireProcessTree: true);
+                    if (owner is { HasExited: false })
+                    {
+                        owner.Kill(entireProcessTree: true);
+                        if (!owner.WaitForExit(10_000))
+                            throw new TimeoutException("Owner process tree did not exit during rollback.");
+                    }
                     File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
                     File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
                 },

@@ -22,6 +22,7 @@ if (!ownerCreated)
     return 1;
 }
 
+GenerationProcessHandle? initialKeeper = null;
 try
 {
     var values = ParseArguments(args);
@@ -40,8 +41,8 @@ try
     var generationId = Guid.NewGuid();
     var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
         initializeStorage: true, releaseId: releaseId);
-    var process = await GenerationProcessSupervisor.StartAsync(launch);
-    processes.Register(process);
+    initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
+    processes.Register(initialKeeper);
     await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
         launch.ReleaseId, launch.ProcessStartedUtcTicks);
     var coordinator = new GenerationHandoffCoordinator(registry,
@@ -84,6 +85,11 @@ try
 }
 catch (Exception ex)
 {
+    if (initialKeeper is not null)
+    {
+        try { await initialKeeper.StopIfIdentityMatchesAsync(); }
+        catch (Exception cleanupException) { Console.Error.WriteLine($"Initial Keeper cleanup failed: {cleanupException.Message}"); }
+    }
     Console.Error.WriteLine($"Socket Owner startup failed: {ex.Message}");
     return 1;
 }

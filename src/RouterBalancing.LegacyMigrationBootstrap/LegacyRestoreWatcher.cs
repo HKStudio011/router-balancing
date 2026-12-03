@@ -10,7 +10,7 @@ public sealed class LegacyRestoreWatcher(
     MigrationOutcomeStore outcomeStore)
 {
     /// <summary>Launch restore copy và trả PID watcher; outcome RolledBack do watcher ghi sau restore.</summary>
-    public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string releaseId,
+    public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string? releaseId,
         IMigrationProcessRunner processRunner, CancellationToken cancellationToken)
     {
         var restoreDirectory = Path.Combine(stateDirectory, "restore");
@@ -28,12 +28,10 @@ public sealed class LegacyRestoreWatcher(
             UseShellExecute = false,
         };
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
-        foreach (var argument in new[] { "--restore", "--install-root", installRoot,
-            "--state-directory", stateDirectory, "--release-id", releaseId,
-            "--parent-pid", Environment.ProcessId.ToString() })
-        {
-            start.ArgumentList.Add(argument);
-        }
+        var arguments = new List<string> { "--restore", "--install-root", installRoot,
+            "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString() };
+        if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         var watcherPid = await processRunner.StartAsync(start, cancellationToken);
         await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
             $"WatcherStarted={watcherPid}\n", cancellationToken);
@@ -41,7 +39,7 @@ public sealed class LegacyRestoreWatcher(
     }
 
     /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
-    public async Task<int> RunAsync(int parentProcessId, string releaseId, CancellationToken cancellationToken)
+    public async Task<int> RunAsync(int parentProcessId, string? releaseId, CancellationToken cancellationToken)
     {
         var logPath = Path.Combine(stateDirectory, "legacy-restore.log");
         try
@@ -73,7 +71,7 @@ public sealed class LegacyRestoreWatcher(
             {
                 State = MigrationOutcomeState.RolledBack,
                 ReleaseId = releaseId,
-                GenerationDirectory = Path.Combine(installRoot, "Generations", releaseId),
+                GenerationDirectory = releaseId is null ? null : Path.Combine(installRoot, "Generations", releaseId),
                 LegacyProcessId = legacyPid,
                 Error = "Migration failed before commit; released v1.12.4 was restored.",
                 ProcessExitCode = 0,
@@ -83,15 +81,30 @@ public sealed class LegacyRestoreWatcher(
         catch (Exception ex)
         {
             await File.AppendAllTextAsync(logPath, $"Error={ex.Message}\n", CancellationToken.None);
+            return await WriteRecoveryAsync(releaseId, ex, cancellationToken);
+        }
+    }
+
+    private async Task<int> WriteRecoveryAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
+    {
+        try
+        {
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.RecoveryRequired,
                 ReleaseId = releaseId,
-                GenerationDirectory = Path.Combine(installRoot, "Generations", releaseId),
-                Error = ex.Message,
+                GenerationDirectory = releaseId is null ? null : Path.Combine(installRoot, "Generations", releaseId),
+                Error = exception.Message,
                 ProcessExitCode = 1,
             }, cancellationToken);
-            return 1;
         }
+        catch (Exception storeException)
+        {
+            Directory.CreateDirectory(stateDirectory);
+            await File.WriteAllTextAsync(Path.Combine(stateDirectory, "legacy-bootstrap-recovery.log"),
+                $"RecoveryRequired\nReleaseId={releaseId}\nError={exception.Message}\nOutcomePersistenceError={storeException.Message}",
+                CancellationToken.None);
+        }
+        return 1;
     }
 }

@@ -46,47 +46,51 @@ public sealed class LegacyMigrationOrchestrator(
 
     private async Task<int> MigrateAsync(CancellationToken cancellationToken)
     {
-        var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
-        var metadata = LegacyMigrationMetadata.Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
-        var package = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, metadata.PackagePath);
-        var signature = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, metadata.SignaturePath);
-        var generationsRoot = Path.Combine(_installRoot, "Generations");
-        var generation = GenerationBundleManifestLoader.SafePayloadPath(generationsRoot, metadata.ReleaseId);
-        var updater = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, "App/RouterBalancing.Updater.exe");
-#if DEBUG
-        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
-            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
-#else
-        var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
-#endif
-
-        var stage = CreateStartInfo(updater);
-        AddArguments(stage, "--generation", "--zip", package, "--signature", signature,
-            "--public-key", publicKey, "--release-id", metadata.ReleaseId,
-            "--staging-root", Path.Combine(generationsRoot, "staging"),
-            "--generations-root", generationsRoot);
+        LegacyMigrationMetadata? metadata = null;
+        string? releaseId = null;
+        var generation = string.Empty;
         try
         {
+            var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
+            metadata = LegacyMigrationMetadata.Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
+            releaseId = metadata.ReleaseId;
+            var package = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, metadata.PackagePath);
+            var signature = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, metadata.SignaturePath);
+            var generationsRoot = Path.Combine(_installRoot, "Generations");
+            generation = GenerationBundleManifestLoader.SafePayloadPath(generationsRoot, releaseId);
+            var updater = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, "App/RouterBalancing.Updater.exe");
+#if DEBUG
+            var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+                is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
+            var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
+
+            var stage = CreateStartInfo(updater);
+            AddArguments(stage, "--generation", "--zip", package, "--signature", signature,
+                "--public-key", publicKey, "--release-id", releaseId,
+                "--staging-root", Path.Combine(generationsRoot, "staging"),
+                "--generations-root", generationsRoot);
             await RunCheckedAsync(stage, cancellationToken);
 
             var migrate = CreateStartInfo(updater);
-        var port = Environment.GetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT")
-            is { Length: > 0 } overridePort ? overridePort : "5280";
-        AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
-            "--generation-dir", generation, "--package", package, "--signature", signature,
-            "--public-key", publicKey, "--release-id", metadata.ReleaseId, "--port", port,
-            "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
-                generation, "Owner/RouterBalancing.SocketOwner.exe"),
-            "--state-directory", _stateDirectory, "--defer-legacy-restore");
+            var port = Environment.GetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT")
+                is { Length: > 0 } overridePort ? overridePort : "5280";
+            AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
+                "--generation-dir", generation, "--package", package, "--signature", signature,
+                "--public-key", publicKey, "--release-id", releaseId, "--port", port,
+                "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
+                    generation, "Owner/RouterBalancing.SocketOwner.exe"),
+                "--state-directory", _stateDirectory, "--defer-legacy-restore");
             await RunCheckedAsync(migrate, cancellationToken);
         }
         catch (Exception ex)
         {
             await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
-                $"ReleaseId={metadata.ReleaseId}\nError={ex.Message}", cancellationToken);
-            // Restore outcome do watcher ghi sau khi hashes thật được khôi phục.
+                $"ReleaseId={releaseId ?? "unknown"}\nError={ex.Message}", cancellationToken);
+            // Mọi lỗi sau quyết định migrate và trước commit đều đi qua restore boundary.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
-                metadata.ReleaseId, processRunner, cancellationToken);
+                releaseId, processRunner, cancellationToken);
             return 1;
         }
 
@@ -99,7 +103,7 @@ public sealed class LegacyMigrationOrchestrator(
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.Committed,
-                ReleaseId = metadata.ReleaseId,
+                ReleaseId = metadata!.ReleaseId,
                 GenerationDirectory = generation,
                 AppProcessId = appPid,
                 ProcessExitCode = 0,
@@ -112,7 +116,7 @@ public sealed class LegacyMigrationOrchestrator(
                 $"Error={ex.Message}\n", CancellationToken.None);
             // Commit đã xảy ra: giữ Owner/generation, chỉ báo recovery cho stable launch retry.
             return await WriteRecoveryAsync(ex.Message, cancellationToken,
-                metadata.ReleaseId, generation);
+                metadata!.ReleaseId, generation);
         }
     }
 

@@ -132,7 +132,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
-    public async Task Migrate_InvalidMetadata_DoesNotStartAnyProcess()
+    public async Task Migrate_InvalidMetadata_LaunchesRestore()
     {
         Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
         File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), """
@@ -151,8 +151,10 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
 
         Assert.NotEqual(0, exit);
         Assert.Empty(runner.RunCommands);
-        Assert.Empty(runner.StartCommands);
-        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+        var watcher = Assert.Single(runner.StartCommands);
+        Assert.Contains("--restore", watcher.Arguments);
+        Assert.True(File.Exists(watcher.FileName));
+        Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
     }
 
     [Fact]
@@ -246,6 +248,21 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
                 child.Dispose();
             }
         }
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_OutcomeStoreFailure_WritesRecoveryFallback()
+    {
+        WriteBackupManifest();
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-result.json"));
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.2-legacy", CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        var fallback = File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
+        Assert.Contains("RecoveryRequired", fallback);
     }
 
     [Fact]
@@ -356,6 +373,22 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
             files,
             allowedRootCollisions = new[] { "router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll" },
         }));
+    }
+
+    [Fact]
+    public async Task Migrate_MissingMetadata_LaunchesRestoreWithoutReleaseIdentity()
+    {
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        var watcher = Assert.Single(runner.StartCommands);
+        Assert.Contains("--restore", watcher.Arguments);
+        Assert.DoesNotContain("--release-id", watcher.Arguments);
+        Assert.True(File.Exists(watcher.FileName));
     }
 
     private void WriteMetadata()

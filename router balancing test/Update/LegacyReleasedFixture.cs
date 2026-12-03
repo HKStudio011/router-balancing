@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
 
@@ -93,6 +95,42 @@ internal sealed class LegacyReleasedFixture : IDisposable
                 Thread.Sleep(250);
             }
         }
+    }
+
+    internal static async Task<string> EnsureReleasedV1124Async()
+    {
+        var cache = Path.Combine(Path.GetTempPath(), "rb-released-assets");
+        Directory.CreateDirectory(cache);
+        var zip = Path.Combine(cache, "router-balancing-v1.12.4-win.zip");
+        var signature = zip + ".sig";
+        if (!File.Exists(zip) || !File.Exists(signature))
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = "gh",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var argument in new[] { "release", "download", "v1.12.4", "--repo", "HKStudio011/router-balancing",
+                "--pattern", "router-balancing-v1.12.4-win.zip*", "--dir", cache })
+            {
+                start.ArgumentList.Add(argument);
+            }
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start gh.");
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"Released fixture download failed: {await process.StandardError.ReadToEndAsync()}");
+        }
+        if (!PackageSignatureVerifier.Verify(zip, signature, PackageSignatureVerifier.ReleasePublicKeyBase64))
+            throw new InvalidDataException("Released v1.12.4 fixture signature is invalid.");
+        var extracted = Path.Combine(cache, "v1.12.4");
+        if (!File.Exists(Path.Combine(extracted, "router-balancing.exe")))
+        {
+            if (Directory.Exists(extracted)) Directory.Delete(extracted, recursive: true);
+            ZipFile.ExtractToDirectory(zip, extracted);
+        }
+        return extracted;
     }
 
     private static string EnsureTemporaryRoot(string path)

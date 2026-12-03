@@ -32,8 +32,8 @@ try {
     $legacy = [System.IO.Path]::GetFullPath($LegacyBackupSource)
     $legacyExe = Join-Path $legacy "router-balancing.exe"
     $legacyVersion = (Get-Item -LiteralPath $legacyExe).VersionInfo.FileVersion
-    if ($legacyVersion -and $legacyVersion -ne "1.12.4.0") {
-        throw "Legacy backup must come from released v1.12.4."
+    if ($legacyVersion -ne "1.12.4.0") {
+        throw "Legacy backup must have exact FileVersion 1.12.4.0."
     }
 
     $nestedRoot = Join-Path $root "nested"
@@ -101,10 +101,14 @@ try {
             length = (Get-Item -LiteralPath $source).Length
         }
     }
-    $outerRootFiles = @("router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll")
-    $collisions = @($outerRootFiles | Where-Object { Test-Path -LiteralPath (Join-Path $legacy $_) -PathType Leaf })
-    if ($collisions.Count -ne $outerRootFiles.Count) {
-        throw "Every bootstrapper root collision must have a released v1.12.4 backup."
+    $outerRootFiles = @("router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll",
+        "LegacyRecovery.ps1", "LegacyRecovery.cmd")
+    $legacyRootFiles = @(Get-ChildItem -LiteralPath $legacy -File | ForEach-Object Name)
+    $collisions = @($outerRootFiles | Where-Object { $legacyRootFiles -contains $_ })
+    $unexpectedCollisions = @($collisions | Where-Object {
+        -not (Test-Path -LiteralPath (Join-Path $backup $_) -PathType Leaf) })
+    if ($unexpectedCollisions.Count -gt 0) {
+        throw "Every legacy root collision must have an authenticated backup: $unexpectedCollisions"
     }
     [ordered]@{
         sourceVersion = "1.12.4.0"

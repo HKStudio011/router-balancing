@@ -172,7 +172,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path "legacy-download" -Force | Out-Null
           gh release download v1.12.4 --repo ${{ github.repository }} `
-            --pattern router-balancing-v1.12.4-win.zip --dir "legacy-download"
+            --pattern "router-balancing-v1.12.4-win.zip*" --dir "legacy-download"
+          & scripts/Verify-ReleaseSignature.ps1 `
+            -PackagePath "legacy-download/router-balancing-v1.12.4-win.zip" `
+            -SignaturePath "legacy-download/router-balancing-v1.12.4-win.zip.sig"
+          if ($LASTEXITCODE -ne 0) { throw "Released v1.12.4 signature verification failed." }
           Expand-Archive -LiteralPath "legacy-download/router-balancing-v1.12.4-win.zip" `
             -DestinationPath "${{ env.LEGACY_BACKUP_DIR }}"
 

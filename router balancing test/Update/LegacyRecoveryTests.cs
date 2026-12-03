@@ -127,6 +127,60 @@ public sealed class LegacyRecoveryTests : IDisposable
         return new PowerShellResult(process.ExitCode, await output, await error);
     }
 
+    [Fact]
+    public async Task RecoveryScript_OutcomePersistenceFailure_WritesRecoveryFallback()
+    {
+        WriteBackupManifest();
+        Directory.CreateDirectory(Path.Combine(_state, "legacy-recovery-result.json"));
+
+        var result = await RunRecovery();
+
+        Assert.NotEqual(0, result.ExitCode);
+        var fallback = File.ReadAllText(Path.Combine(_state, "legacy-recovery-fallback.log"));
+        Assert.Contains("RecoveryRequired", fallback);
+    }
+
+    [Fact]
+    public async Task ReleaseSignatureVerifier_ValidSignaturePassesAndTamperFails()
+    {
+        using var key = new TestSigningKey();
+        var package = CreatePackage(includeBridge: true);
+        var signature = package + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(package)));
+        var valid = await RunReleaseSignatureVerifier(package, signature, key.PublicKeyBase64);
+        Assert.True(valid.ExitCode == 0, valid.Error);
+
+        File.AppendAllText(package, "tamper");
+        var invalid = await RunReleaseSignatureVerifier(package, signature, key.PublicKeyBase64);
+        Assert.NotEqual(0, invalid.ExitCode);
+    }
+
+    private async Task<PowerShellResult> RunReleaseSignatureVerifier(string zip, string signature, string publicKey)
+    {
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "Verify-ReleaseSignature.ps1"));
+        var start = new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-File");
+        start.ArgumentList.Add(script);
+        start.ArgumentList.Add("-PackagePath");
+        start.ArgumentList.Add(zip);
+        start.ArgumentList.Add("-SignaturePath");
+        start.ArgumentList.Add(signature);
+        start.ArgumentList.Add("-PublicKeyBase64");
+        start.ArgumentList.Add(publicKey);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start pwsh.");
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return new PowerShellResult(process.ExitCode, await output, await error);
+    }
+
     private async Task<PowerShellResult> RunRecovery()
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "LegacyRecovery.ps1"));

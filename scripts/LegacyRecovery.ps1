@@ -66,6 +66,13 @@ try {
     exit 0
 }
 catch {
-    Write-RecoveryOutcome -State "RecoveryRequired" -ErrorMessage $_.Exception.Message -LegacyProcessId $null
+    $failure = $_.Exception.Message
+    try {
+        Write-RecoveryOutcome -State "RecoveryRequired" -ErrorMessage $failure -LegacyProcessId $null
+    }
+    catch {
+        "RecoveryRequired`nError=$failure`nOutcomePersistenceError=$($_.Exception.Message)" |
+            Set-Content -LiteralPath (Join-Path $StateDirectory "legacy-recovery-fallback.log") -Encoding utf8
+    }
     exit 1
 }

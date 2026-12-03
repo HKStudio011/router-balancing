@@ -53,6 +53,7 @@ public sealed class OwnerControlGrpcTests
                 var error = await Assert.ThrowsAsync<RpcException>(() => ui.PrepareHandoffAsync(
                     new PrepareHandoffRequest()));
 
+                Assert.Equal("current", uiStatus.ReleaseId);
                 Assert.True(uiStatus.DispatchAllowed);
                 Assert.True(updaterStatus.DispatchAllowed);
                 Assert.Equal(StatusCode.PermissionDenied, error.StatusCode);

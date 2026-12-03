@@ -99,6 +99,12 @@ public sealed class ReleaseWorkflowTests
         Assert.Contains("LegacyMigration/package.zip.sig", workflow);
         Assert.Contains("LegacyBackup/v1.12.4/manifest.json", workflow);
         Assert.Contains("router-balancing.runtimeconfig.json", workflow);
+        Assert.Contains("router-balancing-v1.12.4-win.zip.sig", workflow);
+        Assert.Contains("scripts/Verify-ReleaseSignature.ps1", workflow);
+        var verifyBackup = workflow.IndexOf("Verify-ReleaseSignature.ps1", StringComparison.Ordinal);
+        var extractBackup = workflow.IndexOf("Expand-Archive", StringComparison.Ordinal);
+        Assert.True(verifyBackup >= 0 && verifyBackup < extractBackup,
+            "Released v1.12.4 signature must be verified before extraction.");
 
         var bridge = workflow.IndexOf("- name: Build legacy bridge package", StringComparison.Ordinal);
         var package = workflow.IndexOf("- name: Package zip", StringComparison.Ordinal);
