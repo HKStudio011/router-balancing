@@ -21,7 +21,13 @@ public sealed class OwnerOutputBufferTests
         using var buffer = new OwnerOutputBuffer(process);
         while (!process.HasExited) await Task.Delay(50);
 
-        var snapshot = buffer.Snapshot();
+        var snapshot = string.Empty;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            snapshot = buffer.Snapshot();
+            if (snapshot.Contains("parent-done", StringComparison.Ordinal)) break;
+            await Task.Delay(50);
+        }
         Assert.Contains("parent-done", snapshot);
     }
 }
