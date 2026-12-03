@@ -45,6 +45,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             if (File.Exists(updaterLog)) failureDetails += "\n" + await File.ReadAllTextAsync(updaterLog);
             var healthLog = Path.Combine(fixture.StateDirectory, "legacy-owner-health.log");
             if (File.Exists(healthLog)) failureDetails += "\n" + await File.ReadAllTextAsync(healthLog);
+            var ownerStartupLog = Path.Combine(fixture.StateDirectory, "legacy-owner-startup.log");
+            if (File.Exists(ownerStartupLog)) failureDetails += "\n" + await File.ReadAllTextAsync(ownerStartupLog);
             Assert.True(committed.State == "Committed", failureDetails);
             Assert.Equal("1.13.2-legacy", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);

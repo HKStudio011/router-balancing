@@ -14,7 +14,7 @@ if (args is ["--restore", ..])
     var watcher = new LegacyRestoreWatcher(Required("--install-root"), restoreState,
         new SystemMigrationProcessRunner(), new MigrationOutcomeStore(restoreState));
     using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
-    await LegacyRestorePending.WaitForClearAsync(restoreState, TimeSpan.FromMinutes(15), CancellationToken.None);
+    // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
     return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
         values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
         CancellationToken.None);

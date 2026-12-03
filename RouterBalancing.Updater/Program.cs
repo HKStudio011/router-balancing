@@ -150,11 +150,21 @@ static async Task<int> RunLegacyMigration(string[] args)
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
             var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
-            await MigrationOwnerHealth.WaitAsync(() => owner is null || owner.HasExited, async () =>
+            await MigrationOwnerHealth.WaitAsync(() =>
+            {
+                if (owner is { HasExited: true })
+                {
+                    CaptureOwnerOutput(owner, stateDirectory);
+                    return true;
+                }
+                return owner is null;
+            }, async () =>
             {
                 var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
                 using var client = new OwnerControlGrpcClient(connection);
@@ -180,6 +190,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                                 owner.Kill(entireProcessTree: true);
                                 if (!owner.WaitForExit(10_000))
                                     throw new TimeoutException("Owner process tree did not exit during rollback.");
+                                CaptureOwnerOutput(owner, stateDirectory);
                             }
                         }
                         finally
@@ -222,6 +233,21 @@ static async Task<int> RunLegacyMigration(string[] args)
         }
         Console.Error.WriteLine($"Legacy migration failed: {ex.Message}");
         return 1;
+    }
+}
+
+static void CaptureOwnerOutput(Process owner, string stateDirectory)
+{
+    try
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var content = $"ExitCode={owner.ExitCode}\nSTDOUT\n{owner.StandardOutput.ReadToEnd()}\n" +
+            $"STDERR\n{owner.StandardError.ReadToEnd()}";
+        File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-startup.log"), content);
+    }
+    catch (Exception ex) when (ex is IOException or InvalidOperationException)
+    {
+        // Owner process/output có thể đã đóng; cleanup outcome vẫn được ưu tiên.
     }
 }
 
