@@ -16,6 +16,7 @@ public sealed class LegacyMigrationOrchestrator(
     /// <summary>Ưu tiên committed launch record; chỉ migrate khi chưa có generation committed.</summary>
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
+        Directory.CreateDirectory(_stateDirectory);
         try
         {
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
@@ -84,10 +85,9 @@ public sealed class LegacyMigrationOrchestrator(
                 "--state-directory", _stateDirectory, "--defer-legacy-restore");
             await RunCheckedAsync(migrate, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not LegacyOwnerCleanupFailedException)
         {
-            await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
-                $"ReleaseId={releaseId ?? "unknown"}\nError={ex.Message}", cancellationToken);
+            await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
             // Mọi lỗi sau quyết định migrate và trước commit đều đi qua restore boundary.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
                 releaseId, processRunner, cancellationToken);
@@ -120,9 +120,24 @@ public sealed class LegacyMigrationOrchestrator(
         }
     }
 
+    private async Task TryWritePrefailureAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
+                $"ReleaseId={releaseId ?? "unknown"}\nError={exception.Message}", cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Diagnostics không được chặn restore watcher sau metadata/path failure.
+            Console.Error.WriteLine($"Cannot write migration pre-failure log: {ex.Message}");
+        }
+    }
+
     private async Task RunCheckedAsync(ProcessStartInfo start, CancellationToken cancellationToken)
     {
         var exit = await processRunner.RunAsync(start, cancellationToken);
+        if (exit == 2) throw new LegacyOwnerCleanupFailedException("Owner/candidate cleanup was not confirmed.");
         if (exit != 0) throw new InvalidOperationException($"Migration process failed with exit code {exit}.");
     }
 

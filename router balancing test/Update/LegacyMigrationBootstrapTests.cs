@@ -279,6 +279,37 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_CleanupFailure_DoesNotLaunchRestoreOrReportRolledBack()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner();
+        runner.RunExitCodes = new Queue<int>([2]);
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        Assert.Empty(runner.StartCommands);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Migrate_MissingMetadataAndStateDirectory_StillLaunchesRestore()
+    {
+        Directory.Delete(_state, recursive: true);
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.NotEqual(0, exit);
+        var watcher = Assert.Single(runner.StartCommands);
+        Assert.Contains("--restore", watcher.Arguments);
+    }
+
+    [Fact]
     public async Task Migrate_StageFailure_LaunchesCopiedRestoreWatcher()
     {
         WriteMetadata();

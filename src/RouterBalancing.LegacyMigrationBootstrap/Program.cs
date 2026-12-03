@@ -14,6 +14,7 @@ if (args is ["--restore", ..])
     var watcher = new LegacyRestoreWatcher(Required("--install-root"), restoreState,
         new SystemMigrationProcessRunner(), new MigrationOutcomeStore(restoreState));
     using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
+    await LegacyRestorePending.WaitForClearAsync(restoreState, TimeSpan.FromMinutes(15), CancellationToken.None);
     return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
         values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
         CancellationToken.None);
@@ -25,4 +26,5 @@ var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_D
 var orchestrator = new LegacyMigrationOrchestrator(AppContext.BaseDirectory, stateDirectory,
     new SystemMigrationProcessRunner(), new MigrationOutcomeStore(stateDirectory));
 using var migrationLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
+await LegacyRestorePending.WaitForClearAsync(stateDirectory, TimeSpan.FromMinutes(15), CancellationToken.None);
 return await orchestrator.RunAsync(CancellationToken.None);

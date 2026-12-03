@@ -167,30 +167,58 @@ static async Task<int> RunLegacyMigration(string[] args)
         _ => Task.CompletedTask,
         _ =>
         {
-            LegacyMigrationRollback.Execute(arguments.DeferLegacyRestore,
-                () =>
-                {
-                    if (owner is { HasExited: false })
+            try
+            {
+                LegacyMigrationRollback.Execute(arguments.DeferLegacyRestore,
+                    () =>
                     {
-                        owner.Kill(entireProcessTree: true);
-                        if (!owner.WaitForExit(10_000))
-                            throw new TimeoutException("Owner process tree did not exit during rollback.");
-                    }
-                    File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
-                    File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
-                },
-                () => Process.Start(new ProcessStartInfo
-                {
-                    FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
-                    WorkingDirectory = legacyDirectory,
-                    UseShellExecute = true,
-                }));
+                        try
+                        {
+                            if (owner is { HasExited: false })
+                            {
+                                owner.Kill(entireProcessTree: true);
+                                if (!owner.WaitForExit(10_000))
+                                    throw new TimeoutException("Owner process tree did not exit during rollback.");
+                            }
+                        }
+                        finally
+                        {
+                            File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
+                            File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
+                        }
+                    },
+                    () => Process.Start(new ProcessStartInfo
+                    {
+                        FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
+                        WorkingDirectory = legacyDirectory,
+                        UseShellExecute = true,
+                    }));
+            }
+            catch (Exception ex)
+            {
+                throw new OwnerCleanupFailedException("Owner/candidate cleanup failed.", ex);
+            }
             return Task.CompletedTask;
         }));
         return 0;
     }
     catch (Exception ex)
     {
+        if (owner?.ExitCode == 3 || ex is OwnerCleanupFailedException)
+        {
+            try
+            {
+                Directory.CreateDirectory(stateDirectory);
+                File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-cleanup-required.json"),
+                    $"Owner/candidate cleanup is not confirmed: {ex.Message}");
+            }
+            catch (IOException)
+            {
+                // Cleanup failure vẫn phải trả exit 2; không biến log failure thành RolledBack.
+            }
+            Console.Error.WriteLine($"Legacy migration cleanup failed: {ex.Message}");
+            return 2;
+        }
         Console.Error.WriteLine($"Legacy migration failed: {ex.Message}");
         return 1;
     }

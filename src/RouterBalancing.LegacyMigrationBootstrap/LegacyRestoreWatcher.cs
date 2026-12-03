@@ -32,10 +32,19 @@ public sealed class LegacyRestoreWatcher(
             "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString() };
         if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        var watcherPid = await processRunner.StartAsync(start, cancellationToken);
-        await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
-            $"WatcherStarted={watcherPid}\n", cancellationToken);
-        return watcherPid;
+        await LegacyRestorePending.MarkAsync(stateDirectory, cancellationToken);
+        try
+        {
+            var watcherPid = await processRunner.StartAsync(start, cancellationToken);
+            await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-restore.log"),
+                $"WatcherStarted={watcherPid}\n", cancellationToken);
+            return watcherPid;
+        }
+        catch
+        {
+            LegacyRestorePending.Complete(stateDirectory);
+            throw;
+        }
     }
 
     /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
@@ -82,6 +91,10 @@ public sealed class LegacyRestoreWatcher(
         {
             await File.AppendAllTextAsync(logPath, $"Error={ex.Message}\n", CancellationToken.None);
             return await WriteRecoveryAsync(releaseId, ex, cancellationToken);
+        }
+        finally
+        {
+            LegacyRestorePending.Complete(stateDirectory);
         }
     }
 
