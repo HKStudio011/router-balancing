@@ -9,10 +9,10 @@ public sealed class MigrationOwnerHealthTests
     public async Task WaitAsync_ExpectedReleaseAndDispatchAllowed_Returns()
     {
         var status = await MigrationOwnerHealth.WaitAsync(() => false,
-            () => Task.FromResult(new GenerationStatus { ReleaseId = "1.13.0-legacy", DispatchAllowed = true }),
-            "1.13.0-legacy", TimeSpan.FromMilliseconds(100));
+            () => Task.FromResult(new GenerationStatus { ReleaseId = "1.13.2-legacy", DispatchAllowed = true }),
+            "1.13.2-legacy", TimeSpan.FromMilliseconds(100));
 
-        Assert.Equal("1.13.0-legacy", status.ReleaseId);
+        Assert.Equal("1.13.2-legacy", status.ReleaseId);
     }
 
     [Fact]
@@ -20,7 +20,7 @@ public sealed class MigrationOwnerHealthTests
     {
         await Assert.ThrowsAsync<InvalidOperationException>(() => MigrationOwnerHealth.WaitAsync(() => false,
             () => Task.FromResult(new GenerationStatus { ReleaseId = "other", DispatchAllowed = true }),
-            "1.13.0-legacy", TimeSpan.FromMilliseconds(100)));
+            "1.13.2-legacy", TimeSpan.FromMilliseconds(100)));
     }
 
     [Fact]
@@ -31,9 +31,9 @@ public sealed class MigrationOwnerHealthTests
             () =>
             {
                 calls++;
-                return Task.FromResult(new GenerationStatus { ReleaseId = "1.13.0-legacy", DispatchAllowed = true });
+                return Task.FromResult(new GenerationStatus { ReleaseId = "1.13.2-legacy", DispatchAllowed = true });
             },
-            "1.13.0-legacy", TimeSpan.FromMilliseconds(100)));
+            "1.13.2-legacy", TimeSpan.FromMilliseconds(100)));
         Assert.Equal(0, calls);
     }
 
@@ -47,9 +47,9 @@ public sealed class MigrationOwnerHealthTests
                 calls++;
                 return calls == 1
                     ? throw new InvalidDataException("Role is not ready")
-                    : Task.FromResult(new GenerationStatus { ReleaseId = "1.13.0-legacy", DispatchAllowed = true });
+                    : Task.FromResult(new GenerationStatus { ReleaseId = "1.13.2-legacy", DispatchAllowed = true });
             },
-            "1.13.0-legacy", TimeSpan.FromSeconds(1));
+            "1.13.2-legacy", TimeSpan.FromSeconds(1));
 
         Assert.True(status.DispatchAllowed);
         Assert.Equal(2, calls);

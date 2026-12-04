@@ -99,6 +99,6 @@
 
 - [X] T043 Tái hiện camelCase launch settings làm `Process.Start` nhận filename rỗng và invalid record bị thiếu validation; viết unit regression RED rồi implement parser case-insensitive/validation tới GREEN.
 - [X] T044 Thêm process smoke với camelCase record: stop Owner sau handoff và chứng minh App factory restart Owner bằng released binaries; ghi RED trước khi giữ fix GREEN.
-- [ ] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
+- [X] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
 - [ ] T046 Chạy full .NET suite, Windows Release build/FileVersion và production-signed release workflow; post-publish phải stop/restart Owner từ camelCase record trước khi mở `v1.13.2` full/latest.
 - [ ] T047 Chạy OCR Delegate re-review và Spec Kit convergence cho hotfix; ghi mọi giới hạn còn lại và xác nhận latest endpoint an toàn.
