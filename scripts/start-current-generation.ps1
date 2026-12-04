@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
-$recordPath = Join-Path $env:APPDATA "router-balancing/owner-launch.json"
+$stateDirectory = if ($env:ROUTER_BALANCING_DATA_DIRECTORY) { $env:ROUTER_BALANCING_DATA_DIRECTORY } else { Join-Path $env:APPDATA "router-balancing" }
+$recordPath = Join-Path $stateDirectory "owner-launch.json"
 if (-not (Test-Path -LiteralPath $recordPath)) { throw "Current generation manifest is missing." }
 $record = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
 $appDirectory = Join-Path $record.generationDirectory "App"

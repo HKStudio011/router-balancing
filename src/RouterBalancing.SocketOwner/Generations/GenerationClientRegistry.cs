@@ -8,9 +8,10 @@ namespace RouterBalancing.SocketOwner.Generations;
 /// <summary>Một generation đang được Owner dùng để phục vụ public requests.</summary>
 public sealed class GenerationClient : IDisposable
 {
-    internal GenerationClient(Guid id, GrpcChannel channel)
+    internal GenerationClient(Guid id, GrpcChannel channel, string? releaseId = null)
     {
         Id = id;
+        ReleaseId = releaseId ?? "current";
         Channel = channel;
         Requests = new KeeperRequestService.KeeperRequestServiceClient(channel);
         Control = new KeeperControlService.KeeperControlServiceClient(channel);
@@ -18,6 +19,9 @@ public sealed class GenerationClient : IDisposable
 
     /// <summary>Runtime generation identity.</summary>
     public Guid Id { get; }
+
+    /// <summary>Release identity dùng để xác minh migration Owner.</summary>
+    public string ReleaseId { get; }
 
     /// <summary>Channel riêng của generation.</summary>
     public GrpcChannel Channel { get; }
@@ -219,7 +223,7 @@ public sealed class GenerationClientRegistry : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var channel = KeeperChannelFactory.Create(pipeName, capability,
             capability is null ? null : generationId);
-        var candidate = new GenerationClient(generationId, channel);
+        var candidate = new GenerationClient(generationId, channel, releaseId);
         bool standalone;
         lock (_sync) standalone = _current is null;
         try

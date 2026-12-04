@@ -125,6 +125,70 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishScript_AdditionalPayload_IncludesEveryFileAndHash()
+    {
+        var app = Path.Combine(_root, "input-app");
+        var keeper = Path.Combine(_root, "input-keeper");
+        var additional = Path.Combine(_root, "additional");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(keeper);
+        Directory.CreateDirectory(Path.Combine(additional, "LegacyMigration"));
+        File.WriteAllText(Path.Combine(app, "router-balancing.exe"), "app");
+        File.WriteAllText(Path.Combine(keeper, "RouterBalancing.Keeper.exe"), "keeper");
+        File.WriteAllText(Path.Combine(additional, "router-balancing.exe"), "bootstrapper");
+        File.WriteAllText(Path.Combine(additional, "LegacyRecovery.cmd"), "recovery");
+        File.WriteAllText(Path.Combine(additional, "LegacyMigration", "package.zip"), "nested-zip");
+        File.WriteAllText(Path.Combine(additional, "LegacyMigration", "package.zip.sig"), "nested-signature");
+        var output = Path.Combine(_root, "published");
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "publish-generation.ps1"));
+
+        var exit = await RunPowerShell(script, ["-ReleaseId", "release-a", "-OutputRoot", output,
+            "-AppSource", app, "-KeeperSource", keeper, "-AdditionalPayloadDirectory", additional]);
+
+        Assert.Equal(0, exit);
+        var final = Path.Combine(output, "Generations", "release-a");
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(final, "bundle.json")));
+        Assert.Equal(6, document.RootElement.GetProperty("files").GetArrayLength());
+        var nested = document.RootElement.GetProperty("files").EnumerateArray().Single(file =>
+            file.GetProperty("path").GetString() == "LegacyMigration/package.zip");
+        Assert.Equal(Hash(Path.Combine(final, "LegacyMigration", "package.zip")),
+            nested.GetProperty("sha256").GetString());
+        Assert.True(File.Exists(Path.Combine(final, "router-balancing.exe")));
+        Assert.True(File.Exists(Path.Combine(final, "LegacyRecovery.cmd")));
+    }
+
+    [Fact]
+    public async Task PublishScript_AdditionalManifestOrCollision_IsRejectedWithoutFinalPayload()
+    {
+        var app = Path.Combine(_root, "input-app");
+        var keeper = Path.Combine(_root, "input-keeper");
+        var additional = Path.Combine(_root, "additional");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(keeper);
+        Directory.CreateDirectory(additional);
+        File.WriteAllText(Path.Combine(app, "router-balancing.exe"), "app");
+        File.WriteAllText(Path.Combine(keeper, "RouterBalancing.Keeper.exe"), "keeper");
+        File.WriteAllText(Path.Combine(additional, "bundle.json"), "attacker-controlled");
+        var output = Path.Combine(_root, "published");
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "publish-generation.ps1"));
+
+        var manifestExit = await RunPowerShell(script, ["-ReleaseId", "release-a", "-OutputRoot", output,
+            "-AppSource", app, "-KeeperSource", keeper, "-AdditionalPayloadDirectory", additional]);
+
+        Assert.NotEqual(0, manifestExit);
+        Assert.False(Directory.Exists(Path.Combine(output, "Generations", "release-a")));
+
+        File.Delete(Path.Combine(additional, "bundle.json"));
+        Directory.CreateDirectory(Path.Combine(additional, "App"));
+        File.WriteAllText(Path.Combine(additional, "App", "router-balancing.exe"), "collision");
+        var collisionExit = await RunPowerShell(script, ["-ReleaseId", "release-a", "-OutputRoot", output,
+            "-AppSource", app, "-KeeperSource", keeper, "-AdditionalPayloadDirectory", additional]);
+
+        Assert.NotEqual(0, collisionExit);
+        Assert.False(Directory.Exists(Path.Combine(output, "Generations", "release-a")));
+    }
+
+    [Fact]
     public void InstallJournal_ReconcilesRenameBeforeCommitRecord()
     {
         var now = DateTimeOffset.UtcNow;

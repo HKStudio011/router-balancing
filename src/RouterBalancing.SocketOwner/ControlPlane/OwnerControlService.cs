@@ -31,7 +31,8 @@ public sealed class OwnerControlService : IOwnerControlClient
     public async Task<GenerationStatus> GetStatusAsync()
     {
         GenerationStatus? aggregate = null;
-        foreach (var generation in registry.Snapshot())
+        var generations = registry.Snapshot();
+        foreach (var generation in generations)
         {
             var status = await generation.Control.GetStatusAsync(new StatusRequest
             {
@@ -48,6 +49,8 @@ public sealed class OwnerControlService : IOwnerControlClient
                 aggregate.HoldingBufferedBytes += status.HoldingBufferedBytes;
             }
         }
+        if (aggregate is not null)
+            aggregate.ReleaseId = registry.Ingress.ReleaseId;
         return aggregate ?? throw new InvalidOperationException("No generation is registered.");
     }
 

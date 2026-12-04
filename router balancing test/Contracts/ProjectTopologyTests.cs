@@ -92,6 +92,25 @@ public sealed class ProjectTopologyTests
         Assert.Contains("service KeeperControlService", File.ReadAllText(controlPath));
     }
 
+    [Fact]
+    public void LegacyMigrationBootstrapProject_UsesSingleFileLegacyEntryPoint()
+    {
+        var repoRoot = FindRepoRoot();
+        const string relativeProject = "src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj";
+        var projectPath = Path.Combine(repoRoot, relativeProject);
+
+        Assert.True(File.Exists(projectPath), $"Missing project: {projectPath}");
+        var project = File.ReadAllText(projectPath);
+        Assert.Contains("<AssemblyName>router-balancing</AssemblyName>", project);
+        Assert.Contains("<RuntimeIdentifier>win-x64</RuntimeIdentifier>", project);
+        Assert.Contains("<SelfContained Condition=\"'$(Configuration)' == 'Release'\">true</SelfContained>", project);
+        Assert.Contains("<PublishSingleFile>true</PublishSingleFile>", project);
+        Assert.Contains("<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>", project);
+        Assert.Contains(relativeProject, File.ReadAllText(Path.Combine(repoRoot, "router-balancing.slnx")));
+        Assert.Contains("RouterBalancing.LegacyMigrationBootstrap.csproj", File.ReadAllText(
+            Path.Combine(repoRoot, "router balancing test", "router balancing test.csproj")));
+    }
+
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

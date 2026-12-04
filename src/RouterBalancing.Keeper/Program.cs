@@ -19,7 +19,9 @@ if (args is not ["--bootstrap-stdin"])
 
 try
 {
+    StartupTrace("ProcessStarted");
     var bootstrap = await KeeperBootstrap.ReadAsync(Console.OpenStandardInput());
+    StartupTrace("BootstrapRead");
     var protector = new DpapiSecretProtector();
     var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
         .UseSqlite($"Data Source={StoragePathProvider.GetDatabasePath()}")
@@ -27,7 +29,7 @@ try
     var factory = new KeeperDbContextFactory(options);
     if (bootstrap.MigrateDatabase)
     {
-        DbInitializer.Initialize(factory, protector);
+        DbInitializer.Initialize(factory, protector, StartupTrace);
     }
     else
     {
@@ -35,6 +37,7 @@ try
         if (!db.Database.GetAppliedMigrations().Any())
             throw new InvalidOperationException("Shared schema is not initialized; storage-owner migration is required.");
     }
+    StartupTrace("DatabaseReady");
     var settings = new AppSettingsService(factory);
     var log = new LogService(factory);
     var clientKeys = new ClientKeyService(factory);
@@ -48,16 +51,35 @@ try
     ProxyApp.ConfigureServices(builder, protector, proxyPool);
     builder.Services.AddSingleton<KeeperRequestService>();
     builder.Services.AddSingleton<KeeperControlService>();
+    StartupTrace("ServicesConfigured");
     var app = builder.Build();
+    StartupTrace("HostBuilt");
     app.MapGrpcService<KeeperRequestService>();
     app.MapGrpcService<KeeperControlService>();
+    StartupTrace("HostStarting");
     await app.RunAsync();
     return 0;
 }
 catch (Exception ex)
 {
+    StartupTrace("Failure=" + ex.Message);
     Console.Error.WriteLine($"Keeper startup failed: {ex.Message}");
     return 1;
+}
+
+static void StartupTrace(string stage)
+{
+    try
+    {
+        var directory = StoragePathProvider.GetDataDirectory();
+        Directory.CreateDirectory(directory);
+        File.AppendAllText(Path.Combine(directory, "keeper-startup-trace.log"),
+            $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Trace không được thay đổi startup outcome.
+    }
 }
 
 internal sealed class KeeperDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)

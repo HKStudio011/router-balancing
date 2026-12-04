@@ -116,14 +116,13 @@ finally
 
 static async Task<int> RunLegacyMigration(string[] args)
 {
+    Process? owner = null;
+    OwnerOutputBuffer? ownerOutput = null;
+    var stateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
     try
     {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var index = 1; index < args.Length; index += 2)
-        {
-            if (index + 1 >= args.Length) throw new ArgumentException("Migration arguments are incomplete.");
-            values.Add(args[index], args[index + 1]);
-        }
+        var arguments = LegacyMigrationArguments.Parse(args);
+        var values = arguments.Values;
         string Required(string name) => values.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value)
             ? value : throw new ArgumentException($"Missing {name} argument.");
         var legacyDirectory = Required("--legacy-dir");
@@ -132,11 +131,12 @@ static async Task<int> RunLegacyMigration(string[] args)
         var signature = Required("--signature");
         var publicKey = Required("--public-key");
         var port = int.Parse(Required("--port"));
-        var stateDirectory = values.TryGetValue("--state-directory", out var state)
-            ? state : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        stateDirectory = values.TryGetValue("--state-directory", out var state)
+            ? state : stateDirectory;
         var packageDirectory = Path.Combine(Directory.GetParent(generationDirectory)!.FullName, "packages");
         Directory.CreateDirectory(packageDirectory);
-        var durableZip = Path.Combine(packageDirectory, Required("--release-id") + ".zip");
+        var releaseId = Required("--release-id");
+        var durableZip = Path.Combine(packageDirectory, releaseId + ".zip");
         var durableSignature = durableZip + ".sig";
         File.Copy(package, durableZip, overwrite: true);
         File.Copy(signature, durableSignature, overwrite: true);
@@ -144,7 +144,6 @@ static async Task<int> RunLegacyMigration(string[] args)
             Path.Combine(legacyDirectory, "router-balancing.exe"),
             new OwnerLaunchRecord(generationDirectory, durableZip, durableSignature, publicKey, port),
             stateDirectory);
-        Process? owner = null;
         await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
         {
             var ownerExe = Required("--owner-exe");
@@ -152,41 +151,111 @@ static async Task<int> RunLegacyMigration(string[] args)
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
-            using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
-            for (var attempt = 0; attempt < 300; attempt++)
+            ownerOutput = new OwnerOutputBuffer(owner);
+            var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
+            try
             {
-                try
+                await MigrationOwnerHealth.WaitAsync(() =>
+            {
+                if (owner is { HasExited: true })
                 {
-                    if ((await client.GetAsync("/health")).IsSuccessStatusCode) return;
+                    CaptureOwnerOutput(owner, ownerOutput, stateDirectory);
+                    return true;
                 }
-                catch (HttpRequestException) { }
-                await Task.Delay(100);
+                return owner is null;
+            }, async () =>
+            {
+                var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
+                using var client = new OwnerControlGrpcClient(connection);
+                return await client.GetStatusAsync();
+            }, releaseId, TimeSpan.FromMinutes(2), message =>
+            {
+                Directory.CreateDirectory(stateDirectory);
+                File.AppendAllText(Path.Combine(stateDirectory, "legacy-owner-health.log"), message + Environment.NewLine);
+            });
             }
-            throw new InvalidOperationException("Owner did not become healthy during migration.");
+            finally
+            {
+                ownerOutput.Dispose();
+            }
         },
         _ => Task.CompletedTask,
         _ =>
         {
-            owner?.Kill(entireProcessTree: true);
-            File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
-            File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
-            Process.Start(new ProcessStartInfo
+            try
             {
-                FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
-                WorkingDirectory = legacyDirectory,
-                UseShellExecute = true,
-            });
+                LegacyMigrationRollback.Execute(arguments.DeferLegacyRestore,
+                    () =>
+                    {
+                        try
+                        {
+                            if (owner is { HasExited: false })
+                            {
+                                owner.Kill(entireProcessTree: true);
+                                if (!owner.WaitForExit(10_000))
+                                    throw new TimeoutException("Owner process tree did not exit during rollback.");
+                                CaptureOwnerOutput(owner, ownerOutput, stateDirectory);
+                            }
+                        }
+                        finally
+                        {
+                            File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
+                            File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
+                        }
+                    },
+                    () => Process.Start(new ProcessStartInfo
+                    {
+                        FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
+                        WorkingDirectory = legacyDirectory,
+                        UseShellExecute = true,
+                    }));
+            }
+            catch (Exception ex)
+            {
+                throw new OwnerCleanupFailedException("Owner/candidate cleanup failed.", ex);
+            }
             return Task.CompletedTask;
         }));
         return 0;
     }
     catch (Exception ex)
     {
+        if (ex is OwnerCleanupFailedException || (owner is { HasExited: true } && owner.ExitCode == 3))
+        {
+            try
+            {
+                Directory.CreateDirectory(stateDirectory);
+                File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-cleanup-required.json"),
+                    $"Owner/candidate cleanup is not confirmed: {ex.Message}");
+            }
+            catch (IOException)
+            {
+                // Cleanup failure vẫn phải trả exit 2; không biến log failure thành RolledBack.
+            }
+            Console.Error.WriteLine($"Legacy migration cleanup failed: {ex.Message}");
+            return 2;
+        }
         Console.Error.WriteLine($"Legacy migration failed: {ex.Message}");
         return 1;
+    }
+}
+
+static void CaptureOwnerOutput(Process owner, OwnerOutputBuffer? output, string stateDirectory)
+{
+    try
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var content = $"ExitCode={owner.ExitCode}\n{output?.Snapshot() ?? "Output unavailable"}";
+        File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-startup.log"), content);
+    }
+    catch (Exception ex) when (ex is IOException or InvalidOperationException)
+    {
+        // Owner process/output có thể đã đóng; cleanup outcome vẫn được ưu tiên.
     }
 }
 

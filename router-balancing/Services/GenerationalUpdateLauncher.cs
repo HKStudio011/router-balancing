@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
 
@@ -53,6 +54,8 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("5280");
         start.ArgumentList.Add("--owner-exe");
         start.ArgumentList.Add(ownerExe);
+        start.ArgumentList.Add("--state-directory");
+        start.ArgumentList.Add(StoragePathProvider.GetDataDirectory());
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
         await process.WaitForExitAsync();
@@ -92,8 +95,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     }
 
     private readonly string _launchSettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "router-balancing", "owner-launch.json");
+        StoragePathProvider.GetDataDirectory(), "owner-launch.json");
 
     /// <inheritdoc/>
     public async Task<bool> PrepareAsync(string zipPath, string releaseId)
