@@ -24,14 +24,22 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 
 ### Giới hạn evidence
 
-- Shipped `v1.13.1` có elevation gate cũ dựa trên admin membership nên scenario tách **shipped Updater stage** và **current Owner/updater prepare**. Production post-publish acceptance vẫn cần kiểm lại bằng production-signed asset.
+- Shipped `v1.13.1` có elevation gate cũ dựa trên admin membership nên scenario tách **shipped Updater stage** và **current Owner/updater prepare**. Release `v1.13.1` đã bị thu hồi và local cache không còn, nên không thể rerun generational post-publish bằng shipped asset; production outer signature/manifest được verify riêng, còn handoff behavior dựa trên local released-fixture evidence.
 - `RestoreFailure` từng timeout trước khi có lifecycle logging; rerun với logging đạt `RecoveryRequired` đúng yêu cầu. Không tính timeout cũ là pass.
 - `PostCommitAppFailure` cần PE-header guard để tránh native Windows launch dialog; regression `StartAsync_InvalidExecutable_FailsBeforeNativeLaunch` cũng pass.
 - Hai explicit skips mặc định của suite vẫn là 10-minute grace và packaged updater smoke khi elevated.
 - Combined run 10 scenarios trước Keeper drain fix là **7 pass / 3 fail** (`PostCommitAppFailure`, main stable launch và `OwnerStartupFailure`). Sau fix, main stable launch và `OwnerStartupFailure` được rerun riêng và PASS; không gán kết quả này cho toàn bộ matrix mà chưa combined rerun.
 - Theo Scope Clarification 2026-12-03, gate cuối ưu tiên đường update thành công; các finding ngoài đường này là accepted residual, không phải evidence đã sửa.
-- Chưa có production-signed bridge asset nên outer/nested production hashes, package size và post-publish provenance/acceptance vẫn là release gate. Test packages tạm và test-only ECDSA key không thay thế evidence này.
-- `gh release view v1.13.0` trả `release not found`, nhưng remote tag `v1.13.0` vẫn tồn tại tại commit `7344ec9` (ancestor của branch). Trước publish phải xác nhận asset cũ chưa từng public và có duyệt retarget tag; agent không tự xóa/di chuyển tag.
+- Production-signed evidence đã có trong section tiếp theo. Test packages tạm và test-only ECDSA key không được dùng thay thế cho các hashes/production outcomes này.
+
+## Production release `v1.13.0`
+
+- PR #68 đã merge vào `master`; merged commit `957c203b438a1bf666364c99a23e202e7a366f9a`. Annotated tag `v1.13.0` được retarget bằng force-with-lease sau khi người dùng approve, release URL: https://github.com/HKStudio011/router-balancing/releases/tag/v1.13.0.
+- Release workflow `47267213353` hoàn tất: build dual-format, sign outer/nested, SHA256SUMS, provenance và upload assets. `LEGACY_BRIDGE_PACKAGE_ID=v1.13.0`.
+- Outer SHA-256: `2c0848a0d8cfad447ec0f155051b87dbcdb3a9d930429c70e94797a7960d0f1d`; nested SHA-256: `9c6252264c3074e3dd2559e3f72847c8de221de72db27c88f7dc55d56e315093`; package size **547,571,087 bytes**.
+- Downloaded outer/signature/nested đều verify bằng production trust root; outer/nested manifest coverage và hashes đạt; provenance của ZIP và `.sig` đều verify. App `FileVersion=1.13.0.0`.
+- Production post-publish migration dùng released `v1.12.4` trên temp install/AppData/state: outcome `Committed`, `releaseId=1.13.0-legacy`, `owner-launch.json` tồn tại và Owner health `status=ok`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\rb-v1130-postpublish-223adfc1b55e433d98e142d0f511a6b0`.
+- Release bắt đầu ở prerelease để không kích hoạt latest auto-update trong lúc verify; sau khi production legacy acceptance đạt đã chuyển thành **full/latest release**.
 
 ## Package và process fixes được kiểm chứng
 
@@ -53,7 +61,7 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 - Integration commits: merge `43c4ded`, version `fc36a68`, nullable guard `4533ae7`; release candidate không có uncommitted source changes.
 - Independent final review: **đã chạy** tại `358283e`; verdict `No` trước Scope Clarification. Success-path blocker được sửa và các residual còn lại được người dùng chấp nhận theo danh sách dưới đây.
 - Spec Kit convergence: **converged theo Scope Clarification 2026-12-03**; 18 FR, 6 SC, 8 acceptance scenarios, 8 edge cases và 12 plan decisions đã đối chiếu; không có actionable gap mới trong scoped gate.
-- Phase 7 convergence: `FR-005`, `FR-015`, `SC-001`, plan Phase 5 và T037–T041 đạt; scoped implementation đã hội tụ. Production-signed/post-publish acceptance và remote-tag handling vẫn là release gate riêng.
+- Phase 7 convergence: `FR-005`, `FR-015`, `SC-001`, plan Phase 5 và T037–T041 đạt; scoped implementation đã hội tụ. Production legacy post-publish acceptance và remote-tag handling đã hoàn tất theo section Production release.
 
 ## Independent review remediation
 
