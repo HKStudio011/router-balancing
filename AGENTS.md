@@ -82,7 +82,7 @@ Sử dụng **Spec Kit** và **Superpowers** như **một quy trình duy nhất*
 
 Quy trình mặc định:
 
-**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/review → Spec Kit convergence.**
+**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/OCR Delegate review/security-audit→ Spec Kit convergence.**
 
 Cụ thể:
 
