@@ -102,3 +102,4 @@
 - [X] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
 - [X] T046 Chạy full .NET suite, Windows Release build/FileVersion và production-signed release workflow; post-publish phải stop/restart Owner từ camelCase record trước khi mở `v1.13.2` full/latest.
 - [X] T047 Chạy OCR Delegate re-review và Spec Kit convergence cho hotfix; ghi mọi giới hạn còn lại và xác nhận latest endpoint an toàn.
+- [ ] T048 Phát hành `v1.13.3` với App `Version=1.13.3.0`, `ApplicationDisplayVersion=1.13.3`, bridge identities `1.13.3`/`1.13.3-legacy`; chạy full suite, Windows Release build/FileVersion, production workflow và post-publish restart trước khi mở full/latest.
