@@ -42,5 +42,23 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => factory.GetStatusAsync());
     }
 
+    [Fact]
+    public async Task GetStatusAsync_RelativeOwnerPath_FailsBeforeProcessStart()
+    {
+        await File.WriteAllTextAsync(_recordPath, JsonSerializer.Serialize(new
+        {
+            ownerExecutablePath = "owner.exe",
+            generationDirectory = _root,
+            packagePath = Path.Combine(_root, "package.zip"),
+            signaturePath = Path.Combine(_root, "package.zip.sig"),
+            publicKeyBase64 = "public-key",
+            port = 5280,
+            roleDirectory = Path.Combine(_root, "runtime"),
+        }));
+        using var factory = new OwnerControlClientFactory(_recordPath);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => factory.GetStatusAsync());
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 }

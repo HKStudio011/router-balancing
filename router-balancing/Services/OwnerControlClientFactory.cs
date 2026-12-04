@@ -108,6 +108,11 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             || string.IsNullOrWhiteSpace(settings.SignaturePath)
             || string.IsNullOrWhiteSpace(settings.PublicKeyBase64)
             || string.IsNullOrWhiteSpace(settings.RoleDirectory)
+            || !Path.IsPathRooted(settings.OwnerExecutablePath)
+            || !Path.IsPathRooted(settings.GenerationDirectory)
+            || !Path.IsPathRooted(settings.PackagePath)
+            || !Path.IsPathRooted(settings.SignaturePath)
+            || !Path.IsPathRooted(settings.RoleDirectory)
             || settings.Port is <= 0 or > 65535)
         {
             throw new InvalidDataException("Owner launch settings are incomplete.");
@@ -117,10 +122,13 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
 
     private void StartOwner(OwnerLaunchSettings settings)
     {
+        var workingDirectory = Path.GetDirectoryName(settings.OwnerExecutablePath);
+        if (string.IsNullOrEmpty(workingDirectory))
+            throw new InvalidDataException("Owner executable directory is missing.");
         var start = new ProcessStartInfo
         {
             FileName = settings.OwnerExecutablePath,
-            WorkingDirectory = Path.GetDirectoryName(settings.OwnerExecutablePath)!,
+            WorkingDirectory = workingDirectory,
             UseShellExecute = false,
         };
         start.ArgumentList.Add("--generation-dir");
