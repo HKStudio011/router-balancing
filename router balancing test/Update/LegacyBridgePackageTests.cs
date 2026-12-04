@@ -26,26 +26,26 @@ public sealed class LegacyBridgePackageTests : IDisposable
         Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", privateKey);
         try
         {
-            var result = await RunPowerShell(["-ReleaseId", "1.13.0", "-PackageId", "v1.13.0",
+            var result = await RunPowerShell(["-ReleaseId", "1.13.2", "-PackageId", "v1.13.2",
                 "-OutputRoot", Path.Combine(_root, "output"), "-AppSource", app,
                 "-KeeperSource", keeper, "-OwnerSource", owner,
                 "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", legacy]);
 
             Assert.True(result.ExitCode == 0, result.Error);
-            var outer = Path.Combine(_root, "output", "outer", "Generations", "1.13.0");
-            var nested = Path.Combine(_root, "output", "nested", "Generations", "1.13.0-legacy");
+            var outer = Path.Combine(_root, "output", "outer", "Generations", "1.13.2");
+            var nested = Path.Combine(_root, "output", "nested", "Generations", "1.13.2-legacy");
             Assert.True(File.Exists(Path.Combine(outer, "bundle.json")));
             Assert.True(File.Exists(Path.Combine(nested, "bundle.json")));
             using var outerManifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(outer, "bundle.json")));
             using var nestedManifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(nested, "bundle.json")));
-            Assert.Equal("1.13.0", outerManifest.RootElement.GetProperty("releaseId").GetString());
-            Assert.Equal("1.13.0-legacy", nestedManifest.RootElement.GetProperty("releaseId").GetString());
+            Assert.Equal("1.13.2", outerManifest.RootElement.GetProperty("releaseId").GetString());
+            Assert.Equal("1.13.2-legacy", nestedManifest.RootElement.GetProperty("releaseId").GetString());
 
             var package = Path.Combine(outer, "LegacyMigration", "package.zip");
             GenerationPackageValidator.ValidateSignature(package, package + ".sig", publicKey);
             var metadata = JsonDocument.Parse(File.ReadAllText(Path.Combine(
                 outer, "LegacyMigration", "metadata.json")));
-            Assert.Equal("1.13.0-legacy", metadata.RootElement.GetProperty("releaseId").GetString());
+            Assert.Equal("1.13.2-legacy", metadata.RootElement.GetProperty("releaseId").GetString());
             Assert.Equal("LegacyMigration/package.zip", metadata.RootElement.GetProperty("packagePath").GetString());
 
             var outerFiles = outerManifest.RootElement.GetProperty("files").EnumerateArray()
@@ -63,8 +63,8 @@ public sealed class LegacyBridgePackageTests : IDisposable
             var collisions = backup.RootElement.GetProperty("allowedRootCollisions").EnumerateArray()
                 .Select(item => item.GetString()).ToHashSet();
             Assert.True(collisions.SetEquals(["router-balancing.exe", "router-balancing.runtimeconfig.json", "hostfxr.dll"]));
-            GenerationPackageValidator.Validate(outer, "1.13.0", "win-x64");
-            GenerationPackageValidator.Validate(nested, "1.13.0-legacy", "win-x64");
+            GenerationPackageValidator.Validate(outer, "1.13.2", "win-x64");
+            GenerationPackageValidator.Validate(nested, "1.13.2-legacy", "win-x64");
         }
         finally
         {
@@ -86,14 +86,14 @@ public sealed class LegacyBridgePackageTests : IDisposable
         Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", Convert.ToBase64String(key.ExportPkcs8PrivateKey()));
         try
         {
-            var result = await RunPowerShell(["-ReleaseId", "1.13.0", "-PackageId", "v1.13.0",
+            var result = await RunPowerShell(["-ReleaseId", "1.13.2", "-PackageId", "v1.13.2",
                 "-OutputRoot", Path.Combine(_root, "output"), "-AppSource", app,
                 "-KeeperSource", keeper, "-OwnerSource", owner,
                 "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", await CreateLegacyBackup()]);
 
             Assert.NotEqual(0, result.ExitCode);
             Assert.Contains("managed", result.Error, StringComparison.OrdinalIgnoreCase);
-            Assert.False(Directory.Exists(Path.Combine(_root, "output", "outer", "Generations", "1.13.0")));
+            Assert.False(Directory.Exists(Path.Combine(_root, "output", "outer", "Generations", "1.13.2")));
         }
         finally
         {
@@ -114,7 +114,7 @@ public sealed class LegacyBridgePackageTests : IDisposable
         Environment.SetEnvironmentVariable("UPDATE_SIGNING_KEY", Convert.ToBase64String(key.ExportPkcs8PrivateKey()));
         try
         {
-            var result = await RunPowerShell(["-ReleaseId", "1.13.0", "-PackageId", "v1.13.0",
+            var result = await RunPowerShell(["-ReleaseId", "1.13.2", "-PackageId", "v1.13.2",
                 "-OutputRoot", Path.Combine(_root, "output"), "-AppSource", app,
                 "-KeeperSource", keeper, "-OwnerSource", owner,
                 "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", CreateLegacyBackupWithoutVersion()]);

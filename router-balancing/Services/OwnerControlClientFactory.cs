@@ -17,6 +17,10 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     private readonly IAppSettingsService? _appSettings;
     private Guid _lastEpoch;
     private bool _expectNewEpoch;
+    private static readonly JsonSerializerOptions LaunchSettingsJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
 
     /// <summary>Dùng launch record trong AppData; test có thể truyền path riêng.</summary>
     public OwnerControlClientFactory(string? launchSettingsPath = null,
@@ -35,7 +39,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         {
             if (_client is not null) return _client;
             var settings = File.Exists(_launchSettingsPath)
-                ? JsonSerializer.Deserialize<OwnerLaunchSettings>(await File.ReadAllTextAsync(_launchSettingsPath))
+                ? ParseLaunchSettings(await File.ReadAllTextAsync(_launchSettingsPath))
                 : null;
             var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
                 StoragePathProvider.GetDataDirectory(), "runtime");
@@ -86,12 +90,45 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         }
     }
 
+    internal static OwnerLaunchSettings ParseLaunchSettings(string json)
+    {
+        OwnerLaunchSettings? settings;
+        try
+        {
+            settings = JsonSerializer.Deserialize<OwnerLaunchSettings>(json, LaunchSettingsJsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Owner launch settings are invalid.", ex);
+        }
+        if (settings is null
+            || string.IsNullOrWhiteSpace(settings.OwnerExecutablePath)
+            || string.IsNullOrWhiteSpace(settings.GenerationDirectory)
+            || string.IsNullOrWhiteSpace(settings.PackagePath)
+            || string.IsNullOrWhiteSpace(settings.SignaturePath)
+            || string.IsNullOrWhiteSpace(settings.PublicKeyBase64)
+            || string.IsNullOrWhiteSpace(settings.RoleDirectory)
+            || !Path.IsPathRooted(settings.OwnerExecutablePath)
+            || !Path.IsPathRooted(settings.GenerationDirectory)
+            || !Path.IsPathRooted(settings.PackagePath)
+            || !Path.IsPathRooted(settings.SignaturePath)
+            || !Path.IsPathRooted(settings.RoleDirectory)
+            || settings.Port is <= 0 or > 65535)
+        {
+            throw new InvalidDataException("Owner launch settings are incomplete.");
+        }
+        return settings;
+    }
+
     private void StartOwner(OwnerLaunchSettings settings)
     {
+        var workingDirectory = Path.GetDirectoryName(settings.OwnerExecutablePath);
+        if (string.IsNullOrEmpty(workingDirectory))
+            throw new InvalidDataException("Owner executable directory is missing.");
         var start = new ProcessStartInfo
         {
             FileName = settings.OwnerExecutablePath,
-            WorkingDirectory = Path.GetDirectoryName(settings.OwnerExecutablePath)!,
+            WorkingDirectory = workingDirectory,
             UseShellExecute = false,
         };
         start.ArgumentList.Add("--generation-dir");
@@ -102,6 +139,9 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         start.ArgumentList.Add(settings.SignaturePath);
         start.ArgumentList.Add("--public-key");
         start.ArgumentList.Add(settings.PublicKeyBase64);
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = settings.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = Directory.GetParent(settings.RoleDirectory)?.FullName
+            ?? throw new InvalidDataException("Owner role directory has no parent.");
         start.ArgumentList.Add("--port");
         start.ArgumentList.Add((_appSettings?.Port ?? settings.Port).ToString());
         if (_appSettings?.LanAccess == true || settings.LanAccess)
@@ -109,7 +149,22 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             start.ArgumentList.Add("--lan-access");
             start.ArgumentList.Add("true");
         }
+        TraceOwnerStart(settings.RoleDirectory, "StartRequested");
         _ = Process.Start(start) ?? throw new InvalidOperationException("Socket Owner could not be started.");
+        TraceOwnerStart(settings.RoleDirectory, "StartReturned");
+    }
+
+    private static void TraceOwnerStart(string roleDirectory, string stage)
+    {
+        try
+        {
+            File.AppendAllText(Path.Combine(roleDirectory, "owner-client-start.log"),
+                $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Trace không được thay đổi Owner startup outcome.
+        }
     }
 
     private static async Task<OwnerRoleConnection> WaitForRoleAsync(OwnerRoleBootstrap bootstrap,

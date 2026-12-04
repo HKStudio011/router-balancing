@@ -8,10 +8,12 @@ namespace router_balancing_test.Update;
 internal sealed class LegacyReleasedFixture : IDisposable
 {
     private readonly List<Process> _processes = [];
+    private readonly bool _deleteOnDispose;
     private bool _disposed;
 
-    public LegacyReleasedFixture(string? root = null)
+    public LegacyReleasedFixture(string? root = null, bool deleteOnDispose = true)
     {
+        _deleteOnDispose = deleteOnDispose;
         Root = EnsureTemporaryRoot(root ?? Path.Combine(Path.GetTempPath(), "rb-released-" + Guid.NewGuid().ToString("N")));
         InstallRoot = Path.Combine(Root, "install");
         StateDirectory = Path.Combine(Root, "state");
@@ -84,6 +86,7 @@ internal sealed class LegacyReleasedFixture : IDisposable
             }
             catch (InvalidOperationException) { }
         }
+        if (!_deleteOnDispose) return;
         for (var attempt = 0; attempt < 20 && Directory.Exists(Root); attempt++)
         {
             try

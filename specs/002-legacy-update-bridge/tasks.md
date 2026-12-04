@@ -94,3 +94,11 @@
 - [X] T040 Chuyển bridge acceptance/package identities và release/manual docs từ ví dụ `1.13.2` sang `1.13.0`/`1.13.0-legacy`; giữ generational outer identity và release-only gating.
 - [X] T041 Chạy focused/full .NET suites cùng released `v1.12.4` main acceptance và generational outer acceptance; cập nhật `verification.md` với App control-plane evidence và các giới hạn còn lại.
 - [X] T042 Chạy Spec Kit convergence cho Phase 7; chỉ đóng scoped implementation, không mở auto-update/publish trước production-signed post-publish acceptance và kiểm tra immutable `1.13.0` identity.
+
+## Phase 8: `v1.13.2` launch-settings hotfix
+
+- [X] T043 Tái hiện camelCase launch settings làm `Process.Start` nhận filename rỗng và invalid record bị thiếu validation; viết unit regression RED rồi implement parser case-insensitive/validation tới GREEN.
+- [X] T044 Thêm process smoke với camelCase record: stop Owner sau handoff và chứng minh App factory restart Owner bằng released binaries; ghi RED trước khi giữ fix GREEN.
+- [X] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
+- [ ] T046 Chạy full .NET suite, Windows Release build/FileVersion và production-signed release workflow; post-publish phải stop/restart Owner từ camelCase record trước khi mở `v1.13.2` full/latest.
+- [ ] T047 Chạy OCR Delegate re-review và Spec Kit convergence cho hotfix; ghi mọi giới hạn còn lại và xác nhận latest endpoint an toàn.

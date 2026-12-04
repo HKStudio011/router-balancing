@@ -47,7 +47,7 @@ Có thể qua được `VerifySelfContained` nhưng app mới vẫn thiếu `own
 
 ## 5. Package contract
 
-Với release thường có ID `<release>` (ví dụ `1.13.0`), outer package và nested package có identity khác nhau:
+Với release thường có ID `<release>` (ví dụ `1.13.2`), outer package và nested package có identity khác nhau:
 
 - Outer: `releaseId=<release>`, dành cho update từ `v1.13.1`.
 - Nested: `releaseId=<release>-legacy`, chỉ dành cho migration từ `v1.12.4`.
@@ -170,11 +170,11 @@ Mọi process test dùng APPDATA/LOCALAPPDATA/state directories tạm và fake p
 
 - Triển khai trên feature worktree, qua Spec Kit tasks và TDD RED→GREEN.
 - Release candidate phải pass full .NET suite, Windows build, Go test/vet, independent review và hai released-binary acceptance paths.
-- Bridge target là `v1.13.0` theo Addendum 2026-12-03. Không rewrite signed asset đã phân phối; trước packaging phải xác minh identity chưa từng có public payload khác và dừng nếu cần chọn identity mới.
+- Bridge target là `v1.13.2` theo Addendum 2026-12-03. Không rewrite signed asset đã phân phối; trước packaging phải xác minh identity chưa từng có public payload khác và dừng nếu cần chọn identity mới.
 - Chỉ bridge release dùng dual-format. Release ngay sau đó quay lại generation-only package; release notes của bridge và các bản sau phải giữ direct link tới bridge cùng hướng dẫn chạy migration thủ công cho người `v1.12.4` cập nhật muộn.
 - Giới hạn package size, vùng rollback trước bootstrapper và manual recovery phải ghi rõ; migration từ `v1.12.4` được phép một planned disconnect.
 
-## 13. Addendum 2026-12-03 — launch-state fix và bridge `v1.13.0`
+## 13. Addendum 2026-12-03 — launch-state fix và bridge `v1.13.2`
 
 ### Vấn đề mới được xác nhận
 
@@ -182,9 +182,9 @@ Production `v1.13.1` có thể mở App nhưng `OwnerEventRelay` ném `Owner is 
 
 ### Quyết định đã được người dùng duyệt
 
-- Chỉ **`v1.13.0`** là flat-to-generation bridge duy nhất cho released `v1.12.4`; outer identity `1.13.0`, nested identity `1.13.0-legacy`.
-- Các release sau `v1.13.0` đều generation-only và không hỗ trợ flat migration. Late `v1.12.4` phải dùng direct bridge link/manual migration, không dùng latest generation-only.
-- Người dùng đã thu hồi các release `1.13+` và auto-update vẫn bị khóa cho tới khi có production-signed post-publish acceptance. Trước packaging phải kiểm `v1.13.0` chưa từng phân phối một signed asset khác; nếu đã từng có, dừng để quyết định identity mới thay vì rewrite immutable release.
+- Chỉ **`v1.13.2`** là flat-to-generation bridge duy nhất cho released `v1.12.4`; outer identity `1.13.2`, nested identity `1.13.2-legacy`.
+- Các release sau `v1.13.2` đều generation-only và không hỗ trợ flat migration. Late `v1.12.4` phải dùng direct bridge link/manual migration, không dùng latest generation-only.
+- Người dùng đã thu hồi các release `1.13+` và auto-update vẫn bị khóa cho tới khi có production-signed post-publish acceptance. Trước packaging phải kiểm `v1.13.2` chưa từng phân phối một signed asset khác; nếu đã từng có, dừng để quyết định identity mới thay vì rewrite immutable release.
 - Không để App tự suy ra Owner từ payload không được xác thực và không tạo `owner-launch.json` giả để che exception.
 
 ### Thay đổi tối thiểu
@@ -196,7 +196,7 @@ Production `v1.13.1` có thể mở App nhưng `OwnerEventRelay` ném `Owner is 
 
 ### Verification và rollout
 
-- Chạy focused/full .NET suites và released `v1.12.4` → `1.13.0-legacy` acceptance với App control-plane assertion.
+- Chạy focused/full .NET suites và released `v1.12.4` → `1.13.2-legacy` acceptance với App control-plane assertion.
 - Giữ generational handoff acceptance cho cùng outer asset; không thay đổi request/exactly-once semantics.
 - Chưa mở auto-update hoặc publish khi chưa có production-signed outer/nested hashes, package size, provenance và post-publish acceptance trên temp roots.
 - Các accepted residuals trước addendum vẫn được giữ trong `verification.md`; addendum này chỉ sửa missing/mismatched launch state trên required success path.
