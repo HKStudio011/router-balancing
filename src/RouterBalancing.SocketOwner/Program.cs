@@ -22,17 +22,20 @@ if (!ownerCreated)
     return 1;
 }
 
+GenerationProcessHandle? initialKeeper = null;
 try
 {
     var values = ParseArguments(args);
     string Required(string name) => values.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value)
         ? value : throw new ArgumentException($"Missing {name} argument.");
     var generationDirectory = Path.GetFullPath(Required("--generation-dir"));
+    StartupTrace("ArgumentsParsed");
     var releaseId = Path.GetFileName(generationDirectory);
     var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
         ?? throw new InvalidOperationException("Generation directory has no parent.");
     GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
         Required("--package"), Required("--signature"));
+    StartupTrace("PackageValidated");
     var port = values.TryGetValue("--port", out var configuredPort)
         ? int.Parse(configuredPort) : 5280;
     using var registry = new GenerationClientRegistry();
@@ -40,13 +43,17 @@ try
     var generationId = Guid.NewGuid();
     var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
         initializeStorage: true, releaseId: releaseId);
-    var process = await GenerationProcessSupervisor.StartAsync(launch);
-    processes.Register(process);
+    StartupTrace("KeeperStarting");
+    initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
+    StartupTrace("KeeperStarted");
+    processes.Register(initialKeeper);
     await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
         launch.ReleaseId, launch.ProcessStartedUtcTicks);
+    StartupTrace("KeeperRegistered");
     var coordinator = new GenerationHandoffCoordinator(registry,
         new HandoffJournal(Path.Combine(RuntimeDataDirectory(), "handoff-journal.json")));
     await coordinator.RecoverAsync();
+    StartupTrace("CoordinatorRecovered");
     var ownerPipe = "router-balancing-owner";
     var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(RuntimeDataDirectory(), "runtime"));
     await roleBootstrap.RotateAsync();
@@ -55,6 +62,7 @@ try
         [OwnerRole.Ui] = await roleBootstrap.IssueAsync(OwnerRole.Ui, ownerPipe),
         [OwnerRole.Updater] = await roleBootstrap.IssueAsync(OwnerRole.Updater, ownerPipe),
     };
+    StartupTrace("RolesIssued");
     var control = new RouterBalancing.SocketOwner.ControlPlane.OwnerControlService(registry, coordinator);
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseNamedPipes(options => options.CurrentUserOnly = true);
@@ -79,13 +87,38 @@ try
     app.MapGrpcService<OwnerControlGrpcService>();
     app.Lifetime.ApplicationStopping.Register(() => coordinator.Current?.RequireRecovery(
         "Socket Owner is stopping; no speculative request replay is allowed."));
+    StartupTrace("HostStarting");
     await app.RunAsync();
     return 0;
 }
 catch (Exception ex)
 {
+    StartupTrace("Failure=" + ex.Message);
+    if (initialKeeper is not null)
+    {
+        try { await initialKeeper.StopIfIdentityMatchesAsync(); }
+        catch (Exception cleanupException)
+        {
+            Console.Error.WriteLine($"Initial Keeper cleanup failed: {cleanupException.Message}");
+            return 3;
+        }
+    }
     Console.Error.WriteLine($"Socket Owner startup failed: {ex.Message}");
     return 1;
+}
+
+static void StartupTrace(string stage)
+{
+    try
+    {
+        var directory = RuntimeDataDirectory();
+        Directory.CreateDirectory(directory);
+        File.AppendAllText(Path.Combine(directory, "owner-startup-trace.log"), stage + Environment.NewLine);
+    }
+    catch (IOException)
+    {
+        // Trace không được thay đổi startup outcome.
+    }
 }
 
 static string RuntimeDataDirectory() =>

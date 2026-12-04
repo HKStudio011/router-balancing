@@ -22,19 +22,40 @@ internal sealed class UnelevatedUpdateBroker
     private static bool DefaultElevationCheck()
     {
         if (!OperatingSystem.IsWindows()) return false;
-        var sid = new byte[64];
-        if (!CreateWellKnownSid(26, IntPtr.Zero, sid, out var size)) return true;
-        Array.Resize(ref sid, size);
-        return CheckTokenMembership(IntPtr.Zero, sid, out var isMember) && isMember;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out var token)) return true;
+        try
+        {
+            var elevation = new TokenElevation();
+            // Deny-only Administrators vẫn làm CheckTokenMembership=true; TokenElevation mới
+            // phân biệt đúng restricted/basic-user token với process elevated thật.
+            return !GetTokenInformation(token, 20, ref elevation,
+                System.Runtime.InteropServices.Marshal.SizeOf<TokenElevation>(), out _) || elevation.TokenIsElevated != 0;
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
     }
 
-    [DllImport("advapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateWellKnownSid(int sidType, IntPtr domainSid,
-        byte[] sid, out int sidSize);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenElevation
+    {
+        public int TokenIsElevated;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CheckTokenMembership(IntPtr tokenHandle, byte[] sid,
-        [MarshalAs(UnmanagedType.Bool)] out bool isMember);
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
+        ref TokenElevation tokenInformation, int tokenInformationLength, out int returnLength);
 }

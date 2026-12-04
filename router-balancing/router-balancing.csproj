@@ -38,8 +38,8 @@
 
         <!-- Versions -->
         <!-- Version 4 phần cho assembly/updater; ApplicationDisplayVersion phải là semver 3 phần (bắt buộc bởi Maui.Resizetizer) -->
-        <Version>1.13.1.0</Version>
-        <ApplicationDisplayVersion>1.13.1</ApplicationDisplayVersion>
+        <Version>1.13.0.0</Version>
+        <ApplicationDisplayVersion>1.13.0</ApplicationDisplayVersion>
         <ApplicationVersion>36</ApplicationVersion>
 
         <!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->

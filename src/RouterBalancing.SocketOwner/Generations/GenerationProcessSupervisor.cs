@@ -40,6 +40,9 @@ public static class GenerationProcessSupervisor
             ?? throw new InvalidOperationException("Keeper process could not be started.");
         try
         {
+            // Owner sống cùng Keeper và phải drain pipes; output đầy có thể chặn Keeper trước handshake.
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
             await WriteBootstrapAsync(process.StandardInput.BaseStream, launch);
             process.StandardInput.Close();
             return new GenerationProcessHandle(launch.GenerationId, process);

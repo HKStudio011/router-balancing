@@ -1,0 +1,96 @@
+# Tasks: Legacy Update Bridge
+
+**Input**: `plan.md`, `spec.md`, `research.md`, `data-model.md`, `contracts/legacy-migration-cli.md`, `quickstart.md`.
+
+**Tests**: TDD bắt buộc; mọi production behavior change phải có RED trước và GREEN sau.
+
+## Phase 1: Setup
+
+- [X] T001 Tạo `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj` với `AssemblyName=router-balancing`, single-file `win-x64`, nullable/implicit usings và thêm project vào `router-balancing.slnx`.
+- [X] T002 [P] Cập nhật `router balancing test/router balancing test.csproj` và `router balancing test/Contracts/ProjectTopologyTests.cs` để reference/bootstrap project và kiểm tra root publish contract từ `research.md` R2.
+- [X] T003 [P] Ghi lại single-file probe configuration/runtimeconfig tối thiểu vào `specs/002-legacy-update-bridge/research.md` nếu implementation làm thay đổi giả định R2.
+
+## Phase 2: Foundational — Shared contracts và package primitives
+
+- [X] T004 [P] Viết failing tests trong `router balancing test/Update/LegacyMigrationMetadataTests.cs` cho metadata parsing, path validation và outcome state validation.
+- [X] T005 Implement `LegacyMigrationMetadata.cs`, `BridgePackageIdentity.cs` và `MigrationOutcome.cs` trong `src/RouterBalancing.LegacyMigrationBootstrap/`; áp dụng canonical constraints cho `LegacyMigrationMetadata.releaseId/packagePath/signaturePath/legacyBackupPath`, `BridgePackageIdentity.OuterReleaseId/MigrationReleaseId/PackageId/OuterManifestHash/MigrationManifestHash` và `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/legacyProcessId/error/processExitCode` theo `data-model.md`.
+- [X] T006 [P] Viết failing tests trong `router balancing test/Update/StableLaunchResolverTests.cs` cho committed record hợp lệ, offline Owner, record ngoài install root và invalid record không được tự migrate.
+- [X] T007 Implement `StableLaunchResolver.cs` trong `src/RouterBalancing.LegacyMigrationBootstrap/` để chain-load recorded App và phân biệt Migrate/StableLaunch/RecoveryRequired theo `contracts/legacy-migration-cli.md`.
+- [X] T008 [P] Viết failing tests trong `router balancing test/Update/GenerationPackageTests.cs` cho AdditionalPayloadDirectory, manifest coverage và nested ZIP/signature được hash như payload bình thường.
+- [X] T009 Extend `scripts/publish-generation.ps1` với AdditionalPayloadDirectory, giữ atomic immutable rename và reject additional `bundle.json`/path traversal.
+- [X] T010 [P] Viết failing tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho outer/nested identities, LegacyBackup collision allowlist và manual metadata schema.
+- [X] T011 Implement `scripts/publish-legacy-bridge.ps1` để tạo nested package và backup manifest; áp dụng `BridgePackageIdentity` fields cùng `LegacyBackupManifest.sourceVersion/files/allowedRootCollisions` theo `data-model.md`.
+- [X] T012 [P] Tạo isolated released-fixture helpers trong `router balancing test/Update/LegacyReleasedFixture.cs` cho released ZIP cache, temp APPDATA/LOCALAPPDATA, exact PID cleanup và cấm production paths.
+
+## Phase 3: User Story 1 — Auto-update từ released v1.12.4 (P1, MVP)
+
+**Independent Test:** Released `v1.12.4` xử lý bridge asset, committed `<release>-legacy`, second launch ổn định và pre-commit failures khôi phục được.
+
+- [X] T013 [P] [US1] Viết failing tests trong `router balancing test/Update/LegacyGenerationMigrationTests.cs` chứng minh `--defer-legacy-restore` giữ Owner/record cleanup nhưng không launch root entrypoint.
+- [X] T014 [US1] Implement optional `--defer-legacy-restore` trong `RouterBalancing.Updater/Program.cs` theo `contracts/legacy-migration-cli.md`, giữ behavior cũ khi không có flag.
+- [X] T015 [P] [US1] Viết failing success-flow tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho nested stage, migrate command, committed outcome và new App launch.
+- [X] T016 [US1] Implement `LegacyMigrationOrchestrator.cs` và `Program.cs` của bootstrapper cho Migrate mode; ghi `MigrationOutcome.state/releaseId/generationDirectory/appProcessId/processExitCode` theo `data-model.md` và không chứa secret.
+- [X] T017 [P] [US1] Thêm failing pre-commit rollback/restore-failure tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho exact PID cleanup, released hashes, `RolledBack` và `RecoveryRequired`.
+- [X] T018 [US1] Implement restore watcher trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyRestoreWatcher.cs`; chỉ ghi `MigrationOutcome.state=RolledBack` sau hash verification và dùng `legacyProcessId/error` theo `data-model.md`.
+- [X] T019 [P] [US1] Thêm failing post-commit launch/outcome failure và second-launch tests trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs`.
+- [X] T020 [US1] Hoàn thiện post-commit `RecoveryRequired` và StableLaunch retry trong `src/RouterBalancing.LegacyMigrationBootstrap/LegacyMigrationOrchestrator.cs`, không kill Owner hoặc rollback committed generation.
+- [X] T021 [P] [US1] Viết failing manual recovery tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho released hash restore và cấm start khi hash sai.
+- [X] T022 [US1] Implement `scripts/LegacyRecovery.ps1` và `scripts/LegacyRecovery.cmd` theo `contracts/legacy-migration-cli.md`, dùng `LegacyBackupManifest.files` theo `data-model.md`.
+- [X] T023 [P] [US1] Mở rộng `router balancing test/Update/ReleaseWorkflowTests.cs` để yêu cầu nested signing trước outer manifest, root runtimeconfig/hostfxr và bridge-only gating.
+- [X] T024 [US1] Cập nhật `.github/workflows/release.yml` và `scripts/publish-legacy-bridge.ps1` để chỉ bridge release được chỉ định tạo dual-format; release khác giữ generation-only.
+- [X] T025 [US1] Tạo `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` cho released `v1.12.4` success, nested tamper, Owner failure, restore failure, post-commit retry, second launch và pre-bootstrap manual recovery; ghi evidence theo `quickstart.md`.
+
+## Phase 4: User Story 2 — Cùng asset hoạt động từ v1.13.1 (P1)
+
+**Independent Test:** Shipped `v1.13.1` dùng cùng outer asset, đạt `<release>` Committed và không chạy migration bootstrap.
+
+- [X] T026 [P] [US2] Viết failing outer contract tests trong `router balancing test/Update/LegacyBridgePackageTests.cs` cho complete App/Keeper/Owner, outer manifest coverage và migration files inert.
+- [X] T027 [US2] Hoàn thiện outer composition trong `scripts/publish-legacy-bridge.ps1` để `v1.13.1` validator chấp nhận asset mà không thay đổi nested identity/signature.
+- [X] T028 [US2] Thêm shipped `v1.13.1` acceptance vào `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs`: outer handoff `Committed`, connection continuity và bootstrap không tự chạy.
+
+## Phase 5: User Story 3 — Manual fallback và late adopters (P2)
+
+**Independent Test:** Khi bridge không còn latest, người dùng tìm đúng bridge asset và hoàn tất manual migration/recovery trên temp installation.
+
+- [X] T029 [P] [US3] Viết failing manual fallback contract tests trong `router balancing test/Update/LegacyRecoveryTests.cs` cho explicit bridge asset requirement, signature verification và reject latest generation-only package.
+- [X] T030 [US3] Implement `scripts/Invoke-LegacyBridgeMigration.ps1` để chạy released `v1.12.4` updater với bridge asset được chỉ định trên install/state directories được kiểm soát.
+- [X] T031 [P] [US3] Viết `docs/update/v1.12.4-manual-migration.md` và `specs/002-legacy-update-bridge/release-notes-template.md` với direct bridge link, package size, planned disconnect, recovery boundary và manual fallback.
+- [X] T032 [US3] Chạy manual fallback acceptance bằng `router balancing test/Update/LegacyReleasedUpdateAcceptanceTests.cs` và ghi kết quả vào `specs/002-legacy-update-bridge/verification.md`.
+
+## Phase 6: Polish & Cross-Cutting Verification
+
+- [X] T033 Chạy full .NET suite với `--max-threads 4`, Windows MAUI build/FileVersion và Go test/vet; lưu commands/counts vào `specs/002-legacy-update-bridge/verification.md`.
+- [X] T034 [P] Hoàn thiện `specs/002-legacy-update-bridge/verification.md` với outer/nested hashes, package size, released-binary process outcomes và mọi explicit skip/giới hạn.
+- [X] T035 Chạy independent final review cho toàn branch; sửa blockers của đường update thành công bằng TDD, rerun affected/full suites và ghi accepted residuals theo Scope Clarification 2026-12-03.
+- [X] T036 Chạy Spec Kit convergence giữa `spec.md`, acceptance criteria, implementation và `verification.md`; chỉ đóng feature khi mọi evidence bắt buộc đạt.
+
+## Dependencies & Execution Order
+
+1. T001–T003 setup → T004–T012 foundation.
+2. US1 T013–T025 là MVP và phải xanh trước khi gọi bridge là tương thích legacy.
+3. US2 T026–T028 tái sử dụng bridge asset nhưng có acceptance riêng cho `v1.13.1`.
+4. US3 T029–T032 hoàn thiện policy một bridge release và late-adopter path.
+5. T033–T036 chỉ sau khi các story acceptance đạt.
+
+## Parallel Opportunities
+
+- T002/T003; T004/T006/T008/T010/T012 là các test areas độc lập.
+- Trong US1, T013, T015, T017, T019, T021, T023 có thể viết RED song song nhưng implement theo dependency và cùng file phải tuần tự.
+- T026 và T029 có thể viết song song khi package fixtures ổn định.
+- T031 và T034 là tài liệu độc lập sau khi có evidence tương ứng.
+
+## Implementation Strategy
+
+- MVP dừng ở T025 nếu legacy acceptance chưa đạt; không gọi release là tương thích.
+- US2 là gate bắt buộc vì cùng asset không được phá `v1.13.1`.
+- Không release cho tới khi US3 manual fallback và final verification/review hoàn tất.
+- Commit theo từng test→implementation group; không đổi version hoặc publish khi chưa có release decision riêng.
+
+## Phase 7: `v1.13.0` launch-state remediation
+
+- [X] T037 Cập nhật approved design/Spec Kit: chỉ `v1.13.0` là bridge, các bản sau generation-only, bổ sung shared launch-state và authenticated App acceptance theo quyết định người dùng 2026-12-03.
+- [X] T038 [US1] Thêm released-binary regression trong `LegacyReleasedUpdateAcceptanceTests.cs` để default `OwnerControlClientFactory` đọc isolated state và gọi authenticated `GetStatus`; chạy scenario và ghi RED trước production change.
+- [X] T039 [US1] Dùng `StoragePathProvider.GetDataDirectory()` trong `OwnerControlClientFactory`/`GenerationalUpdateLauncher`, truyền state cho initial migration và cập nhật launch scripts để cùng resolver; rerun T038 tới GREEN.
+- [X] T040 Chuyển bridge acceptance/package identities và release/manual docs từ ví dụ `1.13.2` sang `1.13.0`/`1.13.0-legacy`; giữ generational outer identity và release-only gating.
+- [X] T041 Chạy focused/full .NET suites cùng released `v1.12.4` main acceptance và generational outer acceptance; cập nhật `verification.md` với App control-plane evidence và các giới hạn còn lại.
+- [X] T042 Chạy Spec Kit convergence cho Phase 7; chỉ đóng scoped implementation, không mở auto-update/publish trước production-signed post-publish acceptance và kiểm tra immutable `1.13.0` identity.

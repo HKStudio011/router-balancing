@@ -3,6 +3,7 @@ using Grpc.Core;
 using System.Text.Json;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.SocketOwner.ControlPlane;
 
 namespace router_balancing.Services;
@@ -23,8 +24,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     {
         _appSettings = appSettings;
         _launchSettingsPath = launchSettingsPath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "router-balancing", "owner-launch.json");
+            StoragePathProvider.GetDataDirectory(), "owner-launch.json");
     }
 
     private async Task<IOwnerControlClient> GetClientAsync()
@@ -38,8 +38,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                 ? JsonSerializer.Deserialize<OwnerLaunchSettings>(await File.ReadAllTextAsync(_launchSettingsPath))
                 : null;
             var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "router-balancing", "runtime");
+                StoragePathProvider.GetDataDirectory(), "runtime");
             var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
             try
             {

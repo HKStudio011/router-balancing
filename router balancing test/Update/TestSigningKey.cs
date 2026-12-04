@@ -22,5 +22,8 @@ internal sealed class TestSigningKey : IDisposable
         return Convert.ToBase64String(_ecdsa.SignHash(hash));
     }
 
+    /// <summary>Xuất private key test-only cho packaging script qua environment, không ghi log.</summary>
+    public byte[] ExportPkcs8PrivateKey() => _ecdsa.ExportPkcs8PrivateKey();
+
     public void Dispose() => _ecdsa.Dispose();
 }
