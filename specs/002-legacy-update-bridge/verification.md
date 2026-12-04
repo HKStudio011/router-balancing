@@ -94,5 +94,5 @@ Independent review ở `358283e` trả **Ready to merge: No** trước khi ngư�
 - Process `OwnerRestartSmokeTests`: trước fix RED đúng lỗi filename rỗng. Sau parser + propagation, scenario stop Owner và restart bằng camelCase record **PASS (39s)** với authenticated `GetStatus`, `releaseId=restart-a`, `DispatchAllowed=true`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\rb-released-b456ade92a5642ca97ac46161bfb936f`.
 - `StartOwner` truyền `ROUTER_BALANCING_RELEASE_PUBLIC_KEY` cho debug trust và `ROUTER_BALANCING_DATA_DIRECTORY` từ parent của `RoleDirectory`; production Release vẫn dùng pinned production trust root.
 - `v1.13.0` đã chuyển prerelease để chặn latest update; `releases/latest` sau khóa trở lại `v1.12.4`. `v1.13.2` là replacement bridge, không thay immutable `v1.13.0` asset.
-- Focused `1.13.2` identity/package/parser suites: **46 passed / 0 failed**. Full .NET suite sau hotfix: **1812 passed / 0 failed / 13 explicit skips** (3m55s).
+- Focused `1.13.2` identity/package/parser suites: **47 passed / 0 failed**. Full .NET suite sau hotfix và absolute-path validation: **1813 passed / 0 failed / 13 explicit skips** (3m06s).
 - Windows Release build sau hotfix: **0 warnings / 0 errors**, App `FileVersion=1.13.2.0`.
