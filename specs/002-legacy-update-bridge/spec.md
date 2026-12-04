@@ -16,7 +16,7 @@
 
 Production `v1.13.0` xác nhận lỗi restart Owner: launch settings được ghi camelCase nhưng `OwnerControlClientFactory` và `GenerationalUpdateLauncher` deserialize bằng default case-sensitive options, khiến required paths null và `Process.Start` không có filename. `v1.13.0` đã chuyển lại prerelease để chặn latest update; `v1.12.4` là latest an toàn tạm thởi.
 
-`v1.13.2` là **hotfix bridge replacement**, outer identity `1.13.2`, nested identity `1.13.2-legacy`; không sửa/replace immutable `v1.13.0` asset. Parser dùng chung phải case-insensitive và validate required launch settings trước process start. Acceptance bắt buộc phải chứng minh App restart Owner từ camelCase `owner-launch.json` sau khi Owner bị stop, không chỉ pass khi Owner đã healthy. `v1.13.2` chỉ chuyển full/latest sau production-signed post-publish restart acceptance; các accepted residuals trước đó vẫn giữ nguyên.
+`v1.13.3` là **hotfix bridge replacement**, outer identity `1.13.3`, nested identity `1.13.3-legacy`; không sửa/replace immutable `v1.13.0` asset. Parser dùng chung phải case-insensitive và validate required launch settings trước process start. Acceptance bắt buộc phải chứng minh App restart Owner từ camelCase `owner-launch.json` sau khi Owner bị stop, không chỉ pass khi Owner đã healthy. `v1.13.3` chỉ chuyển full/latest sau production-signed post-publish restart acceptance; các accepted residuals trước đó vẫn giữ nguyên.
 
 ## User Scenarios & Testing *(mandatory)*
 
