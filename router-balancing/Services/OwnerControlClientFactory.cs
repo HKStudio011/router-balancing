@@ -76,9 +76,9 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             if (settings is null)
                 throw new InvalidOperationException("Owner is offline and launch settings are missing.");
             StartOwner(settings);
-            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromSeconds(30),
+            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromMinutes(2),
                 _expectNewEpoch ? _lastEpoch : null);
-            var verified = await VerifyClientAsync(connection, TimeSpan.FromSeconds(30));
+            var verified = await VerifyClientAsync(connection, TimeSpan.FromMinutes(2));
             _client = verified;
             _expectNewEpoch = false;
             _lastEpoch = connection.OwnerEpoch;
