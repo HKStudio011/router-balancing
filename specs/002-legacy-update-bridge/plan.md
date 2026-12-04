@@ -120,6 +120,14 @@ router balancing test/
 - Giữ committed launch record trước App launch, không tự suy Owner từ payload chưa xác thực.
 - Chuyển acceptance/package identities sang `1.13.0`; chạy focused/full/released suites và cập nhật verification/convergence. Không mở auto-update trước production-signed acceptance.
 
+### Phase 6 — `v1.13.2` launch-settings hotfix
+
+- Chuyển `v1.13.0` về prerelease sau production failure; `v1.13.2` là replacement bridge với outer `1.13.2` và nested `1.13.2-legacy`.
+- Viết unit regression cho camelCase launch settings và invalid record trước `Process.Start`.
+- Dùng một parser case-insensitive, validate required fields cho `OwnerControlClientFactory` và `GenerationalUpdateLauncher`.
+- Thêm process smoke: Owner bị stop sau handoff, App factory phải restart Owner từ camelCase record thành công.
+- Chạy full suite, production-signed release workflow và post-publish restart acceptance trước khi mở `v1.13.2` full/latest.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

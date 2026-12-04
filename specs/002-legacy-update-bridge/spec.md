@@ -12,6 +12,12 @@
 
 Đây là bước chuyển tiếp một lần, chỉ phục vụ bridge **`v1.13.0`** cho released `v1.12.4`; outer identity `1.13.0`, nested identity `1.13.0-legacy`. Các release sau `v1.13.0` đều generation-only và không hỗ trợ flat migration; late `v1.12.4` phải dùng manual bridge fallback. Release gate ưu tiên đường update thành công và App thật kết nối được authenticated Owner sau migration; không mở rộng thêm hardening cho các process race/fault hiếm ngoài đường bắt buộc này. Các independent-review findings ngoài success path vẫn là accepted residual, không tuyên bố đã sửa. Trust/signature, exact PID cleanup, không production AppData/provider quota và manual recovery trước bootstrap giữ nguyên. Auto-update chỉ mở sau production-signed post-publish acceptance; identity `1.13.0` không được reuse nếu đã từng phân phối signed asset khác.
 
+## Hotfix Addendum — 2026-12-04
+
+Production `v1.13.0` xác nhận lỗi restart Owner: launch settings được ghi camelCase nhưng `OwnerControlClientFactory` và `GenerationalUpdateLauncher` deserialize bằng default case-sensitive options, khiến required paths null và `Process.Start` không có filename. `v1.13.0` đã chuyển lại prerelease để chặn latest update; `v1.12.4` là latest an toàn tạm thởi.
+
+`v1.13.2` là **hotfix bridge replacement**, outer identity `1.13.2`, nested identity `1.13.2-legacy`; không sửa/replace immutable `v1.13.0` asset. Parser dùng chung phải case-insensitive và validate required launch settings trước process start. Acceptance bắt buộc phải chứng minh App restart Owner từ camelCase `owner-launch.json` sau khi Owner bị stop, không chỉ pass khi Owner đã healthy. `v1.13.2` chỉ chuyển full/latest sau production-signed post-publish restart acceptance; các accepted residuals trước đó vẫn giữ nguyên.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

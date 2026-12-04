@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -102,9 +101,8 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     {
         if (!File.Exists(_launchSettingsPath))
             return await RunInitialMigrationAsync(zipPath, releaseId);
-        var settings = JsonSerializer.Deserialize<OwnerControlClientFactory.OwnerLaunchSettings>(
-            await File.ReadAllTextAsync(_launchSettingsPath))
-            ?? throw new InvalidOperationException("Owner launch settings are invalid.");
+        var settings = OwnerControlClientFactory.ParseLaunchSettings(
+            await File.ReadAllTextAsync(_launchSettingsPath));
         var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
         var updater = Path.Combine(AppContext.BaseDirectory, "RouterBalancing.Updater.exe");

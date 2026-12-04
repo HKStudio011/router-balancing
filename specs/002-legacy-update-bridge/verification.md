@@ -85,3 +85,12 @@ Independent review ở `358283e` trả **Ready to merge: No** trước khi ngư�
 - Lỗi journal write cuối có thể đi nhầm vào rollback sau committed launch record.
 - Post-commit launch logging có thể làm mất release/generation metadata trong recovery outcome khi chính log path lỗi.
 - `PostCommitAppFailure` trong combined run trước Keeper fix timeout ở stable retry; chưa có combined rerun sau fix và không được tính là PASS mới.
+
+## `v1.13.2` launch-settings hotfix evidence
+
+- Production DB log lúc `2026-12-04T06:48Z` xác nhận `Cannot start process because a file name has not been provided` trong `OwnerControlClientFactory.StartOwner`, làm `SocketOwnerProxyHost` không đạt `IsRunning` và UI treo loading.
+- Deserialize production `owner-launch.json` bằng default options trả `OwnerExecutablePath=null`, `GenerationDirectory=null`, `PackagePath=null`, `Port=0` dù JSON có đủ camelCase fields. Cùng file với `PropertyNameCaseInsensitive=true` trả đúng paths và `Port=5280`.
+- Unit `OwnerControlClientFactoryTests`: **2/2 PASS** — camelCase phải truyền executable path tới process start; invalid record phải throw `InvalidDataException` trước start. Trước fix cả hai RED đúng `Cannot start process because a file name has not been provided`.
+- Process `OwnerRestartSmokeTests`: trước fix RED đúng lỗi filename rỗng. Sau parser + propagation, scenario stop Owner và restart bằng camelCase record **PASS (39s)** với authenticated `GetStatus`, `releaseId=restart-a`, `DispatchAllowed=true`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\rb-released-b456ade92a5642ca97ac46161bfb936f`.
+- `StartOwner` truyền `ROUTER_BALANCING_RELEASE_PUBLIC_KEY` cho debug trust và `ROUTER_BALANCING_DATA_DIRECTORY` từ parent của `RoleDirectory`; production Release vẫn dùng pinned production trust root.
+- `v1.13.0` đã chuyển prerelease để chặn latest update; `releases/latest` sau khóa trở lại `v1.12.4`. `v1.13.2` là replacement bridge, không thay immutable `v1.13.0` asset.
