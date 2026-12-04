@@ -46,10 +46,11 @@ dotnet "router balancing test/bin/Debug/net10.0/router balancing test.dll" --exp
 ## Full verification
 
 - Baseline trước implementation: **1769 passed / 0 failed / 2 explicit skips**.
-- Final full .NET suite sau Phase 7 launch-state/startup remediation: **1810 passed / 0 failed / 12 explicit skips** (2m14s). Gồm 10 released-binary acceptance tests được skip mặc định và chạy riêng theo evidence ở trên, một 10-minute grace test và một packaged smoke test.
+- Release-candidate full .NET suite trên `master` sau merge/version/nullable guard: **1810 passed / 0 failed / 12 explicit skips** (2m56s). Gồm 10 released-binary acceptance tests được skip mặc định và chạy riêng theo evidence ở trên, một 10-minute grace test và một packaged smoke test.
 - Focused `1.13.0` identity/package suites: **44 passed / 0 failed**. Một trace regression (`KeyNotFoundException` che PE validation) được full suite bắt và sửa bằng `TryGetValue`; focused regression và full rerun đều GREEN.
-- Windows MAUI build: **0 warnings / 0 errors**; `FileVersion=1.13.1.0` tại commit `5b488a3`.
+- Windows MAUI Release build trên `master`: **0 warnings / 0 errors**; `FileVersion=1.13.0.0` sau version bump và nullable guard.
 - Go test/vet: `go test ./...` và `go vet ./...` pass tại `sidecar/opencode-proxy` (cached rerun sau lỗi unlinkat test binary tạm thởi).
+- Integration commits: merge `43c4ded`, version `fc36a68`, nullable guard `4533ae7`; release candidate không có uncommitted source changes.
 - Independent final review: **đã chạy** tại `358283e`; verdict `No` trước Scope Clarification. Success-path blocker được sửa và các residual còn lại được người dùng chấp nhận theo danh sách dưới đây.
 - Spec Kit convergence: **converged theo Scope Clarification 2026-12-03**; 18 FR, 6 SC, 8 acceptance scenarios, 8 edge cases và 12 plan decisions đã đối chiếu; không có actionable gap mới trong scoped gate.
 - Phase 7 convergence: `FR-005`, `FR-015`, `SC-001`, plan Phase 5 và T037–T041 đạt; scoped implementation đã hội tụ. Production-signed/post-publish acceptance và remote-tag handling vẫn là release gate riêng.
