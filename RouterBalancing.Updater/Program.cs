@@ -156,6 +156,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
                 Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
             });
+            if (owner is null) throw new InvalidOperationException("Socket Owner could not be started.");
             ownerOutput = new OwnerOutputBuffer(owner);
             var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
             try
