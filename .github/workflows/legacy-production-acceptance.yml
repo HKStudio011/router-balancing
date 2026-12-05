@@ -55,6 +55,8 @@ jobs:
           New-Item -ItemType Directory -Path $evidence -Force | Out-Null
           & icacls $PWD.Path /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
           & icacls $evidence /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)F" /T | Out-Null
+          $dotnetRoot = Split-Path -Parent (Get-Command dotnet -CommandType Application).Source
+          & icacls $dotnetRoot /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
           try {
             & scripts/Invoke-UnelevatedAcceptance.ps1 `
               -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
