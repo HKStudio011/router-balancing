@@ -140,7 +140,7 @@ Sau khi latest chuyển sang release generation-only kế tiếp, người còn 
 ### Measurable Outcomes
 
 - **SC-001**: Acceptance từ released `v1.12.4` đạt app mới healthy, `OwnerControlClientFactory` mặc định tạo authenticated client và `GetStatus` thành công trong isolated state, second launch không tạo thêm Owner hoặc chạy lại migration.
-- **SC-002**: 100% acceptance runs từ `v1.13.1` đạt `Committed` bằng cùng asset mà không thay đổi handoff semantics.
+- **SC-002**: 100% acceptance runs từ `v1.13.1` đạt `Committed` bằng cùng asset mà không thay đổi handoff semantics. **WAIVED 2026-12-06:** ngưởi dùng bỏ requirement này vì shipped `v1.13.1` release/cache không còn; không ghi nhận là PASS và không dùng binary thay thế.
 - **SC-003**: 100% injected pre-commit failures sau khi bootstrapper chạy khôi phục đúng released `v1.12.4` hashes và không để candidate chạy sót.
 - **SC-004**: 100% injected post-commit failures giữ generation/Owner và được retry ở lần launch sau.
 - **SC-005**: 100% nested/outer tamper cases bị từ chối; không test nào ghi vào production AppData hoặc gọi real provider quota.

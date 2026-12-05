@@ -112,13 +112,13 @@
 - [X] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
 - [X] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
 - [X] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD. Evidence: full rerun 1824/0/13, Windows build 0/0; host review không có finding mới nhưng không thay production acceptance.
-- [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. **Hai paths PASS trên clean runner `47565247984`; vẫn BLOCKED requirement cùng asset từ shipped `v1.13.1` vì release/cache không còn.** Không release nếu thiếu evidence hoặc có waiver mới.
+- [X] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. Clean run `47569926782` PASS cả hai paths; ngưởi dùng đã waive shipped `v1.13.1` requirement ngày 2026-12-06.
 
 ## Phase 10: `v1.13.4` signed prerelease
 
 - [X] T056 Theo quyết định prerelease của ngưởi dùng, đổi App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`, bridge identities `1.13.4`/`1.13.4-legacy`; full serial suite **1824/0/13**, Windows Release build **0/0**, actual `FileVersion=1.13.4.0`.
 - [X] T057 Push release commit `0eeefbc`, tạo `v1.13.4` **prerelease** với `LEGACY_BRIDGE_PACKAGE_ID=v1.13.4`; workflow `47524276619` success, signed outer/nested assets, SHA-256 và attestation verified. `releases/latest` vẫn `v1.12.4`.
-- [ ] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; ghi mọi blocker và giữ prerelease nếu T055 chưa đạt. **Legacy success/rollback PASS trên clean runner; generational `v1.13.1` evidence vẫn BLOCKED vì shipped asset không còn.**
+- [X] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; clean run `47569926782` PASS success/rollback. `v1.13.1` được ngưởi dùng waive, không được ghi là PASS.
 
 ## Phase 11: Clean-runner production acceptance
 
