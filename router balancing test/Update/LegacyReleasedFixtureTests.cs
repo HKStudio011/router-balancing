@@ -57,6 +57,19 @@ public sealed class LegacyReleasedFixtureTests
     }
 
     [Fact]
+    public void Dispose_DisposedTrackedProcess_DoesNotPreventCleanup()
+    {
+        var fixture = new LegacyReleasedFixture();
+        var disposed = new Process();
+        disposed.Dispose();
+        fixture.Track(disposed);
+
+        fixture.Dispose();
+
+        Assert.False(Directory.Exists(fixture.Root));
+    }
+
+    [Fact]
     public void Dispose_UntrackedProcessUnderRoot_IsStoppedWithoutTouchingUnrelated()
     {
         var fixture = new LegacyReleasedFixture();

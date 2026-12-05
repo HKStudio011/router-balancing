@@ -59,7 +59,18 @@ internal sealed class LegacyReleasedFixture : IDisposable
     {
         var prefix = Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
-        var knownIds = _processes.Select(process => process.Id).ToHashSet();
+        var knownIds = new HashSet<int>();
+        foreach (var tracked in _processes)
+        {
+            try
+            {
+                knownIds.Add(tracked.Id);
+            }
+            catch (InvalidOperationException)
+            {
+                // Tracked Process đã dispose không còn Id; vòng cleanup phía sau sẽ bỏ qua nó.
+            }
+        }
         foreach (var process in Process.GetProcesses())
         {
             try
