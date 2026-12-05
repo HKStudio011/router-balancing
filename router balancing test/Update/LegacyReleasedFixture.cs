@@ -55,6 +55,34 @@ internal sealed class LegacyReleasedFixture : IDisposable
         _processes.Add(process);
     }
 
+    private void DiscoverProcessesUnderRoot()
+    {
+        var prefix = Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var knownIds = _processes.Select(process => process.Id).ToHashSet();
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                var path = process.MainModule?.FileName;
+                if (path?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true
+                    && knownIds.Add(process.Id))
+                {
+                    _processes.Add(process);
+                }
+                else
+                {
+                    process.Dispose();
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
+                or System.ComponentModel.Win32Exception)
+            {
+                process.Dispose();
+            }
+        }
+    }
+
     public static string RequireReleasedFile(string root, string relativePath)
     {
         var safeRoot = EnsureTemporaryRoot(root);
@@ -72,6 +100,7 @@ internal sealed class LegacyReleasedFixture : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        DiscoverProcessesUnderRoot();
         foreach (var process in _processes)
         {
             try

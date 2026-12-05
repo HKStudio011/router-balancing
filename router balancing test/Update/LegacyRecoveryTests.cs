@@ -336,6 +336,40 @@ public sealed class LegacyRecoveryTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        var prefix = _root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                if (process.MainModule?.FileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true
+                    && !process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(30_000);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
+                or System.ComponentModel.Win32Exception)
+            {
+                // Process đã exit hoặc không đọc được metadata; không mở rộng cleanup ngoài root.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+        for (var attempt = 0; attempt < 20 && Directory.Exists(_root); attempt++)
+        {
+            try
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 19) throw;
+                Thread.Sleep(250);
+            }
+        }
     }
 }

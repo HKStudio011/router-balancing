@@ -49,7 +49,18 @@ public sealed class LegacyProcessReadinessTests
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            for (var attempt = 0; attempt < 20 && Directory.Exists(root); attempt++)
+            {
+                try
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == 19) throw;
+                    await Task.Delay(250);
+                }
+            }
         }
     }
 }

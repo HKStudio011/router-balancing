@@ -57,6 +57,44 @@ public sealed class LegacyReleasedFixtureTests
     }
 
     [Fact]
+    public void Dispose_UntrackedProcessUnderRoot_IsStoppedWithoutTouchingUnrelated()
+    {
+        var fixture = new LegacyReleasedFixture();
+        var shell = Path.Combine(fixture.InstallRoot, "pwsh.exe");
+        File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe"), shell);
+        var rootProcess = Process.Start(new ProcessStartInfo
+        {
+            FileName = shell,
+            WorkingDirectory = fixture.InstallRoot,
+            UseShellExecute = false,
+            Arguments = "-NoProfile -Command Start-Sleep -Seconds 30",
+        })!;
+        var rootProcessId = rootProcess.Id;
+        var unrelated = Process.Start(new ProcessStartInfo("pwsh")
+        {
+            UseShellExecute = false,
+            Arguments = "-NoProfile -Command Start-Sleep -Seconds 30",
+        })!;
+        try
+        {
+            fixture.Dispose();
+
+            Assert.Throws<ArgumentException>(() => Process.GetProcessById(rootProcessId));
+            Assert.False(unrelated.HasExited);
+            Assert.False(Directory.Exists(fixture.Root));
+        }
+        finally
+        {
+            if (!rootProcess.HasExited) rootProcess.Kill(entireProcessTree: true);
+            if (!unrelated.HasExited) unrelated.Kill(entireProcessTree: true);
+            rootProcess.Dispose();
+            unrelated.Dispose();
+            fixture.Dispose();
+        }
+    }
+
+    [Fact]
     public void Dispose_StopsOnlyTrackedProcesses()
     {
         var fixture = new LegacyReleasedFixture();
