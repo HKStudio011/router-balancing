@@ -112,16 +112,16 @@
 - [X] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
 - [X] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
 - [X] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD. Evidence: full rerun 1824/0/13, Windows build 0/0; host review không có finding mới nhưng không thay production acceptance.
-- [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. **BLOCKED:** production network chưa chạy; rollback fixture bị production single-instance mutex và stable-launch run timeout. Ngưởi dùng chọn giữ App production ngày 2026-12-05. Không release nếu thiếu bất kỳ evidence nào.
+- [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. **Hai paths PASS trên clean runner `47565247984`; vẫn BLOCKED requirement cùng asset từ shipped `v1.13.1` vì release/cache không còn.** Không release nếu thiếu evidence hoặc có waiver mới.
 
 ## Phase 10: `v1.13.4` signed prerelease
 
 - [X] T056 Theo quyết định prerelease của ngưởi dùng, đổi App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`, bridge identities `1.13.4`/`1.13.4-legacy`; full serial suite **1824/0/13**, Windows Release build **0/0**, actual `FileVersion=1.13.4.0`.
 - [X] T057 Push release commit `0eeefbc`, tạo `v1.13.4` **prerelease** với `LEGACY_BRIDGE_PACKAGE_ID=v1.13.4`; workflow `47524276619` success, signed outer/nested assets, SHA-256 và attestation verified. `releases/latest` vẫn `v1.12.4`.
-- [ ] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; ghi mọi blocker và giữ prerelease nếu T055 chưa đạt. **Asset download/trust/version verified; full application acceptance vẫn BLOCKED.**
+- [ ] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; ghi mọi blocker và giữ prerelease nếu T055 chưa đạt. **Legacy success/rollback PASS trên clean runner; generational `v1.13.1` evidence vẫn BLOCKED vì shipped asset không còn.**
 
 ## Phase 11: Clean-runner production acceptance
 
 - [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
 - [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
-- [ ] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Chỉ báo đề xuất promote sau khi cả hai production paths pass; không tự đổi latest. **Local production success/stable PASS 3m19s; chờ clean-runner rollback evidence.**
+- [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Clean run `47565247984`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; không tự đổi latest. Requirement `v1.13.1` được tách thành blocker riêng.
