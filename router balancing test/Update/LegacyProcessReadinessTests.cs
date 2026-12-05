@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.Versioning;
 using RouterBalancing.LegacyMigrationBootstrap;
 
@@ -12,31 +10,46 @@ public sealed class LegacyProcessReadinessTests
     [Fact]
     public async Task WaitAsync_ProcessWithOwnedHealthEndpoint_Returns()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var responseTask = Task.Run(async () =>
+        var root = Directory.CreateTempSubdirectory("rb-readiness-").FullName;
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+        var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyHealthApp",
+            "LegacyHealthApp.csproj");
+        var build = new ProcessStartInfo
         {
-            using var client = await listener.AcceptTcpClientAsync();
-            await using var stream = client.GetStream();
-            var request = new byte[4096];
-            _ = await stream.ReadAsync(request);
-            var body = """{"status":"ok"}"""u8.ToArray();
-            var headers = System.Text.Encoding.ASCII.GetBytes(
-                $"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-            await stream.WriteAsync(headers);
-            await stream.WriteAsync(body);
-        });
-        using var process = Process.GetCurrentProcess();
+            FileName = "dotnet",
+            WorkingDirectory = repositoryRoot,
+            UseShellExecute = false,
+        };
+        build.ArgumentList.Add("build");
+        build.ArgumentList.Add(project);
+        build.ArgumentList.Add("--output");
+        build.ArgumentList.Add(root);
+        using (var buildProcess = Process.Start(build) ?? throw new InvalidOperationException("Cannot build health fixture."))
+        {
+            await buildProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            Assert.True(buildProcess.ExitCode == 0, $"Health fixture build exited with {buildProcess.ExitCode}.");
+        }
+
+        var state = Directory.CreateDirectory(Path.Combine(root, "state")).FullName;
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(root, "router-balancing.exe"),
+            WorkingDirectory = root,
+            UseShellExecute = false,
+        };
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = state;
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start health fixture.");
         try
         {
+            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(15), CancellationToken.None);
+            var port = int.Parse(await File.ReadAllTextAsync(Path.Combine(state, "legacy-health.port")));
             Assert.Contains(port, LegacyProcessReadiness.GetListeningPorts(process.Id));
-            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(2), CancellationToken.None);
-            await responseTask.WaitAsync(TimeSpan.FromSeconds(1));
         }
         finally
         {
-            listener.Stop();
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 }

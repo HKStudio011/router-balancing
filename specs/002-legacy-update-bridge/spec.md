@@ -28,6 +28,10 @@ Automatic/manual recovery phải quarantine `owner-launch.json`, `current-genera
 
 Release gate bổ sung: chạy released `v1.12.4` end-to-end qua network thật có throttle/stall/disconnect; xác nhận App mới có `Version`, `ApplicationDisplayVersion`, actual `FileVersion` khớp tag, authenticated Owner healthy và stable launch. Sau rollback phải start lại chính released App `v1.12.4`, xác nhận UI/proxy usable mà không reinstall. Local package/process-restart evidence không thay thế gate này.
 
+## Prerelease Addendum — 2026-12-05
+
+Ngưởi dùng chọn tạo **`v1.13.4` prerelease** để có production-signed artifact phục vụ acceptance. Đây là bridge replacement với outer `1.13.4`, nested `1.13.4-legacy`; không reuse identity `v1.13.3`. Prerelease không được chuyển full/latest và không mở auto-update trước khi T055 đạt. Quyết định này không rút lại các released-binary failures đã ghi và không phải tuyên bố production-ready.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

@@ -113,3 +113,9 @@
 - [X] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
 - [X] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD. Evidence: full rerun 1824/0/13, Windows build 0/0; host review không có finding mới nhưng không thay production acceptance.
 - [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. **BLOCKED:** production network chưa chạy; rollback fixture bị production single-instance mutex và stable-launch run timeout. Ngưởi dùng chọn giữ App production ngày 2026-12-05. Không release nếu thiếu bất kỳ evidence nào.
+
+## Phase 10: `v1.13.4` signed prerelease
+
+- [X] T056 Theo quyết định prerelease của ngưởi dùng, đổi App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`, bridge identities `1.13.4`/`1.13.4-legacy`; full serial suite **1824/0/13**, Windows Release build **0/0**, actual `FileVersion=1.13.4.0`.
+- [ ] T057 Push release commit, tạo `v1.13.4` **prerelease** với `LEGACY_BRIDGE_PACKAGE_ID=v1.13.4`; verify workflow, signed outer/nested assets, SHA-256 và attestation. Không chuyển full/latest.
+- [ ] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; ghi mọi blocker và giữ prerelease nếu T055 chưa đạt.

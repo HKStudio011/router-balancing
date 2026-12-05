@@ -22,7 +22,10 @@
 - Windows MAUI build `net10.0-windows10.0.19041.0`: **0 warnings / 0 errors**. OCR Delegate preview/rule đã chạy cho `4840624..37836c5`; host review các production files không có finding mới đủ evidence. Điều này không vượt qua được released-binary failures bên dưới.
 - Released `LegacyV1124_OwnerFailure_RollsBackReleasedHashes`: **FAILED / BLOCKED** sau 7m40s. App `v1.12.4` thật exit `0` trước health, outcome `RecoveryRequired`. Production App đang chạy PID `5472` từ `D:\Program Files\Router Balancing\router-balancing.exe`; released App dùng global single-instance mutex và `Environment.Exit(0)` khi mutex đã tồn tại. Ngưởi dùng chọn **giữ App production**, nên không rerun được isolated rollback acceptance và không kill process.
 - Released `LegacyV1124_BridgePackage_MigratesAndStableLaunches`: **FAILED** sau 5m41s. Migration đạt `Committed` và Owner/App control-plane checks đã qua, nhưng stable launcher timeout 30 giây ở `AppStartRequested`, chưa thấy `ProcessStarted` cho stable App trong trace. Nguyên nhân chưa được xác định; không gọi là flake hay production PASS.
-- Không có production-signed network download → update → rollback acceptance mới; T055 vẫn **BLOCKED**, release gate vẫn đóng.
+- Không có production-signed network download → update → rollback acceptance mới; T055 vẫn **BLOCKED**, release gate full/latest vẫn đóng.
+- `v1.13.4` identities đã cập nhật outer/nested và App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`. Readiness test được sửa để dùng child PID riêng sau khi parallel test host listener làm nó return sai.
+- Parallel full runs có các timeout di chuyển giữa nhiều test tích hợp; không bỏ qua failures. Full rerun bằng `router balancing test.dll --parallel none` đạt **1824 passed / 0 failed / 13 skipped** (12m44s). Windows Release build **0 warnings / 0 errors**, actual `FileVersion=1.13.4.0`.
+- Ngưởi dùng chọn tạo `v1.13.4` **prerelease** để lấy signed artifact; `releases/latest` lúc preflight vẫn là `v1.12.4`. Prerelease không thay đổi T055/full-latest gate.
 - Đây mới là loopback/unit/fixture evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
 
 ## Released-binary acceptance

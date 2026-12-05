@@ -136,6 +136,12 @@ router balancing test/
 - Đóng commit boundary: journal failure sau committed launch record không được restore legacy/rollback generation.
 - Chạy focused/full suites, OCR Delegate re-review và released-binary network/update/App-start/rollback-App-start acceptance; cập nhật verification bằng evidence thật.
 
+### Phase 8 — `v1.13.4` signed prerelease
+
+- Theo lựa chọn ngưởi dùng 2026-12-05, tạo prerelease `v1.13.4` để lấy production-signed acceptance artifact; giữ latest ở `v1.12.4`.
+- Đổi App/package/test identities sang `1.13.4` và `1.13.4-legacy`; verify actual FileVersion và full suite trước publish.
+- Publish qua release workflow, verify signatures/hashes/attestation và tiếp tục T055. Không chuyển full/latest khi còn blocker.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |
