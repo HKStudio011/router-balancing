@@ -76,6 +76,8 @@ public sealed class LegacyUpdateDownloadDriverTests
             "LegacyUpdateDownloadDriver.csproj");
         var output = Path.Combine(fixture.Root, "driver");
         var build = fixture.CreateProcess("dotnet");
+        build.WorkingDirectory = repositoryRoot;
+        build.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
         AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy, "--output", output);
         build.RedirectStandardOutput = false;
         build.RedirectStandardError = false;
