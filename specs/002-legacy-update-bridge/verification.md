@@ -26,6 +26,10 @@
 - `v1.13.4` identities đã cập nhật outer/nested và App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`. Readiness test được sửa để dùng child PID riêng sau khi parallel test host listener làm nó return sai.
 - Parallel full runs có các timeout di chuyển giữa nhiều test tích hợp; không bỏ qua failures. Full rerun bằng `router balancing test.dll --parallel none` đạt **1824 passed / 0 failed / 13 skipped** (12m44s). Windows Release build **0 warnings / 0 errors**, actual `FileVersion=1.13.4.0`.
 - Ngưởi dùng chọn tạo `v1.13.4` **prerelease** để lấy signed artifact; `releases/latest` lúc preflight vẫn là `v1.12.4`. Prerelease không thay đổi T055/full-latest gate.
+- `v1.13.4` release commit `0eeefbc102587303be566ed105966a55b11691b8`; workflow `47524276619` completed **success** sau signing approval của ngưởi dùng. Release vẫn `isPrerelease=true`: https://github.com/HKStudio011/router-balancing/releases/tag/v1.13.4.
+- Downloaded outer ZIP: **547,604,863 bytes**, SHA-256 `ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71`; signature SHA-256 `3bebf16ff55d3c8535dd4fb34bcdf99c1277f8abfaa1c823d6ca9979a95eed0e`, khớp `SHA256SUMS.txt`. Outer/nested ECDSA và attestation đều verify thành công.
+- Nested ZIP: **257,557,728 bytes**, SHA-256 `f4e0a250238bf1360a44374be012e5a86ee83a370aa656422d8dd773cece71d1`. Outer identity `1.13.4`, nested `1.13.4-legacy`; App `FileVersion=1.13.4.0`, assembly version `1.13.4.0`, product version `1.13.4+0eeefbc...`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-release-47524276619`.
+- Post-publish check: `releases/latest` vẫn `v1.12.4`. Asset download/trust/version evidence không chứng minh App auto-update, stable launch hoặc rollback; T055/T058 vẫn **BLOCKED**.
 - Đây mới là loopback/unit/fixture evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
 
 ## Released-binary acceptance
