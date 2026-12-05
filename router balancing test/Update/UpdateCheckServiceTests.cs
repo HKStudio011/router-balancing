@@ -179,6 +179,8 @@ public class UpdateCheckServiceTests
 
         public string? DownloadedZipPath { get; set; }
 
+        public string? LastDownloadError => null;
+
         /// <summary>Chặn CheckForUpdatesAsync cho tới khi test giải phóng — giữ lần check "đang chạy".</summary>
         public TaskCompletionSource<bool>? CheckGate { get; set; }
 
@@ -195,8 +197,8 @@ public class UpdateCheckServiceTests
 
         public bool IsUpdateAvailable(ReleaseInfo release) => NewerAvailable;
 
-        public Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress) =>
-            throw new NotSupportedException();
+        public Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<bool> InstallUpdateAsync() => throw new NotSupportedException();
     }

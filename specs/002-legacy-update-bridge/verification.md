@@ -1,5 +1,22 @@
 # Verification: Legacy Update Bridge
 
+## Production incident 2026-12-05 — release gate đang BLOCKED
+
+- Ngưởi dùng thu hồi các release `1.13+`; `v1.13.3` không còn được chấp nhận là production-ready và `releases/latest` được giữ ở `v1.12.4`.
+- Evidence dưới đây là **lịch sử**, không chứng minh full auto-update: chưa có released `v1.12.4` download package ~547 MB qua network thật tới updater/App mới, và chưa có App `v1.12.4` usable sau rollback.
+- Production incident còn `owner-launch.json` trỏ generation đã mất và outcome `RecoveryRequired`; ngưởi dùng phải xóa/cài lại `v1.12.4`. Vì vậy rollback/recovery trước đây **FAILED**, kể cả khi hash restore hoặc process `Start` từng PASS.
+- Các dòng `RolledBack` ở evidence cũ chỉ chứng minh file/process boundary đã test lúc đó, không chứng minh UI/proxy usable. Chúng không thỏa release gate mới.
+- Không tạo release/version mới cho tới khi T050–T055 và Spec Kit Production Incident Addendum 2026-12-05 hoàn tất.
+
+## Incident remediation evidence — 2026-12-05
+
+- **Đính chính root-cause hypothesis:** custom handler không tái tạo network cancellation nên test đầu PASS giả. Thay bằng `HttpListener`/TCP loopback thật, response gửi 6 chunk có byte mới trong khoảng 240 ms với `HttpClient.Timeout=100 ms` vẫn hoàn tất trên code cũ. Không có evidence rằng timeout tổng 100 giây cắt body đang tiến triển; không sửa production dựa trên hypothesis đó. Production network acceptance vẫn bắt buộc.
+- Premature EOF RED đúng `Assert.Null` nhận non-null path; sau exact `Content-Length`/overall byte check thì GREEN. Idle sau byte đầu RED vì operation vẫn `WaitingForActivation` sau 500 ms; `IdleWatchdogStream` làm operation kết thúc đúng ngưỡng test.
+- Caller cancellation và `UpdateCoordinator.CancelUpdate` RED trước khi token được truyền; UI diagnostics RED vì chỉ có `no zip file returned`. Sau propagation, token cancel network read và error expected/received được log.
+- Range resume RED: connection đóng sau 3 byte trả `null`, không có retry. Sau implementation: request hai dùng `Range: bytes=3-` + `If-Range: "v1"`, nhận đúng `206` và ghép payload. Server ignore Range trả `200` thì restart; ETag đổi giữa `206` thì bỏ partial và request ba không có Range.
+- Focused verification tuần tự: `GitHubAppUpdateServiceTests` **22 passed / 0 failed**, `UpdateCoordinatorTests` **16 / 0**, `UpdateCheckServiceTests` **7 / 0**. Một lần chạy build song song gặp CS2012 file lock; lệnh tuần tự rerun GREEN và là evidence được dùng.
+- Đây mới là loopback/unit evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
+
 ## Released-binary acceptance
 
 Tất cả scenarios dùng install roots và APPDATA/LOCALAPPDATA/state directories tạm, exact PID cleanup và test-only ECDSA key. Không dùng production AppData hoặc real provider quota.

@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using RouterBalancing.Core.Engine;
 
 namespace RouterBalancing.Core.Update;
 
@@ -16,6 +18,9 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     private const string UpdateFolderName = "RouterBalancing_Update";
 
     private readonly HttpClient _http;
+    private readonly TimeSpan _downloadIdleTimeout;
+    private readonly TimeSpan _downloadRetryDelay;
+    private readonly int _maxDownloadAttempts;
 
     /// <summary>
     /// Public key (SPKI Base64) verify chữ ký zip update — production dùng
@@ -28,6 +33,9 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
 
     /// <inheritdoc />
     public string? DownloadedZipPath { get; private set; }
+
+    /// <inheritdoc />
+    public string? LastDownloadError { get; private set; }
 
     /// <summary>
     /// Đường dẫn file chữ ký (.sig) đã tải kèm zip (nếu có).
@@ -45,7 +53,8 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
 
     // Overload nội bộ cho test: Assembly.GetEntryAssembly() trong test host trả về testhost
     // chứ không phải app — không ép được thì mọi assertion về version sẽ phụ thuộc runner.
-    internal GitHubAppUpdateService(HttpClient http, string currentVersion, string? signingPublicKeyBase64 = null)
+    internal GitHubAppUpdateService(HttpClient http, string currentVersion, string? signingPublicKeyBase64 = null,
+        TimeSpan? downloadIdleTimeout = null, TimeSpan? downloadRetryDelay = null, int maxDownloadAttempts = 3)
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(currentVersion);
@@ -53,6 +62,9 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
         _http = http;
         CurrentVersion = currentVersion;
         _signingPublicKeyBase64 = signingPublicKeyBase64 ?? PackageSignatureVerifier.ReleasePublicKeyBase64;
+        _downloadIdleTimeout = downloadIdleTimeout ?? TimeSpan.FromSeconds(60);
+        _downloadRetryDelay = downloadRetryDelay ?? TimeSpan.FromMilliseconds(500);
+        _maxDownloadAttempts = Math.Max(1, maxDownloadAttempts);
     }
 
     /// <inheritdoc />
@@ -117,7 +129,8 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     }
 
     /// <inheritdoc />
-    public async Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress)
+    public async Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
+        CancellationToken cancellationToken = default)
     {
         // Tải file + ghi đĩa là thao tác Windows-only theo contract của updater.
         if (!OperatingSystem.IsWindows()) return null;
@@ -127,6 +140,7 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
         // (InstallUpdateAsync chỉ check File.Exists nên sẽ cài bản hỏng).
         DownloadedZipPath = null;
         DownloadedSignaturePath = null;
+        LastDownloadError = null;
 
         string? zipPath = null;
         string? signaturePath = null;
@@ -136,7 +150,11 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
                 a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
                 !a.Name.Contains("symbols", StringComparison.OrdinalIgnoreCase));
 
-            if (asset is null) return null;
+            if (asset is null)
+            {
+                LastDownloadError = "Release does not contain an update ZIP asset.";
+                return null;
+            }
 
             // Fail-closed: release không có file .sig → không tin được zip, từ chối update.
             // (Các release trước khi triển khai ký sẽ không cập nhật được — intended.)
@@ -145,6 +163,7 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
             if (signatureAsset is null)
             {
                 DeletePartialFile(zipPath);
+                LastDownloadError = "Release is missing the update package signature.";
                 return null;
             }
 
@@ -154,65 +173,160 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
             zipPath = Path.Combine(tempDir, asset.Name);
             signaturePath = zipPath + ".sig";
 
-            var request = new HttpRequestMessage(HttpMethod.Get, asset.BrowserDownloadUrl);
-            request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
-
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            if (!response.IsSuccessStatusCode) return null;
-
-            var totalBytes = response.Content.Headers.ContentLength ?? -1;
-            using var contentStream = await response.Content.ReadAsStreamAsync();
-            await using (var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            if (!await DownloadPackageAsync(asset, zipPath, progress, cancellationToken))
             {
-                var buffer = new byte[81920];
-                long readBytes = 0;
-                var lastReported = 0;
-                int bytesRead;
-
-                while ((bytesRead = await contentStream.ReadAsync(buffer)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer, 0, bytesRead);
-                    readBytes += bytesRead;
-
-                    // Chỉ báo khi % tăng — tránh spam progress với 81920 byte mỗi lần đọc.
-                    if (totalBytes > 0 && progress is not null)
-                    {
-                        var pct = (int)(readBytes * 100 / totalBytes);
-                        if (pct > lastReported)
-                        {
-                            lastReported = pct;
-                            progress.Report(pct);
-                        }
-                    }
-                }
+                DeletePartialFile(zipPath);
+                return null;
             }
 
             // Tải chữ ký (file nhỏ, đọc trọn 1 lần — không cần progress)
             var signatureRequest = new HttpRequestMessage(HttpMethod.Get, signatureAsset.BrowserDownloadUrl);
             signatureRequest.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
 
-            using var signatureResponse = await _http.SendAsync(signatureRequest);
+            using var signatureResponse = await _http.SendAsync(signatureRequest, cancellationToken);
             if (!signatureResponse.IsSuccessStatusCode)
             {
                 DeletePartialFile(zipPath);
+                LastDownloadError = $"Update signature download returned HTTP {(int)signatureResponse.StatusCode}.";
                 return null;
             }
 
-            var signatureBytes = await signatureResponse.Content.ReadAsByteArrayAsync();
-            await File.WriteAllBytesAsync(signaturePath, signatureBytes);
+            var signatureBytes = await signatureResponse.Content.ReadAsByteArrayAsync(cancellationToken);
+            await File.WriteAllBytesAsync(signaturePath, signatureBytes, cancellationToken);
 
             DownloadedSignaturePath = signaturePath;
             DownloadedZipPath = zipPath;
             return zipPath;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // Lỗi mạng/đĩa → xóa zip + sig dở dang rồi trả null để UI báo tải thất bại.
+            // Giữ diagnostics không có credential/request body để coordinator báo đúng nguyên nhân.
             DeletePartialFile(zipPath);
             DeletePartialFile(signaturePath);
+            LastDownloadError = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
+                ? "Update download was canceled."
+                : ex.Message;
             return null;
         }
     }
+
+    private async Task<bool> DownloadPackageAsync(ReleaseAsset asset, string zipPath, IProgress<int>? progress,
+        CancellationToken cancellationToken)
+    {
+        string? validator = null;
+        for (var attempt = 1; attempt <= _maxDownloadAttempts; attempt++)
+        {
+            var offset = validator is not null && File.Exists(zipPath) ? new FileInfo(zipPath).Length : 0;
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, asset.BrowserDownloadUrl);
+                request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
+                if (offset > 0)
+                {
+                    request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, null);
+                    request.Headers.TryAddWithoutValidation("If-Range", validator);
+                }
+
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LastDownloadError = $"Update download returned HTTP {(int)response.StatusCode}.";
+                    if (!IsTransient(response.StatusCode) || attempt == _maxDownloadAttempts) return false;
+                }
+                else
+                {
+                    var contentRange = response.Content.Headers.ContentRange;
+                    var validResume = offset > 0 && response.StatusCode == HttpStatusCode.PartialContent
+                        && string.Equals(response.Headers.ETag?.ToString(), validator, StringComparison.Ordinal)
+                        && contentRange?.From == offset && contentRange.To >= offset
+                        && contentRange.Length > 0
+                        && contentRange.To - offset + 1 == response.Content.Headers.ContentLength;
+                    if (offset > 0 && response.StatusCode == HttpStatusCode.PartialContent && !validResume)
+                    {
+                        // Partial thuộc asset/validator khác không được ghép với response mới.
+                        validator = null;
+                        LastDownloadError = "Update asset changed during resume; restarting the download.";
+                        if (attempt == _maxDownloadAttempts) return false;
+                    }
+                    else if (response.StatusCode is not HttpStatusCode.OK and not HttpStatusCode.PartialContent)
+                    {
+                        LastDownloadError = $"Update download returned unsupported HTTP {(int)response.StatusCode}.";
+                        return false;
+                    }
+                    else if (offset == 0 && response.StatusCode == HttpStatusCode.PartialContent)
+                    {
+                        LastDownloadError = "Update server returned partial content without a range request.";
+                        return false;
+                    }
+                    else
+                    {
+                        var append = validResume;
+                        if (!append) offset = 0;
+                        validator = response.Headers.ETag?.ToString();
+                        var expectedResponseBytes = response.Content.Headers.ContentLength ?? -1;
+                        var totalBytes = append ? contentRange!.Length!.Value : expectedResponseBytes;
+                        using var contentStream = new IdleWatchdogStream(
+                            await response.Content.ReadAsStreamAsync(cancellationToken), _downloadIdleTimeout);
+                        await using (var fileStream = new FileStream(zipPath, append ? FileMode.Append : FileMode.Create,
+                            FileAccess.Write, FileShare.None))
+                        {
+                            var buffer = new byte[81920];
+                            long readBytes = 0;
+                            var lastReported = totalBytes > 0 ? (int)(offset * 100 / totalBytes) : 0;
+                            int bytesRead;
+
+                            while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken)) > 0)
+                            {
+                                await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                                readBytes += bytesRead;
+
+                                if (totalBytes > 0 && progress is not null)
+                                {
+                                    var pct = (int)((offset + readBytes) * 100 / totalBytes);
+                                    if (pct > lastReported)
+                                    {
+                                        lastReported = pct;
+                                        progress.Report(pct);
+                                    }
+                                }
+                            }
+
+                            if ((expectedResponseBytes > 0 && readBytes != expectedResponseBytes)
+                                || (totalBytes > 0 && offset + readBytes != totalBytes))
+                            {
+                                throw new EndOfStreamException(
+                                    $"Incomplete update download: expected {totalBytes} bytes, received {offset + readBytes}.");
+                            }
+                        }
+
+                        LastDownloadError = null;
+                        return true;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException)
+            {
+                LastDownloadError = ex.Message;
+                if (attempt == _maxDownloadAttempts) return false;
+            }
+
+            if (attempt < _maxDownloadAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(
+                    _downloadRetryDelay.TotalMilliseconds * Math.Pow(2, attempt - 1)), cancellationToken);
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsTransient(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+            || (int)statusCode >= 500;
 
     // File.Delete không ném khi file không tồn tại; có thể fail nếu file bị khóa — khi đó giữ nguyên,
     // vô hại vì DownloadedZipPath đã null nên updater không thể dùng nhầm file rác.

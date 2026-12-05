@@ -102,4 +102,14 @@
 - [X] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
 - [X] T046 Chạy full .NET suite, Windows Release build/FileVersion và production-signed release workflow; post-publish phải stop/restart Owner từ camelCase record trước khi mở `v1.13.2` full/latest.
 - [X] T047 Chạy OCR Delegate re-review và Spec Kit convergence cho hotfix; ghi mọi giới hạn còn lại và xác nhận latest endpoint an toàn.
-- [X] T048 Phát hành `v1.13.3` với App `Version=1.13.3.0`, `ApplicationDisplayVersion=1.13.3`, bridge identities `1.13.3`/`1.13.3-legacy`; chạy full suite, Windows Release build/FileVersion, production workflow và post-publish restart trước khi mở full/latest.
+- [X] T048 Phát hành `v1.13.3` với App `Version=1.13.3.0`, `ApplicationDisplayVersion=1.13.3`, bridge identities `1.13.3`/`1.13.3-legacy`; chạy full suite, Windows Release build/FileVersion, production workflow và post-publish restart trước khi mở full/latest. **Kết quả sau đó bị thu hồi bởi incident 2026-12-05; không còn là release acceptance.**
+
+## Phase 9: Production download/recovery incident remediation
+
+- [X] T049 Ghi incident vào Spec Kit, thu hồi production-ready claims và chốt idle/resume/completeness, recovery-state, legacy-readiness và released-binary release gates; không tạo worktree/release.
+- [X] T050 [US1] Viết RED rồi sửa download: chứng minh bằng loopback thật rằng tiến triển vượt tổng timeout cũ không bị cắt; thêm idle watchdog, exact byte completeness, cancellation và diagnostics không nhạy cảm.
+- [X] T051 [US1] Viết RED rồi thêm bounded retry/backoff và HTTP Range resume; không reuse partial khi server bỏ qua Range/validator đổi, giữ signature verification sau completed download.
+- [ ] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
+- [ ] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
+- [ ] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD.
+- [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. Không release nếu thiếu bất kỳ evidence nào.

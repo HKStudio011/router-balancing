@@ -128,6 +128,14 @@ router balancing test/
 - Thêm process smoke: Owner bị stop sau handoff, App factory phải restart Owner từ camelCase record thành công.
 - Chạy full suite, production-signed release workflow và post-publish restart acceptance trước khi mở `v1.13.3` full/latest.
 
+### Phase 7 — Production download/recovery incident remediation
+
+- Thu hồi tuyên bố production-ready của `v1.13.3`; không đổi version/publish cho tới khi production download/update/rollback acceptance đạt.
+- Viết RED cho download tiến triển vượt tổng timeout cũ, idle stall, premature EOF, Range resume/validator change và cancellation trước khi sửa downloader.
+- Viết RED cho quarantine launch/role state, đúng state-directory propagation, restore-only outcome và legacy readiness trước khi sửa automatic/manual recovery.
+- Đóng commit boundary: journal failure sau committed launch record không được restore legacy/rollback generation.
+- Chạy focused/full suites, OCR Delegate re-review và released-binary network/update/App-start/rollback-App-start acceptance; cập nhật verification bằng evidence thật.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

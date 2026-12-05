@@ -48,12 +48,16 @@ public interface IAppUpdateService
     /// Tải zip của <paramref name="release"/> về thư mục tạm, báo tiến độ qua <paramref name="progress"/>;
     /// trả về đường dẫn file hoặc <see langword="null"/> khi lỗi.
     /// </summary>
-    Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress);
+    Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Đường dẫn zip đã tải (nếu có).
     /// </summary>
     string? DownloadedZipPath { get; }
+
+    /// <summary>Lỗi download gần nhất đã loại thông tin nhạy cảm; null sau khi tải thành công.</summary>
+    string? LastDownloadError { get; }
 
     /// <summary>
     /// Khởi chạy RouterBalancing.Updater.exe để cài bản update;

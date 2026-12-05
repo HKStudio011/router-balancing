@@ -18,6 +18,16 @@ Production `v1.13.0` xác nhận lỗi restart Owner: launch settings được g
 
 `v1.13.3` là **hotfix bridge replacement**, outer identity `1.13.3`, nested identity `1.13.3-legacy`; không sửa/replace immutable `v1.13.0` asset. Parser dùng chung phải case-insensitive và validate required launch settings trước process start. Acceptance bắt buộc phải chứng minh App restart Owner từ camelCase `owner-launch.json` sau khi Owner bị stop, không chỉ pass khi Owner đã healthy. `v1.13.3` chỉ chuyển full/latest sau production-signed post-publish restart acceptance; các accepted residuals trước đó vẫn giữ nguyên.
 
+## Production Incident Addendum — 2026-12-05
+
+`v1.13.3` đã bị thu hồi và không còn là release candidate được chấp nhận. Evidence restart Owner/downloaded asset trước đó không chứng minh released `v1.12.4` download → update → App start, cũng không chứng minh App cũ start sau rollback. Không chọn version hoặc mở release mới trước khi hai đường này đạt production acceptance.
+
+Download package lớn không được giới hạn bởi tổng thởi gian cố định theo giả định tốc độ mạng. Request phải có header timeout hữu hạn, idle-read watchdog, cancellation, retry có backoff và resume bằng HTTP Range khi server hỗ trợ; dữ liệu đang tiến triển được phép tải lâu hơn 100 giây. Khi có `Content-Length`, số byte ghi đĩa phải khớp trước signature/manifest verification. Response không hỗ trợ resume hoặc thay đổi validator phải tải lại an toàn, không ghép hai versions của asset.
+
+Automatic/manual recovery phải quarantine `owner-launch.json`, `current-generation.json` và role/epoch state của generation bị rollback mà không xóa DB/cấu hình ngưởi dùng; process legacy phải nhận đúng `ROUTER_BALANCING_DATA_DIRECTORY`. `RolledBack` chỉ được ghi sau khi released `v1.12.4` thật sự start và có readiness evidence. Restore-only test/NoLaunch phải báo `FilesRestored`, không được dùng làm bằng chứng App usable. Lỗi journal sau committed launch record không được rollback generation đã commit.
+
+Release gate bổ sung: chạy released `v1.12.4` end-to-end qua network thật có throttle/stall/disconnect; xác nhận App mới có `Version`, `ApplicationDisplayVersion`, actual `FileVersion` khớp tag, authenticated Owner healthy và stable launch. Sau rollback phải start lại chính released App `v1.12.4`, xác nhận UI/proxy usable mà không reinstall. Local package/process-restart evidence không thay thế gate này.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

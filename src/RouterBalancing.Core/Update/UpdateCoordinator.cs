@@ -206,7 +206,7 @@ public sealed class UpdateCoordinator : IDisposable
 
         SetInFlightCount(inFlight);
 
-        var downloadTask = Task.Run(() => _updates.DownloadUpdateAsync(release, new PercentProgress(this)));
+        var downloadTask = Task.Run(() => _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token));
         var pollTask = Task.Run(() => PollUntilReadyAsync(downloadTask, cts.Token));
         await Task.WhenAny(pollTask, Task.Delay(Timeout.Infinite, cts.Token));
 
@@ -230,7 +230,9 @@ public sealed class UpdateCoordinator : IDisposable
 
         if (zipPath is null)
         {
-            Fail(UpdateError.DownloadFailed, "Update download failed: no zip file returned.");
+            Fail(UpdateError.DownloadFailed, _updates.LastDownloadError is { Length: > 0 } diagnostic
+                ? $"Update download failed: {diagnostic}"
+                : "Update download failed: no zip file returned.");
             return;
         }
 
@@ -315,10 +317,12 @@ public sealed class UpdateCoordinator : IDisposable
         string? zipPath;
         try
         {
-            zipPath = await _updates.DownloadUpdateAsync(release, new PercentProgress(this));
+            zipPath = await _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token);
             if (zipPath is null || !File.Exists(zipPath))
             {
-                Fail(UpdateError.DownloadFailed, "Update download failed.");
+                Fail(UpdateError.DownloadFailed, _updates.LastDownloadError is { Length: > 0 } diagnostic
+                    ? $"Update download failed: {diagnostic}"
+                    : "Update download failed.");
                 return;
             }
             if (cts.IsCancellationRequested) return;
