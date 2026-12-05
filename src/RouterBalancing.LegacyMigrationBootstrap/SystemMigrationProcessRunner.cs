@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
@@ -62,6 +63,32 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
         var processId = process.Id;
         TraceStart(startInfo, "ReturningProcessId");
         return Task.FromResult(processId);
+    }
+
+    /// <inheritdoc />
+    [SupportedOSPlatform("windows")]
+    public async Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        TraceStart(startInfo, "LegacyValidateStarted");
+        ValidateWindowsExecutable(startInfo.FileName);
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Legacy App process could not be started.");
+        try
+        {
+            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
+            TraceStart(startInfo, $"LegacyHealthy={process.Id}");
+            return process.Id;
+        }
+        catch
+        {
+            // Giữ đúng Process instance thay vì resolve PID mới, tránh kill process trùng PID sau exit.
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            throw;
+        }
     }
 
     private static void TraceStart(ProcessStartInfo startInfo, string stage)

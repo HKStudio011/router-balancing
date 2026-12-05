@@ -109,7 +109,7 @@
 - [X] T049 Ghi incident vào Spec Kit, thu hồi production-ready claims và chốt idle/resume/completeness, recovery-state, legacy-readiness và released-binary release gates; không tạo worktree/release.
 - [X] T050 [US1] Viết RED rồi sửa download: chứng minh bằng loopback thật rằng tiến triển vượt tổng timeout cũ không bị cắt; thêm idle watchdog, exact byte completeness, cancellation và diagnostics không nhạy cảm.
 - [X] T051 [US1] Viết RED rồi thêm bounded retry/backoff và HTTP Range resume; không reuse partial khi server bỏ qua Range/validator đổi, giữ signature verification sau completed download.
-- [ ] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
-- [ ] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
+- [X] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
+- [X] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
 - [ ] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD.
 - [ ] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. Không release nếu thiếu bất kỳ evidence nào.

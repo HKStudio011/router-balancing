@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Generations;
 using RouterBalancing.SocketOwner.ControlPlane;
 
 if (args.Length > 0 && args[0] == "--migrate-legacy")
@@ -205,15 +206,15 @@ static async Task<int> RunLegacyMigration(string[] args)
                         }
                         finally
                         {
-                            File.Delete(Path.Combine(stateDirectory, "owner-launch.json"));
-                            File.Delete(Path.Combine(stateDirectory, "current-generation.json"));
+                            LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
                         }
                     },
                     () => Process.Start(new ProcessStartInfo
                     {
                         FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
                         WorkingDirectory = legacyDirectory,
-                        UseShellExecute = true,
+                        UseShellExecute = false,
+                        Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
                     }));
             }
             catch (Exception ex)

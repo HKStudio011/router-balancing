@@ -7,4 +7,7 @@ public interface IMigrationProcessRunner
 {
     Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken);
     Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken);
+
+    /// <summary>Start legacy App và chỉ trả PID sau khi chính process đó healthy.</summary>
+    Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken);
 }

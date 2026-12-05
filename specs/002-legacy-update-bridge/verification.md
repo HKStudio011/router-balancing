@@ -15,7 +15,11 @@
 - Caller cancellation và `UpdateCoordinator.CancelUpdate` RED trước khi token được truyền; UI diagnostics RED vì chỉ có `no zip file returned`. Sau propagation, token cancel network read và error expected/received được log.
 - Range resume RED: connection đóng sau 3 byte trả `null`, không có retry. Sau implementation: request hai dùng `Range: bytes=3-` + `If-Range: "v1"`, nhận đúng `206` và ghép payload. Server ignore Range trả `200` thì restart; ETag đổi giữa `206` thì bỏ partial và request ba không có Range.
 - Focused verification tuần tự: `GitHubAppUpdateServiceTests` **22 passed / 0 failed**, `UpdateCoordinatorTests` **16 / 0**, `UpdateCheckServiceTests` **7 / 0**. Một lần chạy build song song gặp CS2012 file lock; lệnh tuần tự rerun GREEN và là evidence được dùng.
-- Đây mới là loopback/unit evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
+- Recovery RED→GREEN: PowerShell `-NoLaunch` đổi từ giả `RolledBack` sang `FilesRestored`; automatic watcher/manual script quarantine đúng 5 launch/role files dưới `legacy-rollback-state`, giữ `router-balancing.db` và truyền `ROUTER_BALANCING_DATA_DIRECTORY`.
+- Legacy readiness RED: fake readiness failure vẫn bị outcome `RolledBack`; manual fixture App chưa mở listener cũng bị báo thành công. Sau fix, C# dùng Windows TCP table và PowerShell dùng `Get-NetTCPConnection` để chỉ probe `/health` trên listener thuộc PID vừa start. Fixture `HttpListener` ban đầu không hợp lệ vì HTTP.sys giữ socket; `TcpListener` fixture chứng minh đúng PID ownership.
+- Journal boundary RED bằng directory tại journal path sau launch record: code cũ throw và vào rollback; code mới hoàn tất `Completed`, giữ owner-launch và không gọi restore.
+- Updater/bootstrap builds: **0 warnings / 0 errors**. Full suite lần đầu **1823 passed / 1 failed / 13 skipped** do `StreamLoopTests.RunStreamLoop_PendingEventOverOneMiB_ThrowsUpstreamStreamDied` timeout; focused test pass. Full rerun **1824 passed / 0 failed / 13 skipped** (1m52s).
+- Đây mới là loopback/unit/fixture evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
 
 ## Released-binary acceptance
 

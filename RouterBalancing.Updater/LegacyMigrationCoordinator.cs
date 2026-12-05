@@ -62,7 +62,15 @@ internal sealed class LegacyMigrationCoordinator
             await repointStableLauncher(_stableLauncher);
             if (_ownerLaunch is not null) WriteOwnerLaunchRecord();
             State = LegacyMigrationState.Completed;
-            WriteJournal();
+            try
+            {
+                WriteJournal();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Launch record là commit boundary. Journal chỉ là diagnostics; lỗi sau commit
+                // không được đi vào restore path vì sẽ rollback generation đang thật sự active.
+            }
         }
         catch
         {

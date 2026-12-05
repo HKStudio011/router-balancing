@@ -82,6 +82,31 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task JournalFailureAfterCommittedLaunchRecord_DoesNotRollbackGeneration()
+    {
+        CreateLegacy();
+        var coordinator = new LegacyMigrationCoordinator(Path.Combine(_root, "legacy"),
+            Path.Combine(_root, "legacy", "router-balancing.exe"),
+            new OwnerLaunchRecord("generation", "package", "signature", "public-key", 8317),
+            runtimeStateDirectory: _root);
+        var journalPath = Path.Combine(_root, "legacy", "legacy-migration.json");
+        var rolledBack = false;
+
+        await coordinator.MigrateAsync(() => Task.CompletedTask,
+            _ =>
+            {
+                File.Delete(journalPath);
+                Directory.CreateDirectory(journalPath);
+                return Task.CompletedTask;
+            },
+            _ => { rolledBack = true; return Task.CompletedTask; });
+
+        Assert.Equal(LegacyMigrationState.Completed, coordinator.State);
+        Assert.False(rolledBack);
+        Assert.True(File.Exists(Path.Combine(_root, "owner-launch.json")));
+    }
+
+    [Fact]
     public async Task Migration_AcceptsLegacyDirectoryWithTrailingSeparator()
     {
         CreateLegacy();

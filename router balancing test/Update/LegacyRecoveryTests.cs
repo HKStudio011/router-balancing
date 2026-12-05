@@ -16,9 +16,16 @@ public sealed class LegacyRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task RecoveryScript_ValidBackup_RestoresEveryReleasedHash()
+    public async Task RecoveryScript_ValidBackup_RestoresHashesAndQuarantinesGenerationalState()
     {
         WriteBackupManifest();
+        var runtime = Directory.CreateDirectory(Path.Combine(_state, "runtime")).FullName;
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), "stale-launch");
+        File.WriteAllText(Path.Combine(_state, "current-generation.json"), "stale-generation");
+        File.WriteAllText(Path.Combine(runtime, "owner-epoch"), "stale-epoch");
+        File.WriteAllText(Path.Combine(runtime, "ui-owner.json"), "stale-ui");
+        File.WriteAllText(Path.Combine(runtime, "updater-owner.json"), "stale-updater");
+        File.WriteAllText(Path.Combine(_state, "router-balancing.db"), "user-database");
 
         var result = await RunRecovery();
 
@@ -28,7 +35,55 @@ public sealed class LegacyRecoveryTests : IDisposable
         Assert.Equal("legacy-config", File.ReadAllText(Path.Combine(_root, "router-balancing.runtimeconfig.json")));
         Assert.Equal("legacy-host", File.ReadAllText(Path.Combine(_root, "hostfxr.dll")));
         var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json")));
-        Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal("FilesRestored", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal(0, outcome.RootElement.GetProperty("processExitCode").GetInt32());
+        Assert.False(File.Exists(Path.Combine(_state, "owner-launch.json")));
+        Assert.False(File.Exists(Path.Combine(_state, "current-generation.json")));
+        Assert.False(File.Exists(Path.Combine(runtime, "owner-epoch")));
+        Assert.False(File.Exists(Path.Combine(runtime, "ui-owner.json")));
+        Assert.False(File.Exists(Path.Combine(runtime, "updater-owner.json")));
+        var quarantineRoot = Directory.CreateDirectory(Path.Combine(_state, "legacy-rollback-state")).FullName;
+        var quarantine = Assert.Single(Directory.GetDirectories(quarantineRoot));
+        Assert.Equal("stale-launch", File.ReadAllText(Path.Combine(quarantine, "owner-launch.json")));
+        Assert.Equal("stale-generation", File.ReadAllText(Path.Combine(quarantine, "current-generation.json")));
+        Assert.Equal("stale-epoch", File.ReadAllText(Path.Combine(quarantine, "runtime", "owner-epoch")));
+        Assert.Equal("stale-ui", File.ReadAllText(Path.Combine(quarantine, "runtime", "ui-owner.json")));
+        Assert.Equal("stale-updater", File.ReadAllText(Path.Combine(quarantine, "runtime", "updater-owner.json")));
+        Assert.Equal("user-database", File.ReadAllText(Path.Combine(_state, "router-balancing.db")));
+    }
+
+    [Fact]
+    public async Task RecoveryScript_LaunchedLegacy_WaitsForHealthAndPropagatesStateDirectory()
+    {
+        await WriteHealthyBackupManifestAsync();
+        int? legacyPid = null;
+        try
+        {
+            var result = await RunRecovery(launch: true);
+
+            Assert.True(result.ExitCode == 0, result.Error);
+            var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json")));
+            Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
+            legacyPid = outcome.RootElement.GetProperty("legacyProcessId").GetInt32();
+            Assert.True(File.Exists(Path.Combine(_state, "legacy-health.port")),
+                "Recovery phải chờ health listener thay vì báo RolledBack ngay sau Process.Start.");
+            Assert.Equal(Path.GetFullPath(_state), File.ReadAllText(Path.Combine(_state, "legacy-state-directory.txt")));
+            using var legacy = Process.GetProcessById(legacyPid.Value);
+            Assert.False(legacy.HasExited);
+        }
+        finally
+        {
+            if (legacyPid is not null)
+            {
+                try
+                {
+                    using var legacy = Process.GetProcessById(legacyPid.Value);
+                    if (!legacy.HasExited) legacy.Kill(entireProcessTree: true);
+                    await legacy.WaitForExitAsync();
+                }
+                catch (ArgumentException) { }
+            }
+        }
     }
 
     [Fact]
@@ -181,15 +236,15 @@ public sealed class LegacyRecoveryTests : IDisposable
         return new PowerShellResult(process.ExitCode, await output, await error);
     }
 
-    private async Task<PowerShellResult> RunRecovery()
+    private async Task<PowerShellResult> RunRecovery(bool launch = false)
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "LegacyRecovery.ps1"));
         var start = new ProcessStartInfo
         {
             FileName = "pwsh",
             UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            RedirectStandardOutput = !launch,
+            RedirectStandardError = !launch,
         };
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-File");
@@ -198,12 +253,52 @@ public sealed class LegacyRecoveryTests : IDisposable
         start.ArgumentList.Add(_root);
         start.ArgumentList.Add("-StateDirectory");
         start.ArgumentList.Add(_state);
-        start.ArgumentList.Add("-NoLaunch");
+        if (!launch) start.ArgumentList.Add("-NoLaunch");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start pwsh.");
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        var output = launch ? Task.FromResult(string.Empty) : process.StandardOutput.ReadToEndAsync();
+        var error = launch ? Task.FromResult(string.Empty) : process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         return new PowerShellResult(process.ExitCode, await output, await error);
+    }
+
+    private async Task WriteHealthyBackupManifestAsync()
+    {
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+        var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyHealthApp",
+            "LegacyHealthApp.csproj");
+        var backup = Path.Combine(_root, "LegacyBackup", "v1.12.4");
+        Directory.CreateDirectory(backup);
+        var start = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = repositoryRoot,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("build");
+        start.ArgumentList.Add(project);
+        start.ArgumentList.Add("--output");
+        start.ArgumentList.Add(backup);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot build legacy health fixture.");
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        Assert.True(process.ExitCode == 0, $"Legacy health fixture build exited with {process.ExitCode}.");
+
+        var names = new[]
+        {
+            "router-balancing.exe", "router-balancing.dll",
+            "router-balancing.deps.json", "router-balancing.runtimeconfig.json",
+        };
+        var files = names.Select(name => new
+        {
+            path = name,
+            sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(backup, name)))).ToLowerInvariant(),
+            length = new FileInfo(Path.Combine(backup, name)).Length,
+        }).ToArray();
+        foreach (var name in names) File.WriteAllText(Path.Combine(_root, name), "bootstrapper");
+        File.WriteAllText(Path.Combine(backup, "manifest.json"), JsonSerializer.Serialize(new
+        {
+            sourceVersion = "1.12.4.0",
+            files,
+        }));
     }
 
     private void WriteBackupManifest()

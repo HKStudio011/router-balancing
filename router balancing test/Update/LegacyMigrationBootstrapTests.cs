@@ -374,6 +374,13 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     public async Task RestoreWatcher_RestoresReleasedHashesAndStartsLegacy()
     {
         WriteBackupManifest();
+        var runtime = Directory.CreateDirectory(Path.Combine(_state, "runtime")).FullName;
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), "stale-launch");
+        File.WriteAllText(Path.Combine(_state, "current-generation.json"), "stale-generation");
+        File.WriteAllText(Path.Combine(runtime, "owner-epoch"), "stale-epoch");
+        File.WriteAllText(Path.Combine(runtime, "ui-owner.json"), "stale-ui");
+        File.WriteAllText(Path.Combine(runtime, "updater-owner.json"), "stale-updater");
+        File.WriteAllText(Path.Combine(_state, "router-balancing.db"), "user-database");
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
@@ -387,6 +394,34 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var outcome = ReadOutcome();
         Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
         Assert.Equal(4242, outcome.RootElement.GetProperty("legacyProcessId").GetInt32());
+        var start = Assert.Single(runner.StartCommands);
+        Assert.Equal(_state, start.DataDirectory);
+        Assert.False(File.Exists(Path.Combine(_state, "owner-launch.json")));
+        Assert.False(File.Exists(Path.Combine(_state, "current-generation.json")));
+        var quarantineRoot = Directory.CreateDirectory(Path.Combine(_state, "legacy-rollback-state")).FullName;
+        var quarantine = Assert.Single(Directory.GetDirectories(quarantineRoot));
+        Assert.Equal("stale-launch", File.ReadAllText(Path.Combine(quarantine, "owner-launch.json")));
+        Assert.Equal("stale-generation", File.ReadAllText(Path.Combine(quarantine, "current-generation.json")));
+        Assert.Equal("stale-epoch", File.ReadAllText(Path.Combine(quarantine, "runtime", "owner-epoch")));
+        Assert.Equal("stale-ui", File.ReadAllText(Path.Combine(quarantine, "runtime", "ui-owner.json")));
+        Assert.Equal("stale-updater", File.ReadAllText(Path.Combine(quarantine, "runtime", "updater-owner.json")));
+        Assert.Equal("user-database", File.ReadAllText(Path.Combine(_state, "router-balancing.db")));
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_LegacyReadinessFailure_ReturnsRecoveryRequiredWithoutRolledBack()
+    {
+        WriteBackupManifest();
+        var runner = new FakeProcessRunner
+        {
+            LegacyReadinessException = new TimeoutException("Legacy App did not expose a healthy listener."),
+        };
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+
+        var exit = await watcher.RunAsync(99999999, "1.13.3-legacy", CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
     }
 
     [Fact]
@@ -495,6 +530,7 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
     public List<FakeCommand> StartCommands { get; } = [];
     public Queue<int> RunExitCodes { get; set; } = new([0, 0]);
     public Exception? StartException { get; set; }
+    public Exception? LegacyReadinessException { get; set; }
 
     public Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
@@ -509,8 +545,17 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
         return Task.FromResult(4242);
     }
 
+    public Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        StartCommands.Add(Capture(startInfo));
+        if (StartException is not null) throw StartException;
+        if (LegacyReadinessException is not null) throw LegacyReadinessException;
+        return Task.FromResult(4242);
+    }
+
     private static FakeCommand Capture(ProcessStartInfo start) => new(start.FileName,
-        start.ArgumentList.Select(argument => argument.ToString()).ToArray());
+        start.ArgumentList.Select(argument => argument.ToString()).ToArray(),
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"]);
 }
 
-internal sealed record FakeCommand(string FileName, string[] Arguments);
+internal sealed record FakeCommand(string FileName, string[] Arguments, string? DataDirectory);
