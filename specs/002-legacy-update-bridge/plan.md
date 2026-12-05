@@ -142,6 +142,13 @@ router balancing test/
 - Đổi App/package/test identities sang `1.13.4` và `1.13.4-legacy`; verify actual FileVersion và full suite trước publish.
 - Publish qua release workflow, verify signatures/hashes/attestation và tiếp tục T055. Không chuyển full/latest khi còn blocker.
 
+### Phase 9 — Clean-runner production acceptance
+
+- Thêm driver test-only build với released `v1.12.4` Core để chứng minh released downloader tải signed `v1.13.4` qua network thật.
+- Dùng released updater + production outer asset cho success/stable launch và forced-Owner-failure rollback/legacy health trên `windows-latest`.
+- Chạy bằng `workflow_dispatch`, cô lập mọi state và upload logs/outcomes/hashes; không promote latest tự động.
+- Viết tests RED cho released-binary resolver/driver contract trước implementation; giữ local production App và provider quota ngoài acceptance.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

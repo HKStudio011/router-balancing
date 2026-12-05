@@ -32,6 +32,17 @@ Release gate bổ sung: chạy released `v1.12.4` end-to-end qua network thật 
 
 Ngưởi dùng chọn tạo **`v1.13.4` prerelease** để có production-signed artifact phục vụ acceptance. Đây là bridge replacement với outer `1.13.4`, nested `1.13.4-legacy`; không reuse identity `v1.13.3`. Prerelease không được chuyển full/latest và không mở auto-update trước khi T055 đạt. Quyết định này không rút lại các released-binary failures đã ghi và không phải tuyên bố production-ready.
 
+## Clean-Runner Acceptance Addendum — 2026-12-06
+
+Ngưởi dùng không thể tắt production App vì App đang phục vụ phiên làm việc. Acceptance tiếp theo chạy trên **GitHub Actions `windows-latest` runner sạch**, không phụ thuộc process/mutex/AppData trên máy ngưởi dùng và không yêu cầu đóng production App.
+
+Workflow chạy bằng `workflow_dispatch`, dùng chính signed `v1.13.4` prerelease. Một driver process nhỏ được build với **released `v1.12.4` Core binaries** phải gọi `GitHubAppUpdateService.DownloadUpdateAsync` qua network thật để tải outer asset và signature; không dùng current Core hoặc local ZIP làm thay thế. Released `v1.12.4` updater sau đó cài package đã tải. Hai đường bắt buộc:
+
+1. Download → migrate → App `1.13.4-legacy` start, authenticated Owner healthy, actual App `FileVersion=1.13.4.0` và stable second launch.
+2. Cùng download path với forced pre-commit Owner failure → rollback → released App `v1.12.4` start và `/health` trên đúng PID, không reinstall.
+
+Runner chỉ dùng temporary install/state/AppData, exact PID cleanup, không provider quota và không production AppData. Logs/outcomes/hashes được upload làm workflow artifacts. Workflow evidence không tự promote release; `v1.13.4` vẫn prerelease và latest vẫn `v1.12.4` cho tới khi ngưởi dùng ra quyết định sau khi cả hai đường pass.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

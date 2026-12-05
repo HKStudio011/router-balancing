@@ -119,3 +119,9 @@
 - [X] T056 Theo quyết định prerelease của ngưởi dùng, đổi App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`, bridge identities `1.13.4`/`1.13.4-legacy`; full serial suite **1824/0/13**, Windows Release build **0/0**, actual `FileVersion=1.13.4.0`.
 - [X] T057 Push release commit `0eeefbc`, tạo `v1.13.4` **prerelease** với `LEGACY_BRIDGE_PACKAGE_ID=v1.13.4`; workflow `47524276619` success, signed outer/nested assets, SHA-256 và attestation verified. `releases/latest` vẫn `v1.12.4`.
 - [ ] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; ghi mọi blocker và giữ prerelease nếu T055 chưa đạt. **Asset download/trust/version verified; full application acceptance vẫn BLOCKED.**
+
+## Phase 11: Clean-runner production acceptance
+
+- [ ] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế.
+- [ ] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
+- [ ] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Chỉ báo đề xuất promote sau khi cả hai production paths pass; không tự đổi latest.
