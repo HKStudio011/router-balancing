@@ -38,17 +38,39 @@ jobs:
       - name: Build acceptance tests
         run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
 
-      - name: Production download, migration and stable launch
-        run: >
-          dotnet "${{ env.TEST_DLL }}"
-          --explicit on
-          --filter-method "*V1134_ProductionDownload_MigratesAndStableLaunches"
-
-      - name: Production download, rollback and legacy health
-        run: >
-          dotnet "${{ env.TEST_DLL }}"
-          --explicit on
-          --filter-method "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy"
+      - name: Run production acceptance as a standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $username = "rbAcceptance"
+          $passwordText = [Guid]::NewGuid().ToString("N") + "Aa1!"
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $credential = [pscredential]::new($username, $password)
+          if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+            Remove-LocalUser -Name $username
+          }
+          New-LocalUser -Name $username -Password $password -PasswordNeverExpires | Out-Null
+          $evidence = Join-Path $PWD "acceptance-evidence"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          & icacls $PWD.Path /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
+          & icacls $evidence /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)F" /T | Out-Null
+          try {
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1134_ProductionDownload_MigratesAndStableLaunches" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "success"
+            if ($LASTEXITCODE -ne 0) { throw "Success acceptance process failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "rollback"
+            if ($LASTEXITCODE -ne 0) { throw "Rollback acceptance process failed." }
+          }
+          finally {
+            if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+              Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Upload acceptance evidence
         if: always()
@@ -56,5 +78,5 @@ jobs:
         with:
           name: legacy-production-acceptance-${{ github.run_id }}
           path: acceptance-evidence
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

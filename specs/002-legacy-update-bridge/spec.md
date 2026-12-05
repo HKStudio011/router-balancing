@@ -36,7 +36,7 @@ Ngưởi dùng chọn tạo **`v1.13.4` prerelease** để có production-signed
 
 Ngưởi dùng không thể tắt production App vì App đang phục vụ phiên làm việc. Acceptance tiếp theo chạy trên **GitHub Actions `windows-latest` runner sạch**, không phụ thuộc process/mutex/AppData trên máy ngưởi dùng và không yêu cầu đóng production App.
 
-Workflow chạy bằng `workflow_dispatch`, dùng chính signed `v1.13.4` prerelease. Một driver process nhỏ được build với **released `v1.12.4` Core binaries** phải gọi `GitHubAppUpdateService.DownloadUpdateAsync` qua network thật để tải outer asset và signature; không dùng current Core hoặc local ZIP làm thay thế. Released `v1.12.4` updater sau đó cài package đã tải. Hai đường bắt buộc:
+Workflow chạy bằng `workflow_dispatch`/`pull_request`, dùng chính signed `v1.13.4` prerelease và một standard Windows user có profile riêng để tránh elevated skip. Mỗi scenario phải có `succeeded: 1`, `skipped: 0` và evidence artifact; skip/no-files là failure. Một driver process nhỏ được build với **released `v1.12.4` Core binaries** phải gọi `GitHubAppUpdateService.DownloadUpdateAsync` qua network thật để tải outer asset và signature; không dùng current Core hoặc local ZIP làm thay thế. Released `v1.12.4` updater sau đó cài package đã tải. Hai đường bắt buộc:
 
 1. Download → migrate → App `1.13.4-legacy` start, authenticated Owner healthy, actual App `FileVersion=1.13.4.0` và stable second launch.
 2. Cùng download path với forced pre-commit Owner failure → rollback → released App `v1.12.4` start và `/health` trên đúng PID, không reinstall.
