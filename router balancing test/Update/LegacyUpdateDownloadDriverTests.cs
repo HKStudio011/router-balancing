@@ -1,0 +1,95 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using RouterBalancing.Core.Update;
+
+namespace router_balancing_test.Update;
+
+public sealed class LegacyUpdateDownloadDriverTests
+{
+    [Fact]
+    public async Task PrintCoreVersion_UsesReleasedV1124Binaries()
+    {
+        using var fixture = new LegacyReleasedFixture();
+        var (legacy, driver) = await BuildDriverAsync(fixture);
+        var start = fixture.CreateProcess(driver);
+        AddArguments(start, "--print-core-version");
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start download driver.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(process.ExitCode == 0, await stderr);
+        var result = JsonDocument.Parse(await stdout).RootElement;
+
+        var expectedVersion = System.Reflection.AssemblyName.GetAssemblyName(Path.Combine(legacy,
+            "RouterBalancing.Core.dll")).Version?.ToString();
+        Assert.Equal(expectedVersion, result.GetProperty("coreVersion").GetString());
+        Assert.Equal(Sha256(Path.Combine(legacy, "RouterBalancing.Core.dll")), result.GetProperty("coreSha256").GetString());
+        Assert.Equal("1.12.4.0", result.GetProperty("currentVersion").GetString());
+    }
+
+    [Fact(Explicit = true)]
+    public async Task DownloadProductionAsset_UsesReleasedNetworkDownloaderAndValidSignature()
+    {
+        using var fixture = new LegacyReleasedFixture();
+        var download = await DownloadProductionAsync(fixture, "v1.13.4");
+
+        Assert.Equal(547604863, download.Length);
+        Assert.Equal("ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71", download.Sha256);
+        Assert.Equal(Path.Combine(fixture.Root, "download-temp", "RouterBalancing_Update",
+            "router-balancing-v1.13.4-win.zip"), download.ZipPath);
+    }
+
+    internal static async Task<ProductionDownload> DownloadProductionAsync(LegacyReleasedFixture fixture,
+        string releaseTag)
+    {
+        var (legacy, driver) = await BuildDriverAsync(fixture);
+        var temp = Directory.CreateDirectory(Path.Combine(fixture.Root, "download-temp")).FullName;
+        var start = fixture.CreateProcess(driver);
+        start.Environment["TEMP"] = temp;
+        start.Environment["TMP"] = temp;
+        AddArguments(start, releaseTag);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start production download.");
+        fixture.Track(process);
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(15));
+        Assert.True(process.ExitCode == 0, await stderr);
+        var result = JsonDocument.Parse(await stdout).RootElement;
+        var zip = result.GetProperty("zipPath").GetString()!;
+        var signature = result.GetProperty("signaturePath").GetString()!;
+        Assert.Equal(Sha256(Path.Combine(legacy, "RouterBalancing.Core.dll")),
+            result.GetProperty("coreSha256").GetString());
+        Assert.True(PackageSignatureVerifier.Verify(zip, signature, PackageSignatureVerifier.ReleasePublicKeyBase64));
+        return new ProductionDownload(legacy, zip, signature,
+            result.GetProperty("length").GetInt64(), result.GetProperty("sha256").GetString()!);
+    }
+
+    internal sealed record ProductionDownload(string LegacyBinaries, string ZipPath, string SignaturePath,
+        long Length, string Sha256);
+
+    private static async Task<(string Legacy, string Driver)> BuildDriverAsync(LegacyReleasedFixture fixture)
+    {
+        var legacy = await LegacyReleasedFixture.EnsureReleasedV1124Async();
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+        var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyUpdateDownloadDriver",
+            "LegacyUpdateDownloadDriver.csproj");
+        var output = Path.Combine(fixture.Root, "driver");
+        var build = fixture.CreateProcess("dotnet");
+        AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy, "--output", output);
+        build.RedirectStandardOutput = false;
+        build.RedirectStandardError = false;
+        using var process = Process.Start(build) ?? throw new InvalidOperationException("Cannot build download driver.");
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        Assert.True(process.ExitCode == 0, "Released Core download driver must build.");
+        return (legacy, Path.Combine(output, "LegacyUpdateDownloadDriver.exe"));
+    }
+
+    private static string Sha256(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private static void AddArguments(ProcessStartInfo start, params string[] arguments)
+    {
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+    }
+}

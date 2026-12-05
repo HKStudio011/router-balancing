@@ -122,6 +122,6 @@
 
 ## Phase 11: Clean-runner production acceptance
 
-- [ ] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế.
-- [ ] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
-- [ ] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Chỉ báo đề xuất promote sau khi cả hai production paths pass; không tự đổi latest.
+- [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
+- [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
+- [ ] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Chỉ báo đề xuất promote sau khi cả hai production paths pass; không tự đổi latest. **Local production success/stable PASS 3m19s; chờ clean-runner rollback evidence.**

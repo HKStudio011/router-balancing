@@ -1,0 +1,58 @@
+name: Legacy Production Acceptance
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: legacy-production-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  TEST_PROJECT: router balancing test/router balancing test.csproj
+  TEST_DLL: router balancing test/bin/Debug/net10.0/router balancing test.dll
+  GH_TOKEN: ${{ github.token }}
+  ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  released-v1124-to-v1134:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install MAUI workload
+        run: dotnet workload install maui
+
+      - name: Build acceptance tests
+        run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
+
+      - name: Production download, migration and stable launch
+        run: >
+          dotnet "${{ env.TEST_DLL }}"
+          --explicit on
+          --filter-method "*V1134_ProductionDownload_MigratesAndStableLaunches"
+
+      - name: Production download, rollback and legacy health
+        run: >
+          dotnet "${{ env.TEST_DLL }}"
+          --explicit on
+          --filter-method "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy"
+
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-production-acceptance-${{ github.run_id }}
+          path: acceptance-evidence
+          if-no-files-found: warn
+          retention-days: 14

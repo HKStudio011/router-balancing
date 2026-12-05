@@ -202,7 +202,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static async Task<InitialGeneration> BuildInitialGenerationAsync(
+    internal static async Task<InitialGeneration> BuildInitialGenerationAsync(
         LegacyReleasedFixture fixture, TestSigningKey key)
     {
         var release = Path.Combine(fixture.InstallRoot, "Generations", "1.13.1-test");
@@ -219,7 +219,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return new InitialGeneration(release, zip);
     }
 
-    private static async Task<string> EnsureReleasedV1131Async()
+    internal static async Task<string> EnsureReleasedV1131Async()
     {
         var cache = Path.Combine(Path.GetTempPath(), "rb-released-assets");
         Directory.CreateDirectory(cache);
@@ -252,7 +252,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return extracted;
     }
 
-    private static async Task<HandoffSnapshot> WaitForCommitAsync(OwnerControlGrpcClient client,
+    internal static async Task<HandoffSnapshot> WaitForCommitAsync(OwnerControlGrpcClient client,
         string oldGenerationId)
     {
         for (var attempt = 0; attempt < 200; attempt++)
@@ -266,7 +266,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         throw new TimeoutException("Outer handoff did not commit.");
     }
 
-    private static void WriteManifest(string release, string releaseId)
+    internal static void WriteManifest(string release, string releaseId)
     {
         var files = Directory.EnumerateFiles(release, "*", SearchOption.AllDirectories)
             .Where(path => !string.Equals(Path.GetFileName(path), "bundle.json", StringComparison.OrdinalIgnoreCase))
@@ -288,7 +288,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         File.WriteAllText(Path.Combine(release, "bundle.json"), JsonSerializer.Serialize(manifest));
     }
 
-    private static bool IsProcessRunning(string executable)
+    internal static bool IsProcessRunning(string executable)
     {
         return Process.GetProcesses().Any(process =>
         {
@@ -303,7 +303,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         });
     }
 
-    private sealed record InitialGeneration(string GenerationDirectory, string PackagePath);
+    internal sealed record InitialGeneration(string GenerationDirectory, string PackagePath);
 
     [Fact(Explicit = true)]
     public async Task LegacyV1124_NestedSignatureTamper_RollsBackReleasedHashes()
@@ -545,7 +545,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static async Task WaitForFileAsync(string path)
+    internal static async Task WaitForFileAsync(string path)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(120);
         while (!File.Exists(path))
@@ -555,7 +555,11 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, TestSigningKey key,
+    internal static Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, TestSigningKey key,
+        string legacy, string zip, int port) =>
+        RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, legacy, zip, port);
+
+    internal static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, string publicKeyBase64,
         string legacy, string zip, int port)
     {
         CopyDirectory(legacy, fixture.InstallRoot);
@@ -563,7 +567,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         CopyDirectory(legacy, shadow);
         var start = fixture.CreateProcess(Path.Combine(shadow, "RouterBalancing.Updater.exe"));
         start.WorkingDirectory = shadow;
-        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = publicKeyBase64;
         start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
         AddArguments(start, "--zip", zip, "--pid", "99999999", "--app-dir", fixture.InstallRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start legacy updater.");
@@ -572,7 +576,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return process.ExitCode;
     }
 
-    private static string RepackOuter(BridgeArtifact artifact, TestSigningKey key, string name,
+    internal static string RepackOuter(BridgeArtifact artifact, TestSigningKey key, string name,
         Action<string>? nestedMutation, Action<string>? outerMutation)
     {
         if (nestedMutation is not null)
@@ -594,7 +598,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return zip;
     }
 
-    private static async Task<int> RunManualRecoveryAsync(LegacyReleasedFixture fixture)
+    internal static async Task<int> RunManualRecoveryAsync(LegacyReleasedFixture fixture)
     {
         var start = fixture.CreateProcess("pwsh");
         AddArguments(start, "-NoProfile", "-File", Path.Combine(RepositoryRoot, "scripts", "LegacyRecovery.ps1"),
@@ -605,7 +609,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return process.ExitCode;
     }
 
-    private static void AssertLegacyHashes(LegacyReleasedFixture fixture, string legacy)
+    internal static void AssertLegacyHashes(LegacyReleasedFixture fixture, string legacy)
     {
         foreach (var name in new[] { "router-balancing.exe", "router-balancing.deps.json",
             "router-balancing.runtimeconfig.json", "hostfxr.dll" })
@@ -618,7 +622,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static async Task<BridgeArtifact> BuildBridgeAsync(LegacyReleasedFixture fixture, TestSigningKey key)
+    internal static async Task<BridgeArtifact> BuildBridgeAsync(LegacyReleasedFixture fixture, TestSigningKey key)
     {
         var legacy = await EnsureReleasedV1124Async();
         var build = Path.Combine(fixture.Root, "build");
@@ -663,7 +667,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Path.Combine(app, "router-balancing.exe"));
     }
 
-    private static async Task<string> EnsureReleasedV1124Async()
+    internal static async Task<string> EnsureReleasedV1124Async()
     {
         var cache = Path.Combine(Path.GetTempPath(), "rb-released-assets");
         Directory.CreateDirectory(cache);
@@ -703,7 +707,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return extracted;
     }
 
-    private static async Task<Outcome> WaitOutcomeAsync(string stateDirectory, string? expectedState = null)
+    internal static async Task<Outcome> WaitOutcomeAsync(string stateDirectory, string? expectedState = null)
     {
         var path = Path.Combine(stateDirectory, "legacy-bootstrap-result.json");
         var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(3);
@@ -742,7 +746,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             + string.Join("\n", diagnostics));
     }
 
-    private static async Task PublishAsync(string project, string output, string configuration,
+    internal static async Task PublishAsync(string project, string output, string configuration,
         params string[] extraArguments)
     {
         var start = new ProcessStartInfo
@@ -763,7 +767,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             throw new InvalidOperationException($"Publish failed {project}: {await process.StandardError.ReadToEndAsync()}");
     }
 
-    private static async Task WaitForHealthAsync(int port)
+    internal static async Task WaitForHealthAsync(int port)
     {
         using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
@@ -779,7 +783,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         throw new TimeoutException("Migrated Owner did not become healthy.");
     }
 
-    private static async Task StopProcessAsync(int processId)
+    internal static async Task StopProcessAsync(int processId)
     {
         try
         {
@@ -790,7 +794,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         catch (ArgumentException) { }
     }
 
-    private static void TrackRootProcesses(LegacyReleasedFixture fixture)
+    internal static void TrackRootProcesses(LegacyReleasedFixture fixture)
     {
         foreach (var process in Process.GetProcesses())
         {
@@ -809,7 +813,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static int CountProcessesUnder(string root)
+    internal static int CountProcessesUnder(string root)
     {
         return Process.GetProcesses().Count(process =>
         {
@@ -818,7 +822,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         });
     }
 
-    private static void CopyDirectory(string source, string destination)
+    internal static void CopyDirectory(string source, string destination)
     {
         foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
             Directory.CreateDirectory(directory.Replace(source, destination, StringComparison.OrdinalIgnoreCase));
@@ -830,12 +834,12 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static void AddArguments(ProcessStartInfo start, params string[] arguments)
+    internal static void AddArguments(ProcessStartInfo start, params string[] arguments)
     {
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -844,7 +848,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return port;
     }
 
-    private static string RepositoryRoot
+    internal static string RepositoryRoot
     {
         get
         {
@@ -855,7 +859,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static bool IsElevated()
+    internal static bool IsElevated()
     {
         if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out var token)) return true;
         try
@@ -871,28 +875,28 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct TokenElevation
+    internal struct TokenElevation
     {
         public int TokenIsElevated;
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
+    internal static extern IntPtr GetCurrentProcess();
 
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+    internal static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr handle);
+    internal static extern bool CloseHandle(IntPtr handle);
 
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
+    internal static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
         ref TokenElevation tokenInformation, int tokenInformationLength, out int returnLength);
 
-    private sealed record BridgeArtifact(string OuterZip, string LegacyBinaries, string OuterDirectory,
+    internal sealed record BridgeArtifact(string OuterZip, string LegacyBinaries, string OuterDirectory,
         string NestedDirectory, string ValidAppExecutable);
-    private sealed record Outcome(string? State, string? ReleaseId, int? AppProcessId, int? LegacyProcessId, string? Error);
+    internal sealed record Outcome(string? State, string? ReleaseId, int? AppProcessId, int? LegacyProcessId, string? Error);
 }

@@ -30,7 +30,10 @@
 - Downloaded outer ZIP: **547,604,863 bytes**, SHA-256 `ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71`; signature SHA-256 `3bebf16ff55d3c8535dd4fb34bcdf99c1277f8abfaa1c823d6ca9979a95eed0e`, khớp `SHA256SUMS.txt`. Outer/nested ECDSA và attestation đều verify thành công.
 - Nested ZIP: **257,557,728 bytes**, SHA-256 `f4e0a250238bf1360a44374be012e5a86ee83a370aa656422d8dd773cece71d1`. Outer identity `1.13.4`, nested `1.13.4-legacy`; App `FileVersion=1.13.4.0`, assembly version `1.13.4.0`, product version `1.13.4+0eeefbc...`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-release-47524276619`.
 - Post-publish check: `releases/latest` vẫn `v1.12.4`. Asset download/trust/version evidence không chứng minh App auto-update, stable launch hoặc rollback; T055/T058 vẫn **BLOCKED**.
-- Đây mới là loopback/unit/fixture evidence; chưa chứng minh production download/update/App-start hoặc rollback App-start.
+- 2026-12-06 clean-runner implementation: driver build reference đúng released `v1.12.4` Core và test so khớp SHA-256 của DLL, không dùng current Core. `DownloadProductionAsset_UsesReleasedNetworkDownloaderAndValidSignature` PASS (37s): download thật outer/signature qua network, đúng length/hash và isolated TEMP.
+- `V1134_ProductionDownload_MigratesAndStableLaunches` **PASS (3m19s)** với production-signed `v1.13.4`: released downloader/updater → `Committed=1.13.4-legacy`, authenticated App control-plane healthy, actual App `FileVersion=1.13.4.0`, product version prefix `1.13.4`, stable second launch và Owner count giữ nguyên. Log: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-production-success.log`.
+- Rollback production test đã được thêm nhưng không rerun trên máy ngưởi dùng vì production App phải giữ chạy. `.github/workflows/legacy-production-acceptance.yml` chạy success + rollback trên clean `windows-latest` và upload evidence; cần workflow PASS trước khi đề xuất promote.
+- Production success path đã có evidence ở trên; production rollback và clean-runner matrix vẫn chưa hoàn tất nên full/latest gate vẫn đóng.
 
 ## Released-binary acceptance
 
