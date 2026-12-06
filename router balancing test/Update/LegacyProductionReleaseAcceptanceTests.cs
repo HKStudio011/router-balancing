@@ -114,7 +114,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
         ProductionDownload? download = null;
         try
         {
-            var staleGeneration = Path.Combine(fixture.InstallRoot, "Generations", "1.13.0-legacy");
+            var staleGeneration = Path.Combine(fixture.Root, "legacy install", "Generations", "1.13.0-legacy");
             WriteStaleLaunchRecord(fixture, staleGeneration);
             var port = FreePort();
             download = await DownloadProductionAsync(fixture, "v1.13.5", install: true, migrationPort: port);
