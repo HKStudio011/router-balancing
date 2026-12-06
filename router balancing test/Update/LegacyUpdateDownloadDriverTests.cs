@@ -90,7 +90,8 @@ public sealed class LegacyUpdateDownloadDriverTests
         var build = fixture.CreateProcess("dotnet");
         build.WorkingDirectory = repositoryRoot;
         build.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
-        AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy, "--output", output);
+        AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy,
+            "--self-contained", "true", "-r", "win-x64", "--output", output);
         build.RedirectStandardOutput = false;
         build.RedirectStandardError = false;
         using var process = Process.Start(build) ?? throw new InvalidOperationException("Cannot build download driver.");
