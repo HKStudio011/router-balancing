@@ -27,6 +27,21 @@ public sealed class GenerationalRequestAcceptanceTests
 {
     private const string ResponseMarker = "GENERATIONAL_REQUEST_OK";
 
+    [Fact]
+    public async Task FakeProvider_CountsUnexpectedRoutesInTotalRequestCount()
+    {
+        await using var provider = await StartFakeProviderAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(provider.Urls.Single()) };
+        using var wrongPath = await client.GetAsync("/not-the-chat-endpoint");
+        Assert.Equal(HttpStatusCode.NotFound, wrongPath.StatusCode);
+        using var chat = await client.PostAsync("/v1/chat/completions", new StringContent("{}", Encoding.UTF8,
+            "application/json"));
+        Assert.Equal(HttpStatusCode.OK, chat.StatusCode);
+
+        var observation = FakeProviderObservation.Snapshot();
+        Assert.Equal(2, observation.RequestCount);
+    }
+
     [Fact(Explicit = true)]
     public async Task V113_FakeClientToFakeProvider_CompletesHttpRoundTrip()
     {
@@ -112,6 +127,7 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["clientRequestedStream"] = false,
                 ["upstreamForcedStream"] = request.UpstreamForcedStream,
                 ["upstreamRequestCount"] = request.UpstreamRequestCount,
+                ["upstreamMethod"] = request.UpstreamMethod,
                 ["upstreamPath"] = request.UpstreamPath,
                 ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
                 ["upstreamModel"] = request.UpstreamModel,
@@ -193,6 +209,10 @@ public sealed class GenerationalRequestAcceptanceTests
             appVersion = FileVersionInfo.GetVersionInfo(appExe).FileVersion;
             if (!string.IsNullOrEmpty(expectedAppVersion)) Assert.Equal(expectedAppVersion, appVersion);
             using var app = Process.GetProcessById(committed.AppProcessId!.Value);
+            var runningAppPath = app.MainModule?.FileName;
+            Assert.NotNull(runningAppPath);
+            // Process object giữ handle của App vừa launch; image path khóa PID với generation đã verify.
+            Assert.Equal(Path.GetFullPath(appExe), Path.GetFullPath(runningAppPath), StringComparer.OrdinalIgnoreCase);
             Assert.False(app.HasExited);
             var ownerDirectory = Path.Combine(generation, "Owner");
             Assert.Equal(1, CountProcessesUnder(ownerDirectory));
@@ -213,12 +233,14 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["appFileVersion"] = appVersion,
                 ["appProcessId"] = appProcessId,
                 ["appRunning"] = !app.HasExited,
+                ["appImagePathVerified"] = true,
                 ["ownerProcessCount"] = CountProcessesUnder(ownerDirectory),
                 ["clientStatusCode"] = request.ClientStatusCode,
                 ["responseMarker"] = ResponseMarker,
                 ["clientRequestedStream"] = false,
                 ["upstreamForcedStream"] = request.UpstreamForcedStream,
                 ["upstreamRequestCount"] = request.UpstreamRequestCount,
+                ["upstreamMethod"] = request.UpstreamMethod,
                 ["upstreamPath"] = request.UpstreamPath,
                 ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
                 ["upstreamModel"] = request.UpstreamModel,
@@ -303,6 +325,7 @@ public sealed class GenerationalRequestAcceptanceTests
 
         var observation = FakeProviderObservation.Snapshot();
         Assert.Equal(1, observation.RequestCount);
+        Assert.Equal("POST", observation.Method);
         Assert.Equal("/v1/chat/completions", observation.Path);
         Assert.Equal("Bearer sk-fake-provider", observation.Authorization);
         using var upstreamJson = JsonDocument.Parse(observation.Body
@@ -314,7 +337,7 @@ public sealed class GenerationalRequestAcceptanceTests
         var upstreamForcedStream = upstreamJson.RootElement.GetProperty("stream").GetBoolean();
         Assert.True(upstreamForcedStream);
         return new RequestEvidence((int)response.StatusCode, upstreamForcedStream, observation.RequestCount,
-            observation.Path, observation.Authorization == "Bearer sk-fake-provider",
+            observation.Method, observation.Path, observation.Authorization == "Bearer sk-fake-provider",
             upstreamJson.RootElement.GetProperty("model").GetString());
     }
 
@@ -325,11 +348,17 @@ public sealed class GenerationalRequestAcceptanceTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         var app = builder.Build();
-        app.MapPost("/v1/chat/completions", async context =>
+        app.Run(async context =>
         {
             var body = await new StreamReader(context.Request.Body, Encoding.UTF8)
                 .ReadToEndAsync(context.RequestAborted);
-            FakeProviderObservation.Record(context.Request.Path, context.Request.Headers.Authorization.ToString(), body);
+            FakeProviderObservation.Record(context.Request.Method, context.Request.Path,
+                context.Request.Headers.Authorization.ToString(), body);
+            if (!HttpMethods.IsPost(context.Request.Method) || context.Request.Path != "/v1/chat/completions")
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
             await context.Response.WriteAsJsonAsync(new
             {
                 id = "chatcmpl-generational-acceptance",
@@ -405,7 +434,8 @@ public sealed class GenerationalRequestAcceptanceTests
     }
 
     private sealed record RequestEvidence(int ClientStatusCode, bool UpstreamForcedStream,
-        int UpstreamRequestCount, string? UpstreamPath, bool UpstreamProviderAuthenticated, string? UpstreamModel);
+        int UpstreamRequestCount, string? UpstreamMethod, string? UpstreamPath,
+        bool UpstreamProviderAuthenticated, string? UpstreamModel);
 
     private sealed class AcceptanceDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)
         : IDbContextFactory<RouterBalancingDbContext>
@@ -417,6 +447,7 @@ public sealed class GenerationalRequestAcceptanceTests
     {
         private static readonly object Gate = new();
         private static int _requestCount;
+        private static string? _method;
         private static string? _path;
         private static string? _authorization;
         private static string? _body;
@@ -426,26 +457,28 @@ public sealed class GenerationalRequestAcceptanceTests
             lock (Gate)
             {
                 _requestCount = 0;
+                _method = null;
                 _path = null;
                 _authorization = null;
                 _body = null;
             }
         }
 
-        public static void Record(string path, string authorization, string body)
+        public static void Record(string method, string path, string authorization, string body)
         {
             lock (Gate)
             {
                 _requestCount++;
+                _method = method;
                 _path = path;
                 _authorization = authorization;
                 _body = body;
             }
         }
 
-        public static (int RequestCount, string? Path, string? Authorization, string? Body) Snapshot()
+        public static (int RequestCount, string? Method, string? Path, string? Authorization, string? Body) Snapshot()
         {
-            lock (Gate) return (_requestCount, _path, _authorization, _body);
+            lock (Gate) return (_requestCount, _method, _path, _authorization, _body);
         }
     }
 }
