@@ -204,7 +204,7 @@ public sealed class GenerationalRequestAcceptanceTests
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(0));
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         var app = builder.Build();
         app.MapPost("/v1/chat/completions", async context =>
         {
