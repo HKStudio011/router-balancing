@@ -125,3 +125,14 @@
 - [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
 - [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
 - [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Final clean run `47584520207`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; CI `47584520234` PASS. Không tự đổi latest; `v1.13.1` đã được waiver riêng.
+
+## Phase 12: `v1.13.4` real-install incident
+
+- [X] T062 Bổ sung released `InstallUpdateAsync` acceptance trên clean runner, yêu cầu App `1.13.4` mở và healthy. Run `47621775965` PASS cả ba scenarios sau khi sửa driver self-contained và generation oracle.
+- [X] T063 Tái hiện production state `1.13.0-legacy` bị mất: resolver cũ trả `RecoveryRequired`; thêm quarantine+migration khi generation mất hoàn toàn, giữ partial generation `RecoveryRequired`. `Another legacy migration is still running` là lock của process khác, không phải file lock cũ tự kẹt.
+
+## Phase 13: `v1.13.5` stale-state recovery release
+
+- [X] T064 Chạy full suite/Windows Release build và OCR Delegate review cho stale recovery; full serial **1829/0/17**, focused **24+5+7**, Release build **0/0**, `FileVersion=1.13.5.0`; host review không có finding mới.
+- [X] T065 Tạo `v1.13.5` prerelease với App/FileVersion `1.13.5.0`, outer `1.13.5`, nested `1.13.5-legacy`; workflow `47637313979` success, signatures/hashes/attestation verified, latest vẫn `v1.12.4`.
+- [X] T066 Chạy production acceptance success, `InstallUpdateAsync`, rollback và stale `1.13.0-legacy` missing generation trên clean runner `47642907059`; tất cả PASS với `succeeded: 1`, `skipped: 0`.

@@ -53,11 +53,11 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var keeperTrace = Path.Combine(fixture.StateDirectory, "keeper-startup-trace.log");
             if (File.Exists(keeperTrace)) failureDetails += "\n" + await File.ReadAllTextAsync(keeperTrace);
             Assert.True(committed.State == "Committed", failureDetails);
-            Assert.Equal("1.13.4-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.4-legacy");
+            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5-legacy");
             Assert.True(File.Exists(Path.Combine(generation, "App", "router-balancing.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Keeper", "RouterBalancing.Keeper.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe")));
@@ -72,7 +72,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 Environment.SetEnvironmentVariable("LOCALAPPDATA", fixture.LocalAppDataDirectory);
                 using var appControl = new OwnerControlClientFactory();
                 var appStatus = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.4-legacy", appStatus.ReleaseId);
+                Assert.Equal("1.13.5-legacy", appStatus.ReleaseId);
                 Assert.True(appStatus.DispatchAllowed);
             }
             finally
@@ -161,7 +161,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             updaterStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             AddArguments(updaterStart, "--generation", "--zip", artifact.OuterZip,
                 "--signature", artifact.OuterZip + ".sig", "--public-key", key.PublicKeyBase64,
-                "--release-id", "1.13.4", "--staging-root",
+                "--release-id", "1.13.5", "--staging-root",
                 Path.Combine(fixture.InstallRoot, "Generations", "staging"), "--generations-root",
                 Path.Combine(fixture.InstallRoot, "Generations"));
             using var updater = Process.Start(updaterStart)
@@ -169,7 +169,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             fixture.Track(updater);
             await updater.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
             Assert.True(updater.ExitCode == 0, await updater.StandardError.ReadToEndAsync());
-            Assert.True(Directory.Exists(Path.Combine(fixture.InstallRoot, "Generations", "1.13.4")));
+            Assert.True(Directory.Exists(Path.Combine(fixture.InstallRoot, "Generations", "1.13.5")));
 
             // Released v1.13.1 có elevation gate cũ (admin membership). Chạy role prepare bằng
             // current updater/Owner để kiểm handoff sau khi shipped updater đã validate/stage outer.
@@ -178,7 +178,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             prepareStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             AddArguments(prepareStart, "--generation", "--zip", artifact.OuterZip,
                 "--signature", artifact.OuterZip + ".sig", "--public-key", key.PublicKeyBase64,
-                "--release-id", "1.13.4", "--staging-root",
+                "--release-id", "1.13.5", "--staging-root",
                 Path.Combine(fixture.InstallRoot, "Generations", "staging"), "--generations-root",
                 Path.Combine(fixture.InstallRoot, "Generations"), "--owner-role-directory",
                 Path.Combine(fixture.StateDirectory, "runtime"));
@@ -192,7 +192,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.Equal("Committed", committed.State);
             Assert.NotEqual(status.GenerationId, committed.DispatchOwnerGenerationId);
             Assert.False(owner.HasExited);
-            var outerRootBootstrapper = Path.Combine(fixture.InstallRoot, "Generations", "1.13.4",
+            var outerRootBootstrapper = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5",
                 "router-balancing.exe");
             Assert.False(IsProcessRunning(outerRootBootstrapper));
         }
@@ -321,9 +321,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RolledBack");
             AssertLegacyHashes(fixture, artifact.LegacyBinaries);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
-                fixture.InstallRoot, "Generations", "1.13.4-legacy", "Owner")));
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Owner")));
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
-                fixture.InstallRoot, "Generations", "1.13.4-legacy", "Keeper")));
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Keeper")));
             if (outcome.LegacyProcessId > 0) await StopProcessAsync(outcome.LegacyProcessId.Value);
         }
         finally { TrackRootProcesses(fixture); }
@@ -346,9 +346,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RolledBack");
             AssertLegacyHashes(fixture, artifact.LegacyBinaries);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
-                fixture.InstallRoot, "Generations", "1.13.4-legacy", "Owner")));
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Owner")));
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
-                fixture.InstallRoot, "Generations", "1.13.4-legacy", "Keeper")));
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Keeper")));
             if (outcome.LegacyProcessId > 0) await StopProcessAsync(outcome.LegacyProcessId.Value);
         }
         finally
@@ -377,7 +377,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RecoveryRequired");
             Assert.NotNull(outcome.Error);
             Assert.Equal(0, CountProcessesUnder(Path.Combine(
-                fixture.InstallRoot, "Generations", "1.13.4-legacy", "Owner")));
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Owner")));
         }
         finally
         {
@@ -424,7 +424,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var failure = await WaitOutcomeAsync(fixture.StateDirectory, "RecoveryRequired");
             Assert.NotNull(failure.Error);
             await WaitForHealthAsync(port);
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.4-legacy");
+            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5-legacy");
             File.Copy(artifact.ValidAppExecutable, Path.Combine(generation, "App", "router-balancing.exe"), overwrite: true);
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
             stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
@@ -465,7 +465,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.True(process.ExitCode == 0, await process.StandardError.ReadToEndAsync());
 
             var committed = await WaitOutcomeAsync(fixture.StateDirectory, "Committed");
-            Assert.Equal("1.13.4-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
             await WaitForHealthAsync(port);
             await StopProcessAsync(committed.AppProcessId!.Value);
         }
@@ -583,7 +583,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         {
             nestedMutation(artifact.NestedDirectory);
             File.Delete(Path.Combine(artifact.NestedDirectory, "bundle.json"));
-            WriteManifest(artifact.NestedDirectory, "1.13.4-legacy");
+            WriteManifest(artifact.NestedDirectory, "1.13.5-legacy");
             var package = Path.Combine(artifact.OuterDirectory, "LegacyMigration", "package.zip");
             File.Delete(package);
             ZipFile.CreateFromDirectory(artifact.NestedDirectory, package);
@@ -591,7 +591,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
         outerMutation?.Invoke(artifact.OuterDirectory);
         File.Delete(Path.Combine(artifact.OuterDirectory, "bundle.json"));
-        WriteManifest(artifact.OuterDirectory, "1.13.4");
+        WriteManifest(artifact.OuterDirectory, "1.13.5");
         var zip = Path.Combine(Path.GetDirectoryName(artifact.OuterZip)!, name + ".zip");
         ZipFile.CreateFromDirectory(artifact.OuterDirectory, zip);
         File.WriteAllText(zip + ".sig", key.SignToBase64(File.ReadAllBytes(zip)));
@@ -650,20 +650,20 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-File");
         start.ArgumentList.Add(script);
-        AddArguments(start, "-ReleaseId", "1.13.4", "-PackageId", "v1.13.4", "-OutputRoot", output,
+        AddArguments(start, "-ReleaseId", "1.13.5", "-PackageId", "v1.13.5", "-OutputRoot", output,
             "-AppSource", app, "-KeeperSource", keeper, "-OwnerSource", owner,
             "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", legacy);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start bridge publisher.");
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Bridge publish failed: {await process.StandardError.ReadToEndAsync()}");
-        var outer = Path.Combine(output, "outer", "Generations", "1.13.4");
-        var zip = Path.Combine(build, "router-balancing-v1.13.4-win.zip");
+        var outer = Path.Combine(output, "outer", "Generations", "1.13.5");
+        var zip = Path.Combine(build, "router-balancing-v1.13.5-win.zip");
         ZipFile.CreateFromDirectory(outer, zip);
         var signature = zip + ".sig";
         File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
         Assert.True(PackageSignatureVerifier.Verify(zip, signature, key.PublicKeyBase64));
-        return new BridgeArtifact(zip, legacy, outer, Path.Combine(output, "nested", "Generations", "1.13.4-legacy"),
+        return new BridgeArtifact(zip, legacy, outer, Path.Combine(output, "nested", "Generations", "1.13.5-legacy"),
             Path.Combine(app, "router-balancing.exe"));
     }
 
@@ -723,6 +723,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 {
                     return new Outcome(state, root.TryGetProperty("releaseId", out var release)
                         ? release.GetString() : null,
+                        root.TryGetProperty("generationDirectory", out var generation)
+                            ? generation.GetString() : null,
                         root.TryGetProperty("appProcessId", out var appPid) && appPid.ValueKind == JsonValueKind.Number
                             ? appPid.GetInt32() : null,
                         root.TryGetProperty("legacyProcessId", out var legacyPid) && legacyPid.ValueKind == JsonValueKind.Number
@@ -898,5 +900,6 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
 
     internal sealed record BridgeArtifact(string OuterZip, string LegacyBinaries, string OuterDirectory,
         string NestedDirectory, string ValidAppExecutable);
-    internal sealed record Outcome(string? State, string? ReleaseId, int? AppProcessId, int? LegacyProcessId, string? Error);
+    internal sealed record Outcome(string? State, string? ReleaseId, string? GenerationDirectory,
+        int? AppProcessId, int? LegacyProcessId, string? Error);
 }

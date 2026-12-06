@@ -32,23 +32,33 @@ public sealed class LegacyUpdateDownloadDriverTests
     public async Task DownloadProductionAsset_UsesReleasedNetworkDownloaderAndValidSignature()
     {
         using var fixture = new LegacyReleasedFixture();
-        var download = await DownloadProductionAsync(fixture, "v1.13.4");
+        var download = await DownloadProductionAsync(fixture, "v1.13.5");
 
-        Assert.Equal(547604863, download.Length);
-        Assert.Equal("ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71", download.Sha256);
+        Assert.Equal(547605011, download.Length);
+        Assert.Equal("7f233f8a84218f8a052b5816dc27504cc043fa1078da646062b8a0dbbfa019d5", download.Sha256);
         Assert.Equal(Path.Combine(fixture.Root, "download-temp", "RouterBalancing_Update",
-            "router-balancing-v1.13.4-win.zip"), download.ZipPath);
+            "router-balancing-v1.13.5-win.zip"), download.ZipPath);
     }
 
     internal static async Task<ProductionDownload> DownloadProductionAsync(LegacyReleasedFixture fixture,
-        string releaseTag)
+        string releaseTag, bool install = false, int? migrationPort = null)
     {
         var (legacy, driver) = await BuildDriverAsync(fixture);
         var temp = Directory.CreateDirectory(Path.Combine(fixture.Root, "download-temp")).FullName;
         var start = fixture.CreateProcess(driver);
         start.Environment["TEMP"] = temp;
         start.Environment["TMP"] = temp;
-        AddArguments(start, releaseTag);
+        if (install)
+        {
+            LegacyReleasedUpdateAcceptanceTests.CopyDirectory(legacy, Path.GetDirectoryName(driver)!);
+            AddArguments(start, releaseTag, "--install");
+            if (migrationPort is not null)
+                start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = migrationPort.Value.ToString();
+        }
+        else
+        {
+            AddArguments(start, releaseTag);
+        }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start production download.");
         fixture.Track(process);
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -62,11 +72,13 @@ public sealed class LegacyUpdateDownloadDriverTests
             result.GetProperty("coreSha256").GetString());
         Assert.True(PackageSignatureVerifier.Verify(zip, signature, PackageSignatureVerifier.ReleasePublicKeyBase64));
         return new ProductionDownload(legacy, zip, signature,
-            result.GetProperty("length").GetInt64(), result.GetProperty("sha256").GetString()!);
+            result.GetProperty("length").GetInt64(), result.GetProperty("sha256").GetString()!,
+            result.TryGetProperty("installStarted", out var installStarted)
+                && installStarted.ValueKind == JsonValueKind.True);
     }
 
     internal sealed record ProductionDownload(string LegacyBinaries, string ZipPath, string SignaturePath,
-        long Length, string Sha256);
+        long Length, string Sha256, bool InstallStarted);
 
     private static async Task<(string Legacy, string Driver)> BuildDriverAsync(LegacyReleasedFixture fixture)
     {
@@ -74,11 +86,12 @@ public sealed class LegacyUpdateDownloadDriverTests
         var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
         var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyUpdateDownloadDriver",
             "LegacyUpdateDownloadDriver.csproj");
-        var output = Path.Combine(fixture.Root, "driver");
+        var output = Path.Combine(fixture.Root, "legacy install");
         var build = fixture.CreateProcess("dotnet");
         build.WorkingDirectory = repositoryRoot;
         build.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
-        AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy, "--output", output);
+        AddArguments(build, "build", project, "-p:LegacyCoreDirectory=" + legacy,
+            "--self-contained", "true", "-r", "win-x64", "--output", output);
         build.RedirectStandardOutput = false;
         build.RedirectStandardError = false;
         using var process = Process.Start(build) ?? throw new InvalidOperationException("Cannot build download driver.");

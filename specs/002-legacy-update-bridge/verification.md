@@ -1,5 +1,19 @@
 # Verification: Legacy Update Bridge
 
+## Production incident 2026-12-06 — `v1.13.4` bị thu hồi sau update thật
+
+- `v1.13.4` từng bị promote full/latest nhưng ngưởi dùng báo update thật từ `v1.12.4`: console update hiện rồi tắt, App không tự start, manual start/rollback fail và phải reinstall. Release đã chuyển lại **prerelease**, `releases/latest` đã về `v1.12.4`.
+- Acceptance cũ chỉ direct updater/package nên đã bỏ sót đường `InstallUpdateAsync`. Test mới gọi released Core `InstallUpdateAsync`, driver exit để updater chờ parent, rồi bắt App mới healthy và authenticated control-plane.
+- Run `47621775965` **PASS cả ba scenarios**: direct success/stable, released `InstallUpdateAsync` → `Committed=1.13.4-legacy` + App PID `2988` healthy, rollback → `RolledBack` + legacy PID `4900`. Mỗi scenario `succeeded: 1`, `skipped: 0`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-install-acceptance-47621775965`.
+- Đây là evidence package hoạt động trên clean runner, **không phải bằng chứng mọi production state được xử lý**. Trên máy ngưởi dùng vẫn có `owner-launch.json`/`current-generation.json` trỏ `1.13.0-legacy` và `legacy-bootstrap-result.json` báo `Another legacy migration is still running`. Cần reproduction cho stale/concurrent state trước khi đề xuất promote lại.
+- `releases/latest` vẫn là `v1.12.4`; không tự promote `v1.13.4` trở lại.
+- T063 root cause: `StableLaunchResolver` trả `RecoveryRequired` khi generation cũ không còn, chặn cả migration mới. RED `Migrate_MissingCommittedGeneration_QuarantinesStaleStateAndMigrates` trả exit 1 trước fix. Sau `MissingGeneration` flag + metadata validation + quarantine, test đạt migration `Committed`, giữ DB và stale record trong quarantine. Partial generation vẫn `RecoveryRequired`, không tự migrate.
+- Focused: `LegacyMigrationBootstrapTests` **24/24**, `StableLaunchResolverTests` **5/5**, `LegacyRecoveryTests` **7/7**. Full serial suite trước `v1.13.5` version bump: **1829 passed / 0 failed / 17 skipped** (6m17s).
+- `v1.13.5` Release build **0 warnings / 0 errors**, actual `FileVersion=1.13.5.0`, `ApplicationDisplayVersion=1.13.5`. OCR Delegate preview/rule cho `ead96fb..d85218a` và host review không có finding mới.
+- `v1.13.5` workflow `47637313979` success. Outer ZIP **547,605,011 bytes**, SHA-256 `7f233f8a84218f8a052b5816dc27504cc043fa1078da646062b8a0dbbfa019d5`; nested **257,557,619 bytes**, SHA-256 `69f0b126a8d1f8da6f8fd2752325df84843eede9d99df17c6119560d7053ee14`. Outer/nested signatures và attestation verified; identities `1.13.5`/`1.13.5-legacy`, App `FileVersion=1.13.5.0`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1135-release-47637313979`.
+- Production run `47642907059` **PASS cả bốn scenarios**: direct success/stable, `InstallUpdateAsync` (`Committed`, PID `5208`), stale `1.13.0-legacy` missing generation (`Committed`, PID `4944`), rollback (`RolledBack`, legacy PID `4516`). Tất cả `succeeded: 1`, `skipped: 0` và cùng outer hash `7f233f8a…`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1135-acceptance-47642907059`.
+- `v1.13.5` vẫn prerelease và latest `v1.12.4`; cần PR/merge checks và quyết định promote riêng.
+
 ## Production incident 2026-12-05 — release gate đang BLOCKED
 
 - Ngưởi dùng thu hồi các release `1.13+`; `v1.13.3` không còn được chấp nhận là production-ready và `releases/latest` được giữ ở `v1.12.4`.

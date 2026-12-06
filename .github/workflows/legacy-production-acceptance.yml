@@ -21,7 +21,7 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
 
 jobs:
-  released-v1124-to-v1134:
+  released-v1124-to-v1135:
     if: github.event_name == 'workflow_dispatch' || github.head_ref == 'fix/legacy-download-recovery'
     runs-on: windows-latest
     timeout-minutes: 60
@@ -60,12 +60,22 @@ jobs:
           try {
             & scripts/Invoke-UnelevatedAcceptance.ps1 `
               -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
-              -Filter "*V1134_ProductionDownload_MigratesAndStableLaunches" `
+              -Filter "*V1135_ProductionDownload_MigratesAndStableLaunches" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "success"
             if ($LASTEXITCODE -ne 0) { throw "Success acceptance process failed." }
             & scripts/Invoke-UnelevatedAcceptance.ps1 `
               -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
-              -Filter "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy" `
+              -Filter "*V1135_ReleasedInstallUpdateAsync_StartsUpdatedApp" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "service-install"
+            if ($LASTEXITCODE -ne 0) { throw "InstallUpdateAsync acceptance process failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1135_InstallUpdateAsync_MissingCommittedGeneration_RecoversAndStarts" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "stale-state"
+            if ($LASTEXITCODE -ne 0) { throw "Stale-state acceptance process failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1135_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "rollback"
             if ($LASTEXITCODE -ne 0) { throw "Rollback acceptance process failed." }
           }
