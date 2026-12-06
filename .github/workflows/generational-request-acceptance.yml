@@ -21,6 +21,7 @@ env:
   ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
   ROUTER_BALANCING_ACCEPTANCE_APP_VERSION: '1.13.5.0'
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   fake-client-owner-keeper-fake-provider:
@@ -53,6 +54,54 @@ jobs:
           }
           "ROUTER_BALANCING_ACCEPTANCE_GENERATION=$generation" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Package a simulated update with an ephemeral test key
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $generation = $env:ROUTER_BALANCING_ACCEPTANCE_GENERATION
+          $bootstrapper = Join-Path $PWD "acceptance-bootstrapper"
+          & dotnet publish "src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj" `
+            -c Debug -r win-x64 --self-contained true -p:SelfContained=true -o $bootstrapper
+          if ($LASTEXITCODE -ne 0) { throw "Bootstrapper publish failed." }
+
+          $legacyRoot = Join-Path $PWD "acceptance-legacy"
+          New-Item -ItemType Directory -Path $legacyRoot -Force | Out-Null
+          & gh release download v1.12.4 --pattern "router-balancing-v1.12.4-win.zip*" --dir $legacyRoot
+          if ($LASTEXITCODE -ne 0) { throw "Released v1.12.4 download failed." }
+          $legacyZip = Join-Path $legacyRoot "router-balancing-v1.12.4-win.zip"
+          & scripts/Verify-ReleaseSignature.ps1 -PackagePath $legacyZip -SignaturePath "$legacyZip.sig"
+          if ($LASTEXITCODE -ne 0) { throw "Released v1.12.4 signature is invalid." }
+          $legacy = Join-Path $legacyRoot "extracted"
+          Expand-Archive -LiteralPath $legacyZip -DestinationPath $legacy
+
+          $key = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+          try {
+            $env:UPDATE_SIGNING_KEY = [Convert]::ToBase64String($key.ExportPkcs8PrivateKey())
+            $output = Join-Path $PWD "acceptance-update-build"
+            $published = @(& scripts/publish-legacy-bridge.ps1 `
+              -ReleaseId "1.13.5" -PackageId "v1.13.5" -OutputRoot $output `
+              -AppSource (Join-Path $generation "App") `
+              -KeeperSource (Join-Path $generation "Keeper") `
+              -OwnerSource (Join-Path $generation "Owner") `
+              -BootstrapperSource $bootstrapper `
+              -LegacyBackupSource $legacy)
+            if ($LASTEXITCODE -ne 0) { throw "Simulated bridge publish failed." }
+            $outer = [string]$published[-1]
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = Join-Path $PWD "acceptance-update/router-balancing-v1.13.5-win.zip"
+            New-Item -ItemType Directory -Path (Split-Path -Parent $zip) -Force | Out-Null
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($outer, $zip)
+            $hash = [System.Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($zip))
+            [IO.File]::WriteAllText("$zip.sig", [Convert]::ToBase64String($key.SignHash($hash)))
+            "ROUTER_BALANCING_ACCEPTANCE_UPDATE_PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $publicKey = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo())
+            "ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY=$publicKey" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          finally {
+            Remove-Item Env:UPDATE_SIGNING_KEY -ErrorAction SilentlyContinue
+            $key.Dispose()
+          }
+
       - name: Build acceptance tests
         run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
 
@@ -80,6 +129,11 @@ jobs:
               -Filter "*V113_FakeClientToFakeProvider_CompletesHttpRoundTrip" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "request-response"
             if ($LASTEXITCODE -ne 0) { throw "Generational request acceptance failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V113_SimulatedUpdateThenFakeClient_CompletesHttpRoundTrip" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "simulated-update-request"
+            if ($LASTEXITCODE -ne 0) { throw "Simulated update request acceptance failed." }
           }
           finally {
             if (Get-LocalUser -Name $username -ErrorAction Ignore) {

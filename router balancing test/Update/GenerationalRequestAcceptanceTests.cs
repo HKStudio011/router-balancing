@@ -17,6 +17,8 @@ using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Server;
 using RouterBalancing.Core.Storage;
+using RouterBalancing.Core.Update;
+using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
 namespace router_balancing_test.Update;
 
@@ -94,66 +96,8 @@ public sealed class GenerationalRequestAcceptanceTests
             ownerStderr = ownerProcess.StandardError.ReadToEndAsync();
             await WaitForHealthAsync(ownerProcess, port);
 
-            var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
-                .UseSqlite($"Data Source={Path.Combine(data, "router-balancing.db")}")
-                .Options;
-            var dbFactory = new AcceptanceDbContextFactory(options);
-            var protector = new DpapiSecretProtector();
-            await using (var db = dbFactory.CreateDbContext())
-            {
-                db.Providers.Add(new Provider
-                {
-                    Name = "acceptance-fake-provider",
-                    Identifier = "acceptance-fake",
-                    BaseUrl = providerBaseUrl,
-                    Type = ProviderType.OpenAI,
-                    Enabled = true,
-                    Models = { new Model { ModelId = "fake-model", Enabled = true } },
-                    Accounts =
-                    {
-                        new ProviderAccount
-                        {
-                            Name = "fake-account",
-                            Enabled = true,
-                            ApiKeyEncrypted = protector.Protect("sk-fake-provider"),
-                        },
-                    },
-                });
-                await db.SaveChangesAsync();
-            }
-            var clientKeys = new ClientKeyService(dbFactory);
-            var (_, clientKey) = await clientKeys.CreateAsync(new ClientKeyDraft("acceptance-client", null, null));
-
-            using var client = new HttpClient
-            {
-                BaseAddress = new Uri($"http://127.0.0.1:{port}"),
-                Timeout = TimeSpan.FromSeconds(30),
-            };
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientKey);
-            const string requestJson = """
-                {"model":"fake-model","messages":[{"role":"user","content":"Return the acceptance marker."}],"stream":false}
-                """;
-            using var response = await client.PostAsync("/v1/chat/completions",
-                new StringContent(requestJson, Encoding.UTF8, "application/json"));
-            var responseBody = await response.Content.ReadAsStringAsync();
-            Assert.True(response.StatusCode == HttpStatusCode.OK,
-                $"Expected HTTP 200, got {(int)response.StatusCode}: {responseBody}");
-            using var responseJson = JsonDocument.Parse(responseBody);
-            Assert.Equal(ResponseMarker, responseJson.RootElement.GetProperty("choices")[0]
-                .GetProperty("message").GetProperty("content").GetString());
+            var request = await AssertRequestRoundTripAsync(data, port, providerBaseUrl);
             Assert.False(ownerProcess.HasExited);
-
-            var observation = FakeProviderObservation.Snapshot();
-            Assert.Equal(1, observation.RequestCount);
-            Assert.Equal("/v1/chat/completions", observation.Path);
-            Assert.Equal("Bearer sk-fake-provider", observation.Authorization);
-            using var upstreamJson = JsonDocument.Parse(observation.Body
-                ?? throw new InvalidOperationException("Fake provider did not capture a request body."));
-            Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
-            Assert.Equal("Return the acceptance marker.", upstreamJson.RootElement
-                .GetProperty("messages")[0].GetProperty("content").GetString());
-            // Client non-stream được giữ JSON; Keeper cố ý stream upstream để tránh idle rồi aggregate.
-            Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
 
             WriteSummary(evidence, new Dictionary<string, object?>
             {
@@ -163,14 +107,14 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["appFileVersion"] = appVersion,
                 ["ownerProcessId"] = ownerProcess.Id,
                 ["ownerRunning"] = !ownerProcess.HasExited,
-                ["clientStatusCode"] = (int)response.StatusCode,
+                ["clientStatusCode"] = request.ClientStatusCode,
                 ["responseMarker"] = ResponseMarker,
                 ["clientRequestedStream"] = false,
-                ["upstreamForcedStream"] = upstreamJson.RootElement.GetProperty("stream").GetBoolean(),
-                ["upstreamRequestCount"] = observation.RequestCount,
-                ["upstreamPath"] = observation.Path,
-                ["upstreamProviderAuthenticated"] = observation.Authorization == "Bearer sk-fake-provider",
-                ["upstreamModel"] = upstreamJson.RootElement.GetProperty("model").GetString(),
+                ["upstreamForcedStream"] = request.UpstreamForcedStream,
+                ["upstreamRequestCount"] = request.UpstreamRequestCount,
+                ["upstreamPath"] = request.UpstreamPath,
+                ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
+                ["upstreamModel"] = request.UpstreamModel,
             });
         }
         catch (Exception ex)
@@ -205,8 +149,178 @@ public sealed class GenerationalRequestAcceptanceTests
         }
     }
 
+    [Fact(Explicit = true)]
+    public async Task V113_SimulatedUpdateThenFakeClient_CompletesHttpRoundTrip()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Simulated update acceptance requires Windows named pipes.");
+
+        var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PACKAGE")
+            ?? throw new InvalidOperationException("A test-signed 1.13.5 update package is required."));
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY")
+            ?? throw new InvalidOperationException("The ephemeral update public key is required.");
+        var expectedAppVersion = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_APP_VERSION");
+        using var fixture = new LegacyReleasedFixture();
+        var evidence = Path.Combine(
+            Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_EVIDENCE")
+                ?? Path.Combine(fixture.Root, "evidence"),
+            "simulated-update-request");
+        Directory.CreateDirectory(evidence);
+        WebApplication? provider = null;
+        string? migrationState = null;
+        string? appVersion = null;
+        int? appProcessId = null;
+        try
+        {
+            Assert.True(PackageSignatureVerifier.Verify(package, package + ".sig", publicKey),
+                "The simulated update package signature is invalid.");
+            var port = FreePort();
+            var legacy = await LegacyReleasedFixture.EnsureReleasedV1124Async();
+            var updaterExit = await RunLegacyUpdaterAsync(fixture, publicKey, legacy, package, port);
+            Assert.Equal(0, updaterExit);
+            var committed = await WaitOutcomeAsync(fixture.StateDirectory);
+            migrationState = committed.State;
+            appProcessId = committed.AppProcessId;
+            Assert.Equal("Committed", committed.State);
+            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.True(committed.AppProcessId > 0);
+            TrackRootProcesses(fixture);
+            await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(port);
+
+            var generation = committed.GenerationDirectory
+                ?? throw new InvalidOperationException("Committed generation path is missing.");
+            var appExe = Path.Combine(generation, "App", "router-balancing.exe");
+            appVersion = FileVersionInfo.GetVersionInfo(appExe).FileVersion;
+            if (!string.IsNullOrEmpty(expectedAppVersion)) Assert.Equal(expectedAppVersion, appVersion);
+            using var app = Process.GetProcessById(committed.AppProcessId!.Value);
+            Assert.False(app.HasExited);
+            var ownerDirectory = Path.Combine(generation, "Owner");
+            Assert.Equal(1, CountProcessesUnder(ownerDirectory));
+
+            provider = await StartFakeProviderAsync();
+            var providerUri = new Uri(provider.Urls.Single());
+            var providerBaseUrl = $"{providerUri.Scheme}://{providerUri.Host}:{providerUri.Port}";
+            var request = await AssertRequestRoundTripAsync(fixture.StateDirectory, port, providerBaseUrl);
+            Assert.False(app.HasExited);
+            Assert.Equal(1, CountProcessesUnder(ownerDirectory));
+
+            WriteSummary(evidence, new Dictionary<string, object?>
+            {
+                ["state"] = "Passed",
+                ["commit"] = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+                ["migrationState"] = committed.State,
+                ["releaseId"] = committed.ReleaseId,
+                ["appFileVersion"] = appVersion,
+                ["appProcessId"] = appProcessId,
+                ["appRunning"] = !app.HasExited,
+                ["ownerProcessCount"] = CountProcessesUnder(ownerDirectory),
+                ["clientStatusCode"] = request.ClientStatusCode,
+                ["responseMarker"] = ResponseMarker,
+                ["clientRequestedStream"] = false,
+                ["upstreamForcedStream"] = request.UpstreamForcedStream,
+                ["upstreamRequestCount"] = request.UpstreamRequestCount,
+                ["upstreamPath"] = request.UpstreamPath,
+                ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
+                ["upstreamModel"] = request.UpstreamModel,
+                ["packageLength"] = new FileInfo(package).Length,
+                ["packageSha256"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package))).ToLowerInvariant(),
+            });
+        }
+        catch (Exception ex)
+        {
+            WriteSummary(evidence, new Dictionary<string, object?>
+            {
+                ["state"] = "Failed",
+                ["commit"] = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+                ["migrationState"] = migrationState,
+                ["appFileVersion"] = appVersion,
+                ["appProcessId"] = appProcessId,
+                ["error"] = ex.ToString(),
+            });
+            throw;
+        }
+        finally
+        {
+            TrackRootProcesses(fixture);
+            CopyTrace(fixture.StateDirectory, evidence, "owner-startup-trace.log");
+            CopyTrace(fixture.StateDirectory, evidence, "keeper-startup-trace.log");
+            CopyTrace(fixture.StateDirectory, evidence, "legacy-bootstrap-result.json");
+            if (provider is not null) await provider.DisposeAsync();
+            SqliteConnection.ClearAllPools();
+        }
+    }
+
+    private static async Task<RequestEvidence> AssertRequestRoundTripAsync(
+        string data, int port, string providerBaseUrl)
+    {
+        var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
+            .UseSqlite($"Data Source={Path.Combine(data, "router-balancing.db")}")
+            .Options;
+        var dbFactory = new AcceptanceDbContextFactory(options);
+        var protector = new DpapiSecretProtector();
+        await using (var db = dbFactory.CreateDbContext())
+        {
+            db.Providers.Add(new Provider
+            {
+                Name = "acceptance-fake-provider",
+                Identifier = "acceptance-fake",
+                BaseUrl = providerBaseUrl,
+                Type = ProviderType.OpenAI,
+                Enabled = true,
+                Models = { new Model { ModelId = "fake-model", Enabled = true } },
+                Accounts =
+                {
+                    new ProviderAccount
+                    {
+                        Name = "fake-account",
+                        Enabled = true,
+                        ApiKeyEncrypted = protector.Protect("sk-fake-provider"),
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+        var clientKeys = new ClientKeyService(dbFactory);
+        var (_, clientKey) = await clientKeys.CreateAsync(new ClientKeyDraft("acceptance-client", null, null));
+
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}"),
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientKey);
+        const string requestJson = """
+            {"model":"fake-model","messages":[{"role":"user","content":"Return the acceptance marker."}],"stream":false}
+            """;
+        using var response = await client.PostAsync("/v1/chat/completions",
+            new StringContent(requestJson, Encoding.UTF8, "application/json"));
+        var responseBody = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK,
+            $"Expected HTTP 200, got {(int)response.StatusCode}: {responseBody}");
+        using var responseJson = JsonDocument.Parse(responseBody);
+        Assert.Equal(ResponseMarker, responseJson.RootElement.GetProperty("choices")[0]
+            .GetProperty("message").GetProperty("content").GetString());
+
+        var observation = FakeProviderObservation.Snapshot();
+        Assert.Equal(1, observation.RequestCount);
+        Assert.Equal("/v1/chat/completions", observation.Path);
+        Assert.Equal("Bearer sk-fake-provider", observation.Authorization);
+        using var upstreamJson = JsonDocument.Parse(observation.Body
+            ?? throw new InvalidOperationException("Fake provider did not capture a request body."));
+        Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
+        Assert.Equal("Return the acceptance marker.", upstreamJson.RootElement
+            .GetProperty("messages")[0].GetProperty("content").GetString());
+        // Client non-stream được giữ JSON; Keeper cố ý stream upstream để tránh idle rồi aggregate.
+        var upstreamForcedStream = upstreamJson.RootElement.GetProperty("stream").GetBoolean();
+        Assert.True(upstreamForcedStream);
+        return new RequestEvidence((int)response.StatusCode, upstreamForcedStream, observation.RequestCount,
+            observation.Path, observation.Authorization == "Bearer sk-fake-provider",
+            upstreamJson.RootElement.GetProperty("model").GetString());
+    }
+
     private static async Task<WebApplication> StartFakeProviderAsync()
     {
+        FakeProviderObservation.Reset();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
@@ -290,6 +404,9 @@ public sealed class GenerationalRequestAcceptanceTests
         return port;
     }
 
+    private sealed record RequestEvidence(int ClientStatusCode, bool UpstreamForcedStream,
+        int UpstreamRequestCount, string? UpstreamPath, bool UpstreamProviderAuthenticated, string? UpstreamModel);
+
     private sealed class AcceptanceDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)
         : IDbContextFactory<RouterBalancingDbContext>
     {
@@ -303,6 +420,17 @@ public sealed class GenerationalRequestAcceptanceTests
         private static string? _path;
         private static string? _authorization;
         private static string? _body;
+
+        public static void Reset()
+        {
+            lock (Gate)
+            {
+                _requestCount = 0;
+                _path = null;
+                _authorization = null;
+                _body = null;
+            }
+        }
 
         public static void Record(string path, string authorization, string body)
         {
