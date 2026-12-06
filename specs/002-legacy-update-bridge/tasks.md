@@ -140,4 +140,4 @@
 ## Phase 14: Simulated update request acceptance
 
 - [X] T067 Chứng minh request non-stream qua published App/Owner/Keeper `1.13.5` tới fake HTTP provider trên clean runner `47657577707`: HTTP 200/marker đúng, một upstream call, đúng auth/path/model, `succeeded: 1`, `skipped: 0`; không dùng provider quota.
-- [ ] T068 Trên GitHub Actions, dùng released `v1.12.4` updater với dual-format `1.13.5` test-signed package trên temporary install/state; sau `Committed`, chạy lại toàn bộ request assertions của T067 và kiểm App/Owner còn sống. Không tạo release, không đổi latest, không tuyên bố UI readiness.
+- [X] T068 Trên GitHub Actions run `47671041801`, released `v1.12.4` updater với dual-format `1.13.5` test-signed package đạt `Committed=1.13.5-legacy`; App PID `4492` và một Owner còn sống. Request sau update đạt toàn bộ T067 assertions, mỗi scenario `succeeded: 1`, `skipped: 0`. Không tạo release, latest vẫn `v1.12.4`, chưa kiểm UI readiness.

@@ -1,5 +1,13 @@
 # Verification: Legacy Update Bridge
 
+## Simulated update request acceptance — 2026-12-06
+
+- Sau incident UI loading, ngưởi dùng đã xóa release `v1.13.5`; các signed-release outcomes trước đây là lịch sử, không phải production-ready evidence hiện tại. `releases/latest` được kiểm lại vẫn là **`v1.12.4`**.
+- Standalone request run `47657577707` **PASS**: published App `FileVersion=1.13.5.0`, fake client → Owner/Keeper → fake HTTP provider trả HTTP 200 và `GENERATIONAL_REQUEST_OK`; đúng một upstream call, auth/path/model đúng, Owner còn sống, `succeeded: 1`, `failed: 0`, `skipped: 0`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\generational-request-47657577707`.
+- Simulated update run `47671041801` **PASS cả regression request và update scenario**. Released `v1.12.4` updater cài dual-format test-signed package, outcome `Committed=1.13.5-legacy`, App `1.13.5.0` PID `4492` và một Owner còn sống sau request. Client nhận HTTP 200/marker đúng; fake provider nhận đúng một request với auth/path/model đúng. Cả hai scenarios đều `succeeded: 1`, `failed: 0`, `skipped: 0`.
+- Package simulation **502,472,077 bytes**, SHA-256 `bf206ceeadb667dd9875b29d5b5a4a374f6d7c444acf23518913f5220a652589`; chỉ ký bằng ephemeral test key, không phải production-signed artifact. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\generational-request-47671041801`.
+- Kết quả chứng minh **released updater + migration + non-stream request sau update** trên clean runner. Không kiểm UI-loading readiness, không dùng production AppData/provider quota, không tạo/promote release và không mở auto-update.
+
 ## Production incident 2026-12-06 — `v1.13.4` bị thu hồi sau update thật
 
 - `v1.13.4` từng bị promote full/latest nhưng ngưởi dùng báo update thật từ `v1.12.4`: console update hiện rồi tắt, App không tự start, manual start/rollback fail và phải reinstall. Release đã chuyển lại **prerelease**, `releases/latest` đã về `v1.12.4`.
