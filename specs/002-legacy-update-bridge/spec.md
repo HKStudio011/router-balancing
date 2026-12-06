@@ -47,6 +47,12 @@ Runner chỉ dùng temporary install/state/AppData, exact PID cleanup, không pr
 
 `v1.13.4` clean-runner acceptance không cover launch record cũ trên máy ngưởi dùng. Khi committed generation **không còn tồn tại**, root bootstrapper với valid `LegacyMigration/metadata.json` phải quarantine launch/role state rồi cho phép migration mới thay vì kẹt `RecoveryRequired`. Nếu generation vẫn tồn tại nhưng thiếu App/Owner hoặc record malformed/outside root, giữ `RecoveryRequired` và không tự migrate/quarantine để che mất evidence. `v1.13.4` là immutable; fix đi vào `v1.13.5` và phải có stale-state released-install acceptance trước khi đề xuất promote.
 
+## Simulated Update Request Acceptance Addendum — 2026-12-06
+
+Sau khi `v1.13.5` bị xóa khỏi Releases, acceptance tiếp theo là **giả lập update trên GitHub Actions**, không tạo hoặc promote release. Workflow publish App/Owner/Keeper `1.13.5` và bootstrapper từ source đang kiểm tra, tạo dual-format outer `1.13.5`/nested `1.13.5-legacy` bằng ephemeral test signing key, rồi chạy released `v1.12.4` updater trên temporary install/state với standard Windows user. Không dùng production signing key, production AppData hoặc provider quota.
+
+Migration outcome `Committed` chỉ là điều kiện bắt đầu. Sau update phải lặp lại request acceptance của run `47657577707`: fake client gọi `/v1/chat/completions` qua Owner/Keeper mới tới fake HTTP provider; yêu cầu HTTP 200, marker `GENERATIONAL_REQUEST_OK`, đúng một upstream call, đúng provider authentication/path/model và App/Owner còn chạy. Request trước update và UI-loading readiness không thuộc phạm vi scenario này; không được suy ra toàn bộ App/update đã production-ready từ kết quả này. `releases/latest` giữ `v1.12.4` bất kể outcome.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)

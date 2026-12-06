@@ -136,3 +136,8 @@
 - [X] T064 Chạy full suite/Windows Release build và OCR Delegate review cho stale recovery; full serial **1829/0/17**, focused **24+5+7**, Release build **0/0**, `FileVersion=1.13.5.0`; host review không có finding mới.
 - [X] T065 Tạo `v1.13.5` prerelease với App/FileVersion `1.13.5.0`, outer `1.13.5`, nested `1.13.5-legacy`; workflow `47637313979` success, signatures/hashes/attestation verified, latest vẫn `v1.12.4`.
 - [X] T066 Chạy production acceptance success, `InstallUpdateAsync`, rollback và stale `1.13.0-legacy` missing generation trên clean runner `47642907059`; tất cả PASS với `succeeded: 1`, `skipped: 0`.
+
+## Phase 14: Simulated update request acceptance
+
+- [X] T067 Chứng minh request non-stream qua published App/Owner/Keeper `1.13.5` tới fake HTTP provider trên clean runner `47657577707`: HTTP 200/marker đúng, một upstream call, đúng auth/path/model, `succeeded: 1`, `skipped: 0`; không dùng provider quota.
+- [X] T068 Trên GitHub Actions run `47671041801`, released `v1.12.4` updater với dual-format `1.13.5` test-signed package đạt `Committed=1.13.5-legacy`; App PID `4492` và một Owner còn sống. Request sau update đạt toàn bộ T067 assertions, mỗi scenario `succeeded: 1`, `skipped: 0`. Không tạo release, latest vẫn `v1.12.4`, chưa kiểm UI readiness.
