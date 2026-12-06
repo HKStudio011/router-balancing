@@ -9,6 +9,7 @@
 - `releases/latest` vẫn là `v1.12.4`; không tự promote `v1.13.4` trở lại.
 - T063 root cause: `StableLaunchResolver` trả `RecoveryRequired` khi generation cũ không còn, chặn cả migration mới. RED `Migrate_MissingCommittedGeneration_QuarantinesStaleStateAndMigrates` trả exit 1 trước fix. Sau `MissingGeneration` flag + metadata validation + quarantine, test đạt migration `Committed`, giữ DB và stale record trong quarantine. Partial generation vẫn `RecoveryRequired`, không tự migrate.
 - Focused: `LegacyMigrationBootstrapTests` **24/24**, `StableLaunchResolverTests` **5/5**, `LegacyRecoveryTests` **7/7**. Full serial suite trước `v1.13.5` version bump: **1829 passed / 0 failed / 17 skipped** (6m17s).
+- `v1.13.5` Release build **0 warnings / 0 errors**, actual `FileVersion=1.13.5.0`, `ApplicationDisplayVersion=1.13.5`. OCR Delegate preview/rule cho `ead96fb..d85218a` và host review không có finding mới.
 - `v1.13.5` release/acceptance vẫn đang chuẩn bị; chưa có production-signed stale-state evidence.
 
 ## Production incident 2026-12-05 — release gate đang BLOCKED

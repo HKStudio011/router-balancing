@@ -133,6 +133,6 @@
 
 ## Phase 13: `v1.13.5` stale-state recovery release
 
-- [ ] T064 Chạy full suite/Windows Release build và OCR Delegate review cho stale recovery; ghi evidence.
+- [X] T064 Chạy full suite/Windows Release build và OCR Delegate review cho stale recovery; full serial **1829/0/17**, focused **24+5+7**, Release build **0/0**, `FileVersion=1.13.5.0`; host review không có finding mới.
 - [ ] T065 Tạo `v1.13.5` prerelease với App/FileVersion `1.13.5.0`, outer `1.13.5`, nested `1.13.5-legacy`; verify signatures/hashes/attestation, giữ latest `v1.12.4`.
 - [ ] T066 Chạy production acceptance success, `InstallUpdateAsync`, rollback và stale `1.13.0-legacy` missing generation trên clean runner; chỉ đề xuất promote khi tất cả PASS.
