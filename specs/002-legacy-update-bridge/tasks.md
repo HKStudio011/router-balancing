@@ -124,4 +124,4 @@
 
 - [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
 - [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
-- [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Clean run `47565247984`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; không tự đổi latest. Requirement `v1.13.1` được tách thành blocker riêng.
+- [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Final clean run `47584520207`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; CI `47584520234` PASS. Không tự đổi latest; `v1.13.1` đã được waiver riêng.
