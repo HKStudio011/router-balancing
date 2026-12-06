@@ -17,9 +17,10 @@ if (args.Contains("--print-core-version"))
     return 0;
 }
 
-if (args.Length != 1 || !Regex.IsMatch(args[0], @"^v\d+\.\d+\.\d+$"))
+if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] != "--install")
+    || !Regex.IsMatch(args[0], @"^v\d+\.\d+\.\d+$"))
 {
-    Console.Error.WriteLine("Usage: LegacyUpdateDownloadDriver <release-tag> | --print-core-version");
+    Console.Error.WriteLine("Usage: LegacyUpdateDownloadDriver <release-tag> [--install] | --print-core-version");
     return 2;
 }
 
@@ -45,6 +46,17 @@ if (zipPath is null)
     return 3;
 }
 
+bool? installStarted = null;
+if (args.Contains("--install"))
+{
+    installStarted = await updater.InstallUpdateAsync();
+    if (installStarted != true)
+    {
+        Console.Error.WriteLine("Released InstallUpdateAsync failed to start the updater.");
+        return 4;
+    }
+}
+
 Console.WriteLine(JsonSerializer.Serialize(new
 {
     zipPath,
@@ -56,5 +68,6 @@ Console.WriteLine(JsonSerializer.Serialize(new
     assetName,
     length = new FileInfo(zipPath).Length,
     sha256 = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(zipPath))).ToLowerInvariant(),
+    installStarted,
 }));
 return 0;

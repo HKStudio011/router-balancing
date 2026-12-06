@@ -70,6 +70,43 @@ public sealed class LegacyProductionReleaseAcceptanceTests
     }
 
     [Fact(Explicit = true)]
+    public async Task V1134_ReleasedInstallUpdateAsync_StartsUpdatedApp()
+    {
+        if (IsElevated()) Assert.Skip("Production install acceptance requires an unelevated process.");
+        using var fixture = new LegacyReleasedFixture();
+        ProductionDownload? download = null;
+        try
+        {
+            var port = FreePort();
+            download = await DownloadProductionAsync(fixture, "v1.13.4", install: true, migrationPort: port);
+            Assert.True(download.InstallStarted);
+            var committed = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", committed.State);
+            Assert.Equal("1.13.4-legacy", committed.ReleaseId);
+            Assert.True(committed.AppProcessId > 0);
+            TrackRootProcesses(fixture);
+            await WaitForHealthAsync(port);
+            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.4-legacy");
+            var appExe = GetItemPath(generation, "App/router-balancing.exe");
+            Assert.Equal("1.13.4.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
+            using var app = Process.GetProcessById(committed.AppProcessId!.Value);
+            Assert.False(app.HasExited);
+            using (var appControl = CreateIsolatedAppControl(fixture))
+            {
+                var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.Equal("1.13.4-legacy", status.ReleaseId);
+                Assert.True(status.DispatchAllowed);
+            }
+            await StopProcessAsync(committed.AppProcessId.Value);
+        }
+        finally
+        {
+            TrackRootProcesses(fixture);
+            CopyEvidence(fixture, "service-install", download);
+        }
+    }
+
+    [Fact(Explicit = true)]
     public async Task V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy()
     {
         if (IsElevated()) Assert.Skip("Production rollback acceptance requires an unelevated process.");

@@ -41,14 +41,24 @@ public sealed class LegacyUpdateDownloadDriverTests
     }
 
     internal static async Task<ProductionDownload> DownloadProductionAsync(LegacyReleasedFixture fixture,
-        string releaseTag)
+        string releaseTag, bool install = false, int? migrationPort = null)
     {
         var (legacy, driver) = await BuildDriverAsync(fixture);
         var temp = Directory.CreateDirectory(Path.Combine(fixture.Root, "download-temp")).FullName;
         var start = fixture.CreateProcess(driver);
         start.Environment["TEMP"] = temp;
         start.Environment["TMP"] = temp;
-        AddArguments(start, releaseTag);
+        if (install)
+        {
+            LegacyReleasedUpdateAcceptanceTests.CopyDirectory(legacy, Path.GetDirectoryName(driver)!);
+            AddArguments(start, releaseTag, "--install");
+            if (migrationPort is not null)
+                start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = migrationPort.Value.ToString();
+        }
+        else
+        {
+            AddArguments(start, releaseTag);
+        }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start production download.");
         fixture.Track(process);
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -62,11 +72,13 @@ public sealed class LegacyUpdateDownloadDriverTests
             result.GetProperty("coreSha256").GetString());
         Assert.True(PackageSignatureVerifier.Verify(zip, signature, PackageSignatureVerifier.ReleasePublicKeyBase64));
         return new ProductionDownload(legacy, zip, signature,
-            result.GetProperty("length").GetInt64(), result.GetProperty("sha256").GetString()!);
+            result.GetProperty("length").GetInt64(), result.GetProperty("sha256").GetString()!,
+            result.TryGetProperty("installStarted", out var installStarted)
+                && installStarted.ValueKind == JsonValueKind.True);
     }
 
     internal sealed record ProductionDownload(string LegacyBinaries, string ZipPath, string SignaturePath,
-        long Length, string Sha256);
+        long Length, string Sha256, bool InstallStarted);
 
     private static async Task<(string Legacy, string Driver)> BuildDriverAsync(LegacyReleasedFixture fixture)
     {
@@ -74,7 +86,7 @@ public sealed class LegacyUpdateDownloadDriverTests
         var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
         var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyUpdateDownloadDriver",
             "LegacyUpdateDownloadDriver.csproj");
-        var output = Path.Combine(fixture.Root, "driver");
+        var output = Path.Combine(fixture.Root, "legacy install");
         var build = fixture.CreateProcess("dotnet");
         build.WorkingDirectory = repositoryRoot;
         build.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";

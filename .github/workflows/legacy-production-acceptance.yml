@@ -65,6 +65,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Success acceptance process failed." }
             & scripts/Invoke-UnelevatedAcceptance.ps1 `
               -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1134_ReleasedInstallUpdateAsync_StartsUpdatedApp" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "service-install"
+            if ($LASTEXITCODE -ne 0) { throw "InstallUpdateAsync acceptance process failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
               -Filter "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "rollback"
             if ($LASTEXITCODE -ne 0) { throw "Rollback acceptance process failed." }
