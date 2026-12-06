@@ -723,6 +723,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 {
                     return new Outcome(state, root.TryGetProperty("releaseId", out var release)
                         ? release.GetString() : null,
+                        root.TryGetProperty("generationDirectory", out var generation)
+                            ? generation.GetString() : null,
                         root.TryGetProperty("appProcessId", out var appPid) && appPid.ValueKind == JsonValueKind.Number
                             ? appPid.GetInt32() : null,
                         root.TryGetProperty("legacyProcessId", out var legacyPid) && legacyPid.ValueKind == JsonValueKind.Number
@@ -898,5 +900,6 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
 
     internal sealed record BridgeArtifact(string OuterZip, string LegacyBinaries, string OuterDirectory,
         string NestedDirectory, string ValidAppExecutable);
-    internal sealed record Outcome(string? State, string? ReleaseId, int? AppProcessId, int? LegacyProcessId, string? Error);
+    internal sealed record Outcome(string? State, string? ReleaseId, string? GenerationDirectory,
+        int? AppProcessId, int? LegacyProcessId, string? Error);
 }

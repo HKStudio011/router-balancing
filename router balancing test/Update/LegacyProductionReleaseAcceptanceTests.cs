@@ -86,7 +86,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.4-legacy");
+            var generation = committed.GenerationDirectory!;
             var appExe = GetItemPath(generation, "App/router-balancing.exe");
             Assert.Equal("1.13.4.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
             using var app = Process.GetProcessById(committed.AppProcessId!.Value);
