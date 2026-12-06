@@ -129,4 +129,10 @@
 ## Phase 12: `v1.13.4` real-install incident
 
 - [X] T062 Bổ sung released `InstallUpdateAsync` acceptance trên clean runner, yêu cầu App `1.13.4` mở và healthy. Run `47621775965` PASS cả ba scenarios sau khi sửa driver self-contained và generation oracle.
-- [ ] T063 Tái hiện production state `1.13.0-legacy` + `Another legacy migration is still running` để xác định stale/concurrent migration/recovery gap; không promote `v1.13.4` trở lại trước khi có kết luận/evidence phù hợp.
+- [X] T063 Tái hiện production state `1.13.0-legacy` bị mất: resolver cũ trả `RecoveryRequired`; thêm quarantine+migration khi generation mất hoàn toàn, giữ partial generation `RecoveryRequired`. `Another legacy migration is still running` là lock của process khác, không phải file lock cũ tự kẹt.
+
+## Phase 13: `v1.13.5` stale-state recovery release
+
+- [ ] T064 Chạy full suite/Windows Release build và OCR Delegate review cho stale recovery; ghi evidence.
+- [ ] T065 Tạo `v1.13.5` prerelease với App/FileVersion `1.13.5.0`, outer `1.13.5`, nested `1.13.5-legacy`; verify signatures/hashes/attestation, giữ latest `v1.12.4`.
+- [ ] T066 Chạy production acceptance success, `InstallUpdateAsync`, rollback và stale `1.13.0-legacy` missing generation trên clean runner; chỉ đề xuất promote khi tất cả PASS.

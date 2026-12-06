@@ -7,6 +7,9 @@
 - Run `47621775965` **PASS cả ba scenarios**: direct success/stable, released `InstallUpdateAsync` → `Committed=1.13.4-legacy` + App PID `2988` healthy, rollback → `RolledBack` + legacy PID `4900`. Mỗi scenario `succeeded: 1`, `skipped: 0`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-install-acceptance-47621775965`.
 - Đây là evidence package hoạt động trên clean runner, **không phải bằng chứng mọi production state được xử lý**. Trên máy ngưởi dùng vẫn có `owner-launch.json`/`current-generation.json` trỏ `1.13.0-legacy` và `legacy-bootstrap-result.json` báo `Another legacy migration is still running`. Cần reproduction cho stale/concurrent state trước khi đề xuất promote lại.
 - `releases/latest` vẫn là `v1.12.4`; không tự promote `v1.13.4` trở lại.
+- T063 root cause: `StableLaunchResolver` trả `RecoveryRequired` khi generation cũ không còn, chặn cả migration mới. RED `Migrate_MissingCommittedGeneration_QuarantinesStaleStateAndMigrates` trả exit 1 trước fix. Sau `MissingGeneration` flag + metadata validation + quarantine, test đạt migration `Committed`, giữ DB và stale record trong quarantine. Partial generation vẫn `RecoveryRequired`, không tự migrate.
+- Focused: `LegacyMigrationBootstrapTests` **24/24**, `StableLaunchResolverTests` **5/5**, `LegacyRecoveryTests` **7/7**. Full serial suite trước `v1.13.5` version bump: **1829 passed / 0 failed / 17 skipped** (6m17s).
+- `v1.13.5` release/acceptance vẫn đang chuẩn bị; chưa có production-signed stale-state evidence.
 
 ## Production incident 2026-12-05 — release gate đang BLOCKED
 

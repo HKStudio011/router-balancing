@@ -32,12 +32,12 @@ public sealed class LegacyUpdateDownloadDriverTests
     public async Task DownloadProductionAsset_UsesReleasedNetworkDownloaderAndValidSignature()
     {
         using var fixture = new LegacyReleasedFixture();
-        var download = await DownloadProductionAsync(fixture, "v1.13.4");
+        var download = await DownloadProductionAsync(fixture, "v1.13.5");
 
         Assert.Equal(547604863, download.Length);
         Assert.Equal("ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71", download.Sha256);
         Assert.Equal(Path.Combine(fixture.Root, "download-temp", "RouterBalancing_Update",
-            "router-balancing-v1.13.4-win.zip"), download.ZipPath);
+            "router-balancing-v1.13.5-win.zip"), download.ZipPath);
     }
 
     internal static async Task<ProductionDownload> DownloadProductionAsync(LegacyReleasedFixture fixture,

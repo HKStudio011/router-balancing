@@ -149,6 +149,13 @@ router balancing test/
 - Chạy bằng `workflow_dispatch`, cô lập mọi state và upload logs/outcomes/hashes; không promote latest tự động.
 - Viết tests RED cho released-binary resolver/driver contract trước implementation; giữ local production App và provider quota ngoài acceptance.
 
+### Phase 10 — `v1.13.5` stale generation recovery
+
+- RED cho generation cũ mất hoàn toàn: quarantine launch/role state rồi migrate; partial generation/malformed record vẫn `RecoveryRequired`.
+- Chỉ migrate sau khi canonical migration metadata hợp lệ, giữ DB/config và không rollback generation đã commit.
+- Chuẩn bị `v1.13.5` prerelease với outer `1.13.5`, nested `1.13.5-legacy`; thêm released-install stale-state acceptance bên cạnh success/rollback paths.
+- Không promote cho tới khi production-signed clean và stale-state scenarios đều PASS.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

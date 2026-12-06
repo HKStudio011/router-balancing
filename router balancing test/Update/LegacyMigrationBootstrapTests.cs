@@ -29,14 +29,14 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Equal(0, exit);
         Assert.Equal(2, runner.RunCommands.Count);
         Assert.Contains("--defer-legacy-restore", runner.RunCommands[1].Arguments);
-        Assert.Contains("1.13.4-legacy", runner.RunCommands[0].Arguments);
-        Assert.Contains("1.13.4-legacy", runner.RunCommands[1].Arguments);
+        Assert.Contains("1.13.5-legacy", runner.RunCommands[0].Arguments);
+        Assert.Contains("1.13.5-legacy", runner.RunCommands[1].Arguments);
         var start = Assert.Single(runner.StartCommands);
-        Assert.Equal(Path.Combine(_root, "Generations", "1.13.4-legacy", "App", "router-balancing.exe"),
+        Assert.Equal(Path.Combine(_root, "Generations", "1.13.5-legacy", "App", "router-balancing.exe"),
             start.FileName);
         var outcome = ReadOutcome();
         Assert.Equal("Committed", outcome.RootElement.GetProperty("state").GetString());
-        Assert.Equal("1.13.4-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
+        Assert.Equal("1.13.5-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
         Assert.Equal(4242, outcome.RootElement.GetProperty("appProcessId").GetInt32());
         Assert.Equal(0, outcome.RootElement.GetProperty("processExitCode").GetInt32());
     }
@@ -103,7 +103,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     [Fact]
     public async Task StableLaunch_CommittedRecord_StartsOnlyRecordedApp()
     {
-        var generation = Path.Combine(_root, "Generations", "1.13.4-legacy");
+        var generation = Path.Combine(_root, "Generations", "1.13.5-legacy");
         Directory.CreateDirectory(Path.Combine(generation, "App"));
         Directory.CreateDirectory(Path.Combine(generation, "Owner"));
         File.WriteAllText(Path.Combine(generation, "App", "router-balancing.exe"), "app");
@@ -132,12 +132,76 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_MissingCommittedGeneration_QuarantinesStaleStateAndMigrates()
+    {
+        WriteMetadata();
+        WriteStaleLaunchRecord(Path.Combine(_root, "Generations", "1.13.0-legacy"));
+        File.WriteAllText(Path.Combine(_state, "router-balancing.db"), "user-database");
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(2, runner.RunCommands.Count);
+        Assert.Equal("Committed", ReadOutcome().RootElement.GetProperty("state").GetString());
+        Assert.Equal(Path.Combine(_root, "Generations", "1.13.5-legacy"),
+            ReadOutcome().RootElement.GetProperty("generationDirectory").GetString());
+        var quarantineRoot = Directory.CreateDirectory(Path.Combine(_state, "legacy-rollback-state")).FullName;
+        var quarantine = Assert.Single(Directory.GetDirectories(quarantineRoot));
+        Assert.Contains("1.13.0-legacy", File.ReadAllText(Path.Combine(quarantine, "current-generation.json")));
+        Assert.Equal("user-database", File.ReadAllText(Path.Combine(_state, "router-balancing.db")));
+    }
+
+    [Fact]
+    public async Task Migrate_PartialCommittedGeneration_PreservesRecoveryState()
+    {
+        WriteMetadata();
+        var generation = Path.Combine(_root, "Generations", "1.13.0-legacy");
+        Directory.CreateDirectory(Path.Combine(generation, "App"));
+        File.WriteAllText(Path.Combine(generation, "App", "router-balancing.exe"), "partial-app");
+        WriteStaleLaunchRecord(generation);
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.Empty(runner.RunCommands);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+        Assert.Contains("1.13.0-legacy", File.ReadAllText(Path.Combine(_state, "owner-launch.json")));
+        Assert.False(Directory.Exists(Path.Combine(_state, "legacy-rollback-state")));
+    }
+
+    private void WriteStaleLaunchRecord(string generation)
+    {
+        var record = new
+        {
+            ownerExecutablePath = Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = generation,
+            packagePath = Path.Combine(_root, "Generations", "packages", "old.zip"),
+            signaturePath = Path.Combine(_root, "Generations", "packages", "old.zip.sig"),
+            publicKeyBase64 = "old-key",
+            port = 5280,
+            roleDirectory = Path.Combine(_state, "runtime"),
+        };
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), JsonSerializer.Serialize(record));
+        File.WriteAllText(Path.Combine(_state, "current-generation.json"), JsonSerializer.Serialize(new
+        {
+            releaseId = Path.GetFileName(generation),
+            generationDirectory = generation,
+        }));
+    }
+
+    [Fact]
     public async Task Migrate_InvalidMetadata_LaunchesRestore()
     {
         Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
         File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), """
             {
-              "releaseId": "1.13.4-legacy",
+              "releaseId": "1.13.5-legacy",
               "packagePath": "../package.zip",
               "signaturePath": "LegacyMigration/package.zip.sig",
               "legacyBackupPath": "LegacyBackup/v1.12.4"
@@ -171,8 +235,8 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
         var outcome = ReadOutcome();
         Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
-        Assert.Equal("1.13.4-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
-        Assert.Equal(Path.Combine(_root, "Generations", "1.13.4-legacy"),
+        Assert.Equal("1.13.5-legacy", outcome.RootElement.GetProperty("releaseId").GetString());
+        Assert.Equal(Path.Combine(_root, "Generations", "1.13.5-legacy"),
             outcome.RootElement.GetProperty("generationDirectory").GetString());
     }
 
@@ -191,7 +255,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
         var fallback = File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
         Assert.Contains("RecoveryRequired", fallback);
-        Assert.Contains("1.13.4-legacy", fallback);
+        Assert.Contains("1.13.5-legacy", fallback);
     }
 
     [Fact]
@@ -258,7 +322,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.Equal(1, exit);
         var fallback = File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
@@ -273,7 +337,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.Equal(0, exit);
         Assert.Equal("RolledBack", ReadOutcome().RootElement.GetProperty("state").GetString());
@@ -289,7 +353,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.Equal(1, exit);
         Assert.True(File.Exists(Path.Combine(_state, "legacy-restore-pending")));
@@ -301,7 +365,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_state, "legacy-restore.log"));
         var runner = new FakeProcessRunner();
 
-        await LegacyRestoreWatcher.LaunchAsync(_root, _state, "1.13.4-legacy", runner, CancellationToken.None);
+        await LegacyRestoreWatcher.LaunchAsync(_root, _state, "1.13.5-legacy", runner, CancellationToken.None);
 
         Assert.True(File.Exists(Path.Combine(_state, "legacy-restore-pending")));
     }
@@ -384,7 +448,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.Equal(0, exit);
         Assert.Equal("legacy-app", File.ReadAllText(Path.Combine(_root, "router-balancing.exe")));
@@ -418,7 +482,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         };
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.Equal(1, exit);
         Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
@@ -443,7 +507,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
-        var exit = await watcher.RunAsync(99999999, "1.13.4-legacy", CancellationToken.None);
+        var exit = await watcher.RunAsync(99999999, "1.13.5-legacy", CancellationToken.None);
 
         Assert.NotEqual(0, exit);
         Assert.Equal(before, File.ReadAllText(Path.Combine(_root, "router-balancing.exe")));
@@ -505,7 +569,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "App", "RouterBalancing.Updater.exe"), "updater");
         File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), """
             {
-              "releaseId": "1.13.4-legacy",
+              "releaseId": "1.13.5-legacy",
               "packagePath": "LegacyMigration/package.zip",
               "signaturePath": "LegacyMigration/package.zip.sig",
               "legacyBackupPath": "LegacyBackup/v1.12.4"

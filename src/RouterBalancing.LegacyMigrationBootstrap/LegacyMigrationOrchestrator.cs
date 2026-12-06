@@ -20,6 +20,18 @@ public sealed class LegacyMigrationOrchestrator(
         try
         {
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
+            if (decision.Mode == StableLaunchMode.RecoveryRequired && decision.MissingGeneration)
+            {
+                // Generation đã mất hoàn toàn không còn gì để retry. Chỉ quarantine state sau khi
+                // metadata của package mới hợp lệ, rồi cho phép migration thay vì kẹt RecoveryRequired.
+                var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
+                if (File.Exists(metadataPath))
+                {
+                    _ = LegacyMigrationMetadata.Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
+                    LegacyLaunchStateQuarantine.Quarantine(_stateDirectory);
+                    return await MigrateAsync(cancellationToken);
+                }
+            }
             if (decision.Mode == StableLaunchMode.RecoveryRequired)
                 return await WriteRecoveryAsync(decision.Error ?? "Committed launch record is invalid.", cancellationToken);
             if (decision.Mode == StableLaunchMode.StableLaunch)

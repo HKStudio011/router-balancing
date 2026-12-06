@@ -12,7 +12,8 @@ public enum StableLaunchMode
 }
 
 /// <summary>Kết quả resolve không chứa role capability hoặc package contents.</summary>
-public sealed record StableLaunchDecision(StableLaunchMode Mode, string? AppExecutable = null, string? Error = null);
+public sealed record StableLaunchDecision(StableLaunchMode Mode, string? AppExecutable = null,
+    string? Error = null, string? GenerationDirectory = null, bool MissingGeneration = false);
 
 /// <summary>Resolve committed launch record mà không probe hoặc thay đổi Owner state.</summary>
 public static class StableLaunchResolver
@@ -50,6 +51,10 @@ public static class StableLaunchResolver
                 generation, "Owner/RouterBalancing.SocketOwner.exe");
             if (!string.Equals(Path.GetFullPath(ownerValue), owner, StringComparison.OrdinalIgnoreCase))
                 return Recovery("Committed Owner executable is outside the recorded generation.");
+            if (!Directory.Exists(generation))
+                return new StableLaunchDecision(StableLaunchMode.RecoveryRequired,
+                    Error: "Committed generation is missing its App or Owner executable.",
+                    GenerationDirectory: generation, MissingGeneration: true);
             if (!File.Exists(app) || !File.Exists(owner))
                 return Recovery("Committed generation is missing its App or Owner executable.");
 

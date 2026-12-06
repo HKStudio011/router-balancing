@@ -43,6 +43,10 @@ Workflow chạy bằng `workflow_dispatch`/`pull_request`, dùng chính signed `
 
 Runner chỉ dùng temporary install/state/AppData, exact PID cleanup, không provider quota và không production AppData. Logs/outcomes/hashes được upload làm workflow artifacts. Workflow evidence không tự promote release; `v1.13.4` vẫn prerelease và latest vẫn `v1.12.4` cho tới khi ngưởi dùng ra quyết định sau khi cả hai đường pass.
 
+## Stale Generation Recovery Addendum — 2026-12-06
+
+`v1.13.4` clean-runner acceptance không cover launch record cũ trên máy ngưởi dùng. Khi committed generation **không còn tồn tại**, root bootstrapper với valid `LegacyMigration/metadata.json` phải quarantine launch/role state rồi cho phép migration mới thay vì kẹt `RecoveryRequired`. Nếu generation vẫn tồn tại nhưng thiếu App/Owner hoặc record malformed/outside root, giữ `RecoveryRequired` và không tự migrate/quarantine để che mất evidence. `v1.13.4` là immutable; fix đi vào `v1.13.5` và phải có stale-state released-install acceptance trước khi đề xuất promote.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Người dùng v1.12.4 cập nhật trực tiếp (Priority: P1)
