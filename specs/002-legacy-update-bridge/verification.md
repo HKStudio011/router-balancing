@@ -1,5 +1,13 @@
 # Verification: Legacy Update Bridge
 
+## Production incident 2026-12-06 — `v1.13.4` bị thu hồi sau update thật
+
+- `v1.13.4` từng bị promote full/latest nhưng ngưởi dùng báo update thật từ `v1.12.4`: console update hiện rồi tắt, App không tự start, manual start/rollback fail và phải reinstall. Release đã chuyển lại **prerelease**, `releases/latest` đã về `v1.12.4`.
+- Acceptance cũ chỉ direct updater/package nên đã bỏ sót đường `InstallUpdateAsync`. Test mới gọi released Core `InstallUpdateAsync`, driver exit để updater chờ parent, rồi bắt App mới healthy và authenticated control-plane.
+- Run `47621775965` **PASS cả ba scenarios**: direct success/stable, released `InstallUpdateAsync` → `Committed=1.13.4-legacy` + App PID `2988` healthy, rollback → `RolledBack` + legacy PID `4900`. Mỗi scenario `succeeded: 1`, `skipped: 0`. Evidence root: `C:\Users\trucn\AppData\Local\Temp\opencode\v1134-install-acceptance-47621775965`.
+- Đây là evidence package hoạt động trên clean runner, **không phải bằng chứng mọi production state được xử lý**. Trên máy ngưởi dùng vẫn có `owner-launch.json`/`current-generation.json` trỏ `1.13.0-legacy` và `legacy-bootstrap-result.json` báo `Another legacy migration is still running`. Cần reproduction cho stale/concurrent state trước khi đề xuất promote lại.
+- `releases/latest` vẫn là `v1.12.4`; không tự promote `v1.13.4` trở lại.
+
 ## Production incident 2026-12-05 — release gate đang BLOCKED
 
 - Ngưởi dùng thu hồi các release `1.13+`; `v1.13.3` không còn được chấp nhận là production-ready và `releases/latest` được giữ ở `v1.12.4`.

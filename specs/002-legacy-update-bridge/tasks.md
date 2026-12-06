@@ -125,3 +125,8 @@
 - [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
 - [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
 - [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Final clean run `47584520207`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; CI `47584520234` PASS. Không tự đổi latest; `v1.13.1` đã được waiver riêng.
+
+## Phase 12: `v1.13.4` real-install incident
+
+- [X] T062 Bổ sung released `InstallUpdateAsync` acceptance trên clean runner, yêu cầu App `1.13.4` mở và healthy. Run `47621775965` PASS cả ba scenarios sau khi sửa driver self-contained và generation oracle.
+- [ ] T063 Tái hiện production state `1.13.0-legacy` + `Another legacy migration is still running` để xác định stale/concurrent migration/recovery gap; không promote `v1.13.4` trở lại trước khi có kết luận/evidence phù hợp.
