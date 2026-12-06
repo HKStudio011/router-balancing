@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -66,6 +67,8 @@ public sealed class LegacyRestoreWatcher(
             await TryAppendRestoreLogAsync(stateDirectory, "ParentExited\n", cancellationToken);
             LegacyBackupRestorer.Restore(installRoot);
             await TryAppendRestoreLogAsync(stateDirectory, "Restored\n", cancellationToken);
+            LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
+            await TryAppendRestoreLogAsync(stateDirectory, "GenerationalStateQuarantined\n", cancellationToken);
             var legacy = Path.Combine(installRoot, "router-balancing.exe");
             var start = new ProcessStartInfo
             {
@@ -74,7 +77,7 @@ public sealed class LegacyRestoreWatcher(
                 UseShellExecute = false,
             };
             start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
-            var legacyPid = await processRunner.StartAsync(start, cancellationToken);
+            var legacyPid = await processRunner.StartLegacyAndWaitAsync(start, cancellationToken);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.RolledBack,

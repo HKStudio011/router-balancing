@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
@@ -22,8 +23,12 @@ public class GitHubAppUpdateServiceTests
     private const string ZipAssetName = "router-balancing-test-payload.zip";
 
     private static GitHubAppUpdateService ServiceWith(HttpMessageHandler handler, string currentVersion = "1.0.0.0",
-        string? publicKeyBase64 = null) =>
-        new(new HttpClient(handler, disposeHandler: false), currentVersion, publicKeyBase64);
+        string? publicKeyBase64 = null, TimeSpan? httpTimeout = null)
+    {
+        var client = new HttpClient(handler, disposeHandler: false);
+        if (httpTimeout is not null) client.Timeout = httpTimeout.Value;
+        return new GitHubAppUpdateService(client, currentVersion, publicKeyBase64);
+    }
 
     private static ReleaseInfo Release(string tag, params ReleaseAsset[] assets) =>
         new(tag, $"https://github.com/HKStudio011/router-balancing/releases/tag/{tag}", null, [.. assets]);
@@ -126,6 +131,166 @@ public class GitHubAppUpdateServiceTests
             {
                 File.Delete(service.DownloadedSignaturePath);
             }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_SlowProgressBeyondClientTotalTimeout_StillCompletes()
+    {
+        // Sáu chunk đều có byte mới nhưng tổng thởi gian vượt HttpClient.Timeout: không được cắt oan download đang sống.
+        var payload = "abcdef"u8.ToArray();
+        using var key = new TestSigningKey();
+        var release = SignedRelease(payload, key, out var signatureBase64);
+        using var server = new ThrottledDownloadServer(payload, signatureBase64, chunkSize: 1,
+            chunkDelay: TimeSpan.FromMilliseconds(40));
+        release = server.Release();
+        using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(100) };
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64);
+
+        var path = await service.DownloadUpdateAsync(release, null).WaitAsync(TimeSpan.FromSeconds(2));
+
+        try
+        {
+            Assert.NotNull(path);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+        }
+        finally
+        {
+            if (path is not null) File.Delete(path);
+            if (service.DownloadedSignaturePath is not null) File.Delete(service.DownloadedSignaturePath);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_ContentEndsBeforeDeclaredLength_RejectsIncompleteFile()
+    {
+        var payload = "truncated"u8.ToArray();
+        using var key = new TestSigningKey();
+        var release = SignedRelease(payload, key, out var signatureBase64);
+        var service = ServiceWith(new SignedZipHandler(payload, signatureBase64,
+                contentLengthOverride: payload.Length + 1), publicKeyBase64: key.PublicKeyBase64);
+
+        var path = await service.DownloadUpdateAsync(release, null);
+
+        Assert.Null(path);
+        Assert.Null(service.DownloadedZipPath);
+        Assert.Equal("Incomplete update download: expected 10 bytes, received 9.", service.LastDownloadError);
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_NetworkStallsAfterProgress_IdleWatchdogTerminatesAttempt()
+    {
+        var payload = "abcdef"u8.ToArray();
+        using var key = new TestSigningKey();
+        var signatureBase64 = key.SignToBase64(payload);
+        using var server = new ThrottledDownloadServer(payload, signatureBase64, chunkSize: 1,
+            chunkDelay: TimeSpan.Zero, stallAfterChunks: 1);
+        using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(100) };
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
+            downloadIdleTimeout: TimeSpan.FromMilliseconds(50), downloadRetryDelay: TimeSpan.Zero);
+
+        var download = service.DownloadUpdateAsync(server.Release(), null);
+        var completed = await Task.WhenAny(download, Task.Delay(TimeSpan.FromMilliseconds(500)));
+
+        Assert.Same(download, completed);
+        Assert.Null(await download);
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_CallerCancels_StopsNetworkReadPromptly()
+    {
+        var payload = "abcdef"u8.ToArray();
+        using var key = new TestSigningKey();
+        var signatureBase64 = key.SignToBase64(payload);
+        using var server = new ThrottledDownloadServer(payload, signatureBase64, chunkSize: 1,
+            chunkDelay: TimeSpan.Zero, stallAfterChunks: 1);
+        using var http = new HttpClient();
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
+            downloadIdleTimeout: TimeSpan.FromMinutes(1));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        var path = await service.DownloadUpdateAsync(server.Release(), null, cancellation.Token)
+            .WaitAsync(TimeSpan.FromMilliseconds(500));
+
+        Assert.Null(path);
+        Assert.Null(service.DownloadedZipPath);
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_ConnectionDrops_ResumesRemainingBytesWithRange()
+    {
+        var payload = "0123456789"u8.ToArray();
+        using var key = new TestSigningKey();
+        using var server = new ResumeDownloadServer(payload, key.SignToBase64(payload));
+        using var http = new HttpClient();
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
+            downloadIdleTimeout: TimeSpan.FromSeconds(1), downloadRetryDelay: TimeSpan.Zero);
+
+        var path = await service.DownloadUpdateAsync(server.Release(), null);
+
+        try
+        {
+            Assert.NotNull(path);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.Equal(2, server.ZipRequests);
+            Assert.Equal("bytes=3-", server.RangeHeaders[1]);
+            Assert.Equal("\"v1\"", server.IfRangeHeaders[1]);
+        }
+        finally
+        {
+            if (path is not null) File.Delete(path);
+            if (service.DownloadedSignaturePath is not null) File.Delete(service.DownloadedSignaturePath);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_ServerIgnoresRange_RestartsInsteadOfAppending()
+    {
+        var payload = "0123456789"u8.ToArray();
+        using var key = new TestSigningKey();
+        using var server = new ResumeDownloadServer(payload, key.SignToBase64(payload), ignoreRange: true);
+        using var http = new HttpClient();
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
+            downloadIdleTimeout: TimeSpan.FromSeconds(1), downloadRetryDelay: TimeSpan.Zero);
+
+        var path = await service.DownloadUpdateAsync(server.Release(), null);
+
+        try
+        {
+            Assert.NotNull(path);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.Equal(2, server.ZipRequests);
+        }
+        finally
+        {
+            if (path is not null) File.Delete(path);
+            if (service.DownloadedSignaturePath is not null) File.Delete(service.DownloadedSignaturePath);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_ValidatorChangesDuringResume_DiscardsPartialAndRestarts()
+    {
+        var payload = "0123456789"u8.ToArray();
+        using var key = new TestSigningKey();
+        using var server = new ResumeDownloadServer(payload, key.SignToBase64(payload), changeValidator: true);
+        using var http = new HttpClient();
+        var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
+            downloadIdleTimeout: TimeSpan.FromSeconds(1), downloadRetryDelay: TimeSpan.Zero);
+
+        var path = await service.DownloadUpdateAsync(server.Release(), null);
+
+        try
+        {
+            Assert.NotNull(path);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+            Assert.Equal(3, server.ZipRequests);
+            Assert.Null(server.RangeHeaders[2]);
+        }
+        finally
+        {
+            if (path is not null) File.Delete(path);
+            if (service.DownloadedSignaturePath is not null) File.Delete(service.DownloadedSignaturePath);
         }
     }
 
@@ -422,8 +587,8 @@ public class GitHubAppUpdateServiceTests
     /// (để test progress nhiều lần thay vì 1 lần đọc trọn vẹn).
     /// <paramref name="signatureBase64"/> null mô phỏng release không có file chữ ký (404).
     /// </summary>
-    private sealed class SignedZipHandler(byte[] payload, string? signatureBase64, int chunkSize = 81920)
-        : HttpMessageHandler
+    private sealed class SignedZipHandler(byte[] payload, string? signatureBase64, int chunkSize = 81920,
+        long? contentLengthOverride = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -435,7 +600,7 @@ public class GitHubAppUpdateServiceTests
             }
 
             var content = new StreamContent(new ChunkedStream(payload, chunkSize));
-            content.Headers.ContentLength = payload.Length;
+            content.Headers.ContentLength = contentLengthOverride ?? payload.Length;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
@@ -564,6 +729,205 @@ public class GitHubAppUpdateServiceTests
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class ThrottledDownloadServer : IDisposable
+    {
+        private readonly byte[] _payload;
+        private readonly string _signature;
+        private readonly int _chunkSize;
+        private readonly TimeSpan _chunkDelay;
+        private readonly int? _stallAfterChunks;
+        private readonly HttpListener _listener = new();
+        private readonly CancellationTokenSource _shutdown = new();
+        private readonly Task _serve;
+
+        public ThrottledDownloadServer(byte[] payload, string signature, int chunkSize, TimeSpan chunkDelay,
+            int? stallAfterChunks = null)
+        {
+            _payload = payload;
+            _signature = signature;
+            _chunkSize = chunkSize;
+            _chunkDelay = chunkDelay;
+            _stallAfterChunks = stallAfterChunks;
+            int port;
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+            BaseAddress = new Uri($"http://127.0.0.1:{port}/");
+            _listener.Prefixes.Add(BaseAddress.ToString());
+            _listener.Start();
+            _serve = Task.Run(ServeAsync);
+        }
+
+        private Uri BaseAddress { get; }
+
+        public ReleaseInfo Release() => new("v1.2.3", "https://example.com/release", null,
+        [
+            new ReleaseAsset(ZipAssetName, new Uri(BaseAddress, "payload.zip").ToString()),
+            new ReleaseAsset(ZipAssetName + ".sig", new Uri(BaseAddress, "payload.zip.sig").ToString()),
+        ]);
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (_listener.IsListening)
+                {
+                    var context = await _listener.GetContextAsync();
+                    try
+                    {
+                        if (context.Request.Url?.AbsolutePath.EndsWith(".sig", StringComparison.Ordinal) == true)
+                        {
+                            var bytes = System.Text.Encoding.ASCII.GetBytes(_signature);
+                            context.Response.ContentLength64 = bytes.Length;
+                            await context.Response.OutputStream.WriteAsync(bytes);
+                        }
+                        else
+                        {
+                            context.Response.ContentLength64 = _payload.Length;
+                            for (var offset = 0; offset < _payload.Length; offset += _chunkSize)
+                            {
+                                var count = Math.Min(_chunkSize, _payload.Length - offset);
+                                await context.Response.OutputStream.WriteAsync(_payload.AsMemory(offset, count));
+                                await context.Response.OutputStream.FlushAsync();
+                                if (_stallAfterChunks == offset / _chunkSize + 1)
+                                    await Task.Delay(Timeout.Infinite, _shutdown.Token);
+                                await Task.Delay(_chunkDelay, _shutdown.Token);
+                            }
+                        }
+                        context.Response.Close();
+                    }
+                    catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
+                    {
+                        context.Response.Abort();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or OperationCanceledException)
+            {
+                // Test teardown hoặc client timeout đóng listener/connection.
+            }
+        }
+
+        public void Dispose()
+        {
+            _shutdown.Cancel();
+            _listener.Close();
+            try { _serve.Wait(TimeSpan.FromSeconds(1)); } catch (AggregateException) { }
+            _shutdown.Dispose();
+        }
+    }
+
+    private sealed class ResumeDownloadServer : IDisposable
+    {
+        private readonly byte[] _payload;
+        private readonly string _signature;
+        private readonly bool _ignoreRange;
+        private readonly bool _changeValidator;
+        private readonly HttpListener _listener = new();
+        private readonly Task _serve;
+
+        public ResumeDownloadServer(byte[] payload, string signature, bool ignoreRange = false, bool changeValidator = false)
+        {
+            _payload = payload;
+            _signature = signature;
+            _ignoreRange = ignoreRange;
+            _changeValidator = changeValidator;
+            int port;
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+            BaseAddress = new Uri($"http://127.0.0.1:{port}/");
+            _listener.Prefixes.Add(BaseAddress.ToString());
+            _listener.Start();
+            _serve = Task.Run(ServeAsync);
+        }
+
+        private Uri BaseAddress { get; }
+        public int ZipRequests { get; private set; }
+        public List<string?> RangeHeaders { get; } = [];
+        public List<string?> IfRangeHeaders { get; } = [];
+
+        public ReleaseInfo Release() => new("v1.2.3", "https://example.com/release", null,
+        [
+            new ReleaseAsset(ZipAssetName, new Uri(BaseAddress, "payload.zip").ToString()),
+            new ReleaseAsset(ZipAssetName + ".sig", new Uri(BaseAddress, "payload.zip.sig").ToString()),
+        ]);
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (_listener.IsListening)
+                {
+                    var context = await _listener.GetContextAsync();
+                    if (context.Request.Url?.AbsolutePath.EndsWith(".sig", StringComparison.Ordinal) == true)
+                    {
+                        var bytes = System.Text.Encoding.ASCII.GetBytes(_signature);
+                        context.Response.ContentLength64 = bytes.Length;
+                        await context.Response.OutputStream.WriteAsync(bytes);
+                        context.Response.Close();
+                        continue;
+                    }
+
+                    ZipRequests++;
+                    RangeHeaders.Add(context.Request.Headers["Range"]);
+                    IfRangeHeaders.Add(context.Request.Headers["If-Range"]);
+                    try
+                    {
+                        if (ZipRequests == 1)
+                        {
+                            context.Response.AddHeader("ETag", "\"v1\"");
+                            context.Response.ContentLength64 = _payload.Length;
+                            await context.Response.OutputStream.WriteAsync(_payload.AsMemory(0, 3));
+                            await context.Response.OutputStream.FlushAsync();
+                            context.Response.Abort();
+                            continue;
+                        }
+
+                        if (_ignoreRange || (_changeValidator && ZipRequests >= 3))
+                        {
+                            await WriteResponseAsync(context, 200, 0, _changeValidator ? "v2" : "v1");
+                        }
+                        else
+                        {
+                            await WriteResponseAsync(context, 206, 3, _changeValidator ? "v2" : "v1");
+                        }
+                    }
+                    catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
+                    {
+                        context.Response.Abort();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
+            {
+                // Test teardown.
+            }
+        }
+
+        private async Task WriteResponseAsync(HttpListenerContext context, int statusCode, int offset, string validator)
+        {
+            context.Response.StatusCode = statusCode;
+            context.Response.AddHeader("ETag", $"\"{validator}\"");
+            context.Response.AddHeader("Accept-Ranges", "bytes");
+            if (statusCode == 206)
+                context.Response.AddHeader("Content-Range", $"bytes {offset}-{_payload.Length - 1}/{_payload.Length}");
+            context.Response.ContentLength64 = _payload.Length - offset;
+            await context.Response.OutputStream.WriteAsync(_payload.AsMemory(offset));
+            context.Response.Close();
+        }
+
+        public void Dispose()
+        {
+            _listener.Close();
+            try { _serve.Wait(TimeSpan.FromSeconds(1)); } catch (AggregateException) { }
+        }
     }
 
     private sealed class RecordingProgress : IProgress<int>

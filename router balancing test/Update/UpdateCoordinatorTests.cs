@@ -1,4 +1,6 @@
+using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Server;
 using RouterBalancing.Core.Update;
 
@@ -37,7 +39,7 @@ public class UpdateCoordinatorTests : IDisposable
         var updates = new FakeAppUpdateService(record);
         var proxy = new FakeProxyHost(SnapshotPath, record);
         var shutdown = new RecordingShutdown(record);
-        var coordinator = new UpdateCoordinator(updates, gate, proxy, shutdown, new NullLog(), SnapshotPath);
+        var coordinator = new UpdateCoordinator(updates, gate, proxy, shutdown, new RecordingUpdateLog(record), SnapshotPath);
         return new Fixtures(coordinator, gate, updates, proxy, shutdown);
     }
 
@@ -64,7 +66,9 @@ public class UpdateCoordinatorTests : IDisposable
     [Fact]
     public async Task StartUpdateAsync_WhenDownloadFails_ResumesDrainAndRaisesFailed()
     {
-        using var fx = CreateFixtures();
+        var diagnostics = new List<string>();
+        using var fx = CreateFixtures(diagnostics.Add);
+        fx.Updates.LastDownloadError = "Incomplete update download: expected 10 bytes, received 9.";
         var failed = new List<UpdateError>();
         fx.Coordinator.Failed += failed.Add;
 
@@ -79,6 +83,7 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.False(fx.Coordinator.UpdateInProgress);
         Assert.Equal(0, fx.Proxy.WriteCalls);
         Assert.Equal(0, fx.Shutdown.QuitCount);
+        Assert.Contains(diagnostics, message => message.Contains("expected 10 bytes, received 9", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -186,6 +191,7 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.Equal(0, fx.Proxy.WriteCalls);
         Assert.Equal(0, fx.Shutdown.QuitCount);
         Assert.False(File.Exists(SnapshotPath));
+        Assert.True(fx.Updates.CancellationObserved, "CancelUpdate phải cancel đúng token đang giữ network read");
 
         // Giải phóng task download còn treo để không rò background task sau test
         fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
@@ -418,6 +424,18 @@ public class UpdateCoordinatorTests : IDisposable
         public void Dispose() => Coordinator.Dispose();
     }
 
+    private sealed class RecordingUpdateLog(Action<string>? record) : ILogService
+    {
+        public event Action<LogEntry>? LogAdded { add { } remove { } }
+        public void Write(LogEntry entry) { }
+        public void Info(string message, LogCategory category = LogCategory.App) { }
+        public void Warn(string message, LogCategory category = LogCategory.App) => record?.Invoke(message);
+        public void Error(string message, Exception? exception = null, LogCategory category = LogCategory.App) { }
+        public void LogRequestUsage(string? requestId, long? clientKeyId, int promptTokens, int completionTokens) { }
+        public IReadOnlyList<LogEntry> Query(LogQuery query) => [];
+        public int Count(LogQuery query) => 0;
+    }
+
     /// <summary>Fake IAppUpdateService — download kiểm soát bằng TCS, install trả cờ set được.</summary>
     private sealed class FakeAppUpdateService(Action<string>? record = null) : IAppUpdateService
     {
@@ -428,12 +446,17 @@ public class UpdateCoordinatorTests : IDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private int _installCalls;
+        private int _cancellationObserved;
 
         public string CurrentVersion => "9.9.8.0";
 
         public Task DownloadStarted => _downloadStarted.Task;
 
         public string? DownloadedZipPath { get; set; }
+
+        public string? LastDownloadError { get; set; }
+
+        public bool CancellationObserved => Volatile.Read(ref _cancellationObserved) == 1;
 
         public bool InstallResult { get; set; } = true;
 
@@ -443,8 +466,10 @@ public class UpdateCoordinatorTests : IDisposable
 
         public bool IsUpdateAvailable(ReleaseInfo release) => false;
 
-        public Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress)
+        public Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
+            CancellationToken cancellationToken = default)
         {
+            cancellationToken.Register(() => Volatile.Write(ref _cancellationObserved, 1));
             _downloadStarted.TrySetResult();
             return _download.Task;
         }

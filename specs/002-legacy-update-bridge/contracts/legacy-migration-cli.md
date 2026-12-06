@@ -78,7 +78,10 @@ PID `0` trong ví dụ chỉ là schema placeholder; outcome thật phải dùng
 - Không nhận remote paths từ metadata.
 - Khôi phục mọi allowed root collision từ `LegacyBackup/v1.12.4`.
 - Verify hashes sau copy trước khi start legacy App.
-- Nếu hash sai, in lỗi và không start App; outcome là `RecoveryRequired`.
+- Quarantine `owner-launch.json`, `current-generation.json`, `runtime/owner-epoch`, `runtime/ui-owner.json`, `runtime/updater-owner.json` dưới `legacy-rollback-state`; không xóa DB/settings.
+- `-NoLaunch` chỉ ghi `FilesRestored`, không được coi là evidence App usable. Outcome này chỉ thuộc `legacy-recovery-result.json`, không mở rộng bootstrap outcome schema ở trên.
+- Khi có launch, truyền đúng `ROUTER_BALANCING_DATA_DIRECTORY` và chỉ ghi `RolledBack` sau khi `/health` trên listener thuộc đúng legacy PID trả HTTP 200 trước 60 giây.
+- Nếu hash/readiness sai, in lỗi, cleanup đúng process instance và outcome là `RecoveryRequired`.
 
 ## 6. Process và state isolation
 

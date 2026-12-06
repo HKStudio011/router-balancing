@@ -1,0 +1,85 @@
+name: Legacy Production Acceptance
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+concurrency:
+  group: legacy-production-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  TEST_PROJECT: router balancing test/router balancing test.csproj
+  TEST_DLL: router balancing test/bin/Debug/net10.0/router balancing test.dll
+  GH_TOKEN: ${{ github.token }}
+  ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  released-v1124-to-v1134:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'fix/legacy-download-recovery'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install MAUI workload
+        run: dotnet workload install maui
+
+      - name: Build acceptance tests
+        run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
+
+      - name: Run production acceptance as a standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $username = "rbAcceptance"
+          $passwordText = [Guid]::NewGuid().ToString("N") + "Aa1!"
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $credential = [pscredential]::new($username, $password)
+          if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+            Remove-LocalUser -Name $username
+          }
+          New-LocalUser -Name $username -Password $password -PasswordNeverExpires | Out-Null
+          $evidence = Join-Path $PWD "acceptance-evidence"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          & icacls $PWD.Path /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
+          & icacls $evidence /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)F" /T | Out-Null
+          $dotnetRoot = Split-Path -Parent (Get-Command dotnet -CommandType Application).Source
+          & icacls $dotnetRoot /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
+          try {
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1134_ProductionDownload_MigratesAndStableLaunches" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "success"
+            if ($LASTEXITCODE -ne 0) { throw "Success acceptance process failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V1134_ProductionDownload_OwnerFailure_RollsBackAndStartsLegacy" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "rollback"
+            if ($LASTEXITCODE -ne 0) { throw "Rollback acceptance process failed." }
+          }
+          finally {
+            if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+              Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: legacy-production-acceptance-${{ github.run_id }}
+          path: acceptance-evidence
+          if-no-files-found: error
+          retention-days: 14

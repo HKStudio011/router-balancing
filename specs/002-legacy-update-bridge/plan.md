@@ -128,6 +128,27 @@ router balancing test/
 - Thêm process smoke: Owner bị stop sau handoff, App factory phải restart Owner từ camelCase record thành công.
 - Chạy full suite, production-signed release workflow và post-publish restart acceptance trước khi mở `v1.13.3` full/latest.
 
+### Phase 7 — Production download/recovery incident remediation
+
+- Thu hồi tuyên bố production-ready của `v1.13.3`; không đổi version/publish cho tới khi production download/update/rollback acceptance đạt.
+- Viết RED cho download tiến triển vượt tổng timeout cũ, idle stall, premature EOF, Range resume/validator change và cancellation trước khi sửa downloader.
+- Viết RED cho quarantine launch/role state, đúng state-directory propagation, restore-only outcome và legacy readiness trước khi sửa automatic/manual recovery.
+- Đóng commit boundary: journal failure sau committed launch record không được restore legacy/rollback generation.
+- Chạy focused/full suites, OCR Delegate re-review và released-binary network/update/App-start/rollback-App-start acceptance; cập nhật verification bằng evidence thật.
+
+### Phase 8 — `v1.13.4` signed prerelease
+
+- Theo lựa chọn ngưởi dùng 2026-12-05, tạo prerelease `v1.13.4` để lấy production-signed acceptance artifact; giữ latest ở `v1.12.4`.
+- Đổi App/package/test identities sang `1.13.4` và `1.13.4-legacy`; verify actual FileVersion và full suite trước publish.
+- Publish qua release workflow, verify signatures/hashes/attestation và tiếp tục T055. Không chuyển full/latest khi còn blocker.
+
+### Phase 9 — Clean-runner production acceptance
+
+- Thêm driver test-only build với released `v1.12.4` Core để chứng minh released downloader tải signed `v1.13.4` qua network thật.
+- Dùng released updater + production outer asset cho success/stable launch và forced-Owner-failure rollback/legacy health trên `windows-latest`.
+- Chạy bằng `workflow_dispatch`, cô lập mọi state và upload logs/outcomes/hashes; không promote latest tự động.
+- Viết tests RED cho released-binary resolver/driver contract trước implementation; giữ local production App và provider quota ngoài acceptance.
+
 ## Complexity Tracking
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |

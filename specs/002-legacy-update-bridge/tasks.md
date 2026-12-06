@@ -102,4 +102,26 @@
 - [X] T045 Đổi bridge fixtures/app version/release identity sang `1.13.2` và `1.13.2-legacy`, cập nhật release notes/verification; giữ `v1.13.0` prerelease và không thay immutable asset.
 - [X] T046 Chạy full .NET suite, Windows Release build/FileVersion và production-signed release workflow; post-publish phải stop/restart Owner từ camelCase record trước khi mở `v1.13.2` full/latest.
 - [X] T047 Chạy OCR Delegate re-review và Spec Kit convergence cho hotfix; ghi mọi giới hạn còn lại và xác nhận latest endpoint an toàn.
-- [X] T048 Phát hành `v1.13.3` với App `Version=1.13.3.0`, `ApplicationDisplayVersion=1.13.3`, bridge identities `1.13.3`/`1.13.3-legacy`; chạy full suite, Windows Release build/FileVersion, production workflow và post-publish restart trước khi mở full/latest.
+- [X] T048 Phát hành `v1.13.3` với App `Version=1.13.3.0`, `ApplicationDisplayVersion=1.13.3`, bridge identities `1.13.3`/`1.13.3-legacy`; chạy full suite, Windows Release build/FileVersion, production workflow và post-publish restart trước khi mở full/latest. **Kết quả sau đó bị thu hồi bởi incident 2026-12-05; không còn là release acceptance.**
+
+## Phase 9: Production download/recovery incident remediation
+
+- [X] T049 Ghi incident vào Spec Kit, thu hồi production-ready claims và chốt idle/resume/completeness, recovery-state, legacy-readiness và released-binary release gates; không tạo worktree/release.
+- [X] T050 [US1] Viết RED rồi sửa download: chứng minh bằng loopback thật rằng tiến triển vượt tổng timeout cũ không bị cắt; thêm idle watchdog, exact byte completeness, cancellation và diagnostics không nhạy cảm.
+- [X] T051 [US1] Viết RED rồi thêm bounded retry/backoff và HTTP Range resume; không reuse partial khi server bỏ qua Range/validator đổi, giữ signature verification sau completed download.
+- [X] T052 [US3] Viết RED rồi quarantine launch/role state trong automatic/manual recovery, truyền đúng state directory, giữ DB/config và phân biệt `FilesRestored` với `RolledBack` đã verified.
+- [X] T053 [US1/US3] Viết RED rồi chỉ ghi `RolledBack` sau legacy readiness; đóng commit boundary để journal failure không rollback generation đã commit.
+- [X] T054 Chạy focused/full .NET suites và Windows build; chạy OCR Delegate re-review cho toàn bộ incident diff, sửa Critical/Important bằng TDD. Evidence: full rerun 1824/0/13, Windows build 0/0; host review không có finding mới nhưng không thay production acceptance.
+- [X] T055 Chạy released `v1.12.4` production-signed network download → update → App/Owner healthy/stable launch, rồi rollback → App `v1.12.4` usable; kiểm version/FileVersion và cập nhật `verification.md`. Clean run `47569926782` PASS cả hai paths; ngưởi dùng đã waive shipped `v1.13.1` requirement ngày 2026-12-06.
+
+## Phase 10: `v1.13.4` signed prerelease
+
+- [X] T056 Theo quyết định prerelease của ngưởi dùng, đổi App `Version=1.13.4.0`, `ApplicationDisplayVersion=1.13.4`, bridge identities `1.13.4`/`1.13.4-legacy`; full serial suite **1824/0/13**, Windows Release build **0/0**, actual `FileVersion=1.13.4.0`.
+- [X] T057 Push release commit `0eeefbc`, tạo `v1.13.4` **prerelease** với `LEGACY_BRIDGE_PACKAGE_ID=v1.13.4`; workflow `47524276619` success, signed outer/nested assets, SHA-256 và attestation verified. `releases/latest` vẫn `v1.12.4`.
+- [X] T058 Dùng downloaded prerelease artifact để tiếp tục production network/update/stable/rollback acceptance; clean run `47569926782` PASS success/rollback. `v1.13.1` được ngưởi dùng waive, không được ghi là PASS.
+
+## Phase 11: Clean-runner production acceptance
+
+- [X] T059 Thêm test-only driver/resolver dùng released `v1.12.4` Core để download signed `v1.13.4` qua network; RED trước implementation và không dùng current Core/local package thay thế. Core SHA identity + production signature/hash verified.
+- [X] T060 Thêm `workflow_dispatch` acceptance trên `windows-latest` cho success/stable launch và forced-failure rollback/legacy health; isolated state, exact PID cleanup, upload evidence artifacts.
+- [X] T061 Chạy workflow, đối chiếu outcomes/FileVersion/logs và cập nhật T055/T058. Final clean run `47584520207`: success `Committed`, rollback `RolledBack`, cả hai `succeeded: 1`, `skipped: 0`; CI `47584520234` PASS. Không tự đổi latest; `v1.13.1` đã được waiver riêng.

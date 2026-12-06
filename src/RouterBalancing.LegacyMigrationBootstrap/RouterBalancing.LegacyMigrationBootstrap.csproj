@@ -15,6 +15,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="router balancing test" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\RouterBalancing.Contracts\RouterBalancing.Contracts.csproj" />
   </ItemGroup>
 </Project>

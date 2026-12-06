@@ -33,6 +33,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Remove="Fixtures\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup>
