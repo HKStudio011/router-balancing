@@ -9,6 +9,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using RouterBalancing.Contracts.Generations;
@@ -151,7 +152,8 @@ public sealed class GenerationalRequestAcceptanceTests
             Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
             Assert.Equal("Return the acceptance marker.", upstreamJson.RootElement
                 .GetProperty("messages")[0].GetProperty("content").GetString());
-            Assert.False(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
+            // Client non-stream được giữ JSON; Keeper cố ý stream upstream để tránh idle rồi aggregate.
+            Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
 
             WriteSummary(evidence, new Dictionary<string, object?>
             {
@@ -163,6 +165,8 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["ownerRunning"] = !ownerProcess.HasExited,
                 ["clientStatusCode"] = (int)response.StatusCode,
                 ["responseMarker"] = ResponseMarker,
+                ["clientRequestedStream"] = false,
+                ["upstreamForcedStream"] = upstreamJson.RootElement.GetProperty("stream").GetBoolean(),
                 ["upstreamRequestCount"] = observation.RequestCount,
                 ["upstreamPath"] = observation.Path,
                 ["upstreamProviderAuthenticated"] = observation.Authorization == "Bearer sk-fake-provider",
@@ -177,7 +181,7 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["commit"] = Environment.GetEnvironmentVariable("GITHUB_SHA"),
                 ["appFileVersion"] = appVersion,
                 ["ownerProcessId"] = ownerProcess?.Id,
-                ["error"] = ex.Message,
+                ["error"] = ex.ToString(),
             });
             throw;
         }
@@ -196,6 +200,7 @@ public sealed class GenerationalRequestAcceptanceTests
             CopyTrace(data, evidence, "owner-startup-trace.log");
             CopyTrace(data, evidence, "keeper-startup-trace.log");
             if (provider is not null) await provider.DisposeAsync();
+            SqliteConnection.ClearAllPools();
             root.Delete(recursive: true);
         }
     }
