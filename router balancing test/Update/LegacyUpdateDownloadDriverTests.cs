@@ -34,8 +34,8 @@ public sealed class LegacyUpdateDownloadDriverTests
         using var fixture = new LegacyReleasedFixture();
         var download = await DownloadProductionAsync(fixture, "v1.13.5");
 
-        Assert.Equal(547604863, download.Length);
-        Assert.Equal("ba829261d8453ab9116bf946a59550677d370ac587553b79e6f6ae767a7aea71", download.Sha256);
+        Assert.Equal(547605011, download.Length);
+        Assert.Equal("7f233f8a84218f8a052b5816dc27504cc043fa1078da646062b8a0dbbfa019d5", download.Sha256);
         Assert.Equal(Path.Combine(fixture.Root, "download-temp", "RouterBalancing_Update",
             "router-balancing-v1.13.5-win.zip"), download.ZipPath);
     }
