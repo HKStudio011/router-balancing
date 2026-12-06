@@ -1,0 +1,97 @@
+name: Generational Request Acceptance
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ acceptance/generational-request ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+concurrency:
+  group: generational-request-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  TEST_PROJECT: router balancing test/router balancing test.csproj
+  TEST_DLL: router balancing test/bin/Debug/net10.0/router balancing test.dll
+  ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
+  ROUTER_BALANCING_ACCEPTANCE_APP_VERSION: '1.13.5.0'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  fake-client-owner-keeper-fake-provider:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install MAUI workload
+        run: dotnet workload install maui
+
+      - name: Publish the 1.13 generation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outputRoot = Join-Path $PWD "acceptance-package"
+          $published = @(& scripts/publish-generation.ps1 `
+            -ReleaseId "1.13.5-request-acceptance" `
+            -OutputRoot $outputRoot `
+            -Configuration Debug)
+          if ($LASTEXITCODE -ne 0) { throw "Generation publish failed." }
+          $generation = [string]$published[-1]
+          if (-not (Test-Path -LiteralPath (Join-Path $generation "Owner/RouterBalancing.SocketOwner.exe"))) {
+            throw "Published Owner is missing: $generation"
+          }
+          "ROUTER_BALANCING_ACCEPTANCE_GENERATION=$generation" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build acceptance tests
+        run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
+
+      - name: Run request acceptance as a standard user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $username = "rbRequestAcceptance"
+          $passwordText = [Guid]::NewGuid().ToString("N") + "Aa1!"
+          $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+          $credential = [pscredential]::new($username, $password)
+          if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+            Remove-LocalUser -Name $username
+          }
+          New-LocalUser -Name $username -Password $password -PasswordNeverExpires | Out-Null
+          $evidence = Join-Path $PWD "acceptance-evidence"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          & icacls $PWD.Path /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
+          & icacls $evidence /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)F" /T | Out-Null
+          $dotnetRoot = Split-Path -Parent (Get-Command dotnet -CommandType Application).Source
+          & icacls $dotnetRoot /grant "${env:COMPUTERNAME}\${username}:(OI)(CI)RX" /T | Out-Null
+          try {
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*V113_FakeClientToFakeProvider_CompletesHttpRoundTrip" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "request-response"
+            if ($LASTEXITCODE -ne 0) { throw "Generational request acceptance failed." }
+          }
+          finally {
+            if (Get-LocalUser -Name $username -ErrorAction Ignore) {
+              Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Upload request evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: generational-request-acceptance-${{ github.run_id }}
+          path: acceptance-evidence
+          if-no-files-found: error
+          retention-days: 14
