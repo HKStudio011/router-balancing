@@ -18,14 +18,17 @@ public sealed class ComponentFreshInstallAcceptanceTests
         using var fixture = new ComponentUpdateFixture();
         var datasetDirectory = Path.Combine(fixture.Root, "dataset");
         Process? app = null;
+        Process? appProcess = null;
+        var publicPort = 0;
+        var debugPort = 0;
         try
         {
             ZipFile.ExtractToDirectory(package, fixture.InstallRoot);
             var rootExecutable = Path.Combine(fixture.InstallRoot, "router-balancing.exe");
             Assert.True(File.Exists(rootExecutable), $"Fresh package has no root entry point: {rootExecutable}");
 
-            var publicPort = FreePort();
-            var debugPort = FreePort();
+            publicPort = FreePort();
+            debugPort = FreePort();
             var start = fixture.CreateProcess(rootExecutable);
             start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
             start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
@@ -36,7 +39,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
             Assert.Equal("Committed", launched.State);
             Assert.True(launched.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
-            using var appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
+            appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
             var ui = await WebViewReadinessProbe.WaitForDashboardAsync(debugPort,
                 TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
             Assert.False(appProcess.HasExited);
@@ -64,6 +67,11 @@ public sealed class ComponentFreshInstallAcceptanceTests
             {
                 ["state"] = "Failed",
                 ["error"] = ex.ToString(),
+                ["appProcessId"] = appProcess?.Id,
+                ["appRunning"] = appProcess is { HasExited: false },
+                ["appExitCode"] = appProcess is { HasExited: true } ? appProcess.ExitCode : null,
+                ["debugPort"] = debugPort,
+                ["publicPort"] = publicPort,
             });
             throw;
         }

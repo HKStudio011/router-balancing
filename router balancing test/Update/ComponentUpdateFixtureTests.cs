@@ -32,6 +32,8 @@ public sealed class ComponentUpdateFixtureTests
         File.WriteAllText(Path.Combine(fixture.StateDirectory, "owner-startup-trace.log"), "HostStarting");
         File.WriteAllText(Path.Combine(fixture.StateDirectory, "owner-launch.json"), "{}");
         File.WriteAllText(Path.Combine(fixture.StateDirectory, "ignored.dll"), "not evidence");
+        Directory.CreateDirectory(fixture.PersistentDataDirectory);
+        File.WriteAllText(Path.Combine(fixture.PersistentDataDirectory, "startup-error.log"), "startup failed");
 
         var summaryPath = fixture.WriteSummary("fresh-start", new Dictionary<string, object?>
         {
@@ -47,6 +49,7 @@ public sealed class ComponentUpdateFixtureTests
         Assert.True(File.Exists(Path.Combine(evidenceDirectory, "owner-startup-trace.log")));
         Assert.True(File.Exists(Path.Combine(evidenceDirectory, "owner-launch.json")));
         Assert.False(File.Exists(Path.Combine(evidenceDirectory, "ignored.dll")));
+        Assert.True(File.Exists(Path.Combine(evidenceDirectory, "persistent-startup-error.log")));
     }
 
     [Fact]

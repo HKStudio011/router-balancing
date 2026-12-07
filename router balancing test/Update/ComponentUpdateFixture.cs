@@ -42,16 +42,23 @@ internal sealed class ComponentUpdateFixture : IDisposable
         return path;
     }
 
-    /// <summary>Copy log/JSON/text diagnostics ở top-level state, không copy DB/dataset/binary payloads.</summary>
+    /// <summary>Copy log/JSON/text diagnostics ở runtime/persistent roots, không copy DB/dataset/binary payloads.</summary>
     public string CopyStateEvidence(string scenario)
     {
         var directory = GetEvidenceDirectory(scenario);
-        foreach (var path in Directory.EnumerateFiles(StateDirectory, "*", SearchOption.TopDirectoryOnly)
-                     .Where(path => Path.GetExtension(path) is ".log" or ".json" or ".txt"))
-        {
-            File.Copy(path, Path.Combine(directory, Path.GetFileName(path)), overwrite: true);
-        }
+        CopyAllowlisted(StateDirectory, prefix: string.Empty);
+        CopyAllowlisted(PersistentDataDirectory, prefix: "persistent-");
         return directory;
+
+        void CopyAllowlisted(string source, string prefix)
+        {
+            if (!Directory.Exists(source)) return;
+            foreach (var path in Directory.EnumerateFiles(source, "*", SearchOption.TopDirectoryOnly)
+                         .Where(path => Path.GetExtension(path) is ".log" or ".json" or ".txt"))
+            {
+                File.Copy(path, Path.Combine(directory, prefix + Path.GetFileName(path)), overwrite: true);
+            }
+        }
     }
 
     private string GetEvidenceDirectory(string scenario)
