@@ -99,7 +99,9 @@ public sealed class ComponentFreshInstallAcceptanceTests
             "-ErrorAction SilentlyContinue; [PSCustomObject]@{Address=$_.LocalAddress;Port=$_.LocalPort;" +
             "State=$_.State;Pid=$_.OwningProcess;Process=$p.ProcessName;Path=$p.Path} } | ConvertTo-Json -Compress";
         var listener = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", listenerCommand]);
-        return $"CURL\n{response}\nLISTENER\n{listener}";
+        const string processCommand = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'msedge|webview' -and $_.CommandLine -match 'router-balancing|webview2|remote-debugging' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
+        var processes = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", processCommand]);
+        return $"CURL\n{response}\nLISTENER\n{listener}\nPROCESSES\n{processes}";
     }
 
     private static async Task<string> RunSnapshotProcessAsync(string fileName, IReadOnlyList<string> arguments)
