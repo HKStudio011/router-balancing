@@ -16,12 +16,12 @@
 **Checkpoint bắt buộc:** Không bắt đầu production change khi baseline và guard-cleanup strategy chưa rõ.
 
 - [X] T005 [US1] Viết RED fresh-extract: root entry start được App/Owner/Keeper, UI sẵn sàng và fake request thành công trên AppData sạch. Baseline FAIL đúng vì generation-only thiếu root `router-balancing.exe`; full suite 1845/0/21.
-- [ ] T006 [US2] Viết RED component matrix: App-only giữ backend, Keeper-only dùng handoff, Owner-only reconnect, component ngoài manifest không bị đụng.
+- [X] T006 [US2] Viết RED component matrix: App-only giữ backend, Keeper-only dùng handoff, Owner-only reconnect, component ngoài manifest không bị đụng. Baseline FAIL vì `ComponentUpdateManifest`/planner chưa tồn tại.
 - [ ] T007 [US4] Viết RED Dataset Export: enabled/custom path và prompt/response trước/trong/sau update/restart đúng một lần, drain trước Keeper retire.
 - [ ] T008 [US4] Viết RED Start with Windows: `startWithWindows=true` trước update, registry trỏ entry tồn tại và đăng xuất→đăng nhập mở App + fake request.
 - [ ] T009 [US3] Viết RED forced startup failure sau copy: previous-tag được tải/verify, failed payload bị dọn và released `v1.12.4` mở lại + request thành công.
 - [ ] T010 [US3] Layout/process spike chứng minh cách gỡ migration guard mà không phá apphost/entry point; ghi quyết định vào `plan.md` hoặc dừng design nếu không khả thi.
-- [ ] T011 [P] [US2] Viết contract tests cho `ComponentUpdateManifest`: changed components, hashes, protocol compatibility, entry/readiness fields và reject thiếu payload.
+- [X] T011 [P] [US2] Viết contract tests cho `ComponentUpdateManifest`: changed components, hashes, protocol compatibility, entry/readiness fields và reject thiếu payload. Cùng `ComponentUpdatePlannerTests` với T006, RED vì contract chưa tồn tại.
 - [ ] T012 [P] [US5] Viết contract tests cho shared update progress/outcome: mọi phase có timestamp, terminal state và không secret/prompt body.
 
 ## Phase 3: User Story 1 — Fresh install và một entry point 🎯 MVP
