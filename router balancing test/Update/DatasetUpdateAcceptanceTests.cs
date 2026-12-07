@@ -31,10 +31,21 @@ public sealed class DatasetUpdateAcceptanceTests
             fixture.Track(legacy);
             await LegacyProcessReadiness.WaitAsync(legacy, TimeSpan.FromSeconds(30),
                 TestContext.Current.CancellationToken);
-            var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(legacy.Id));
+            await ComponentRequestProbe.SeedAsync(persistentDataDirectory, datasetDirectory, provider,
+                TestContext.Current.CancellationToken);
+            await StopProcessAsync(legacy.Id);
+
+            // v1.12.4 cache AppSettings lúc startup; restart sau seed mới phản ánh Dataset Export thật của user.
+            var seededStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            using var seededLegacy = Process.Start(seededStart)
+                ?? throw new InvalidOperationException("Cannot restart released v1.12.4 after seeding settings.");
+            fixture.Track(seededLegacy);
+            await LegacyProcessReadiness.WaitAsync(seededLegacy, TimeSpan.FromSeconds(30),
+                TestContext.Current.CancellationToken);
+            var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(seededLegacy.Id));
             var before = await ComponentRequestProbe.SendAsync(persistentDataDirectory, legacyPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE");
-            await StopProcessAsync(legacy.Id);
+            await StopProcessAsync(seededLegacy.Id);
 
             var publicPort = FreePort();
             var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, PackageSignatureVerifier.ReleasePublicKeyBase64,

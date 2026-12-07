@@ -19,6 +19,48 @@ internal static class ComponentRequestProbe
         string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
         string prompt = "Return the acceptance marker.")
     {
+        var clientKey = await SeedAsync(dataDirectory, datasetDirectory, provider, cancellationToken);
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{publicPort}"),
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientKey);
+        var requestJson = JsonSerializer.Serialize(new
+        {
+            model = "fake-model",
+            messages = new[] { new { role = "user", content = prompt } },
+            stream = false,
+        });
+        using var response = await client.PostAsync("/v1/chat/completions",
+            new StringContent(requestJson, Encoding.UTF8, "application/json"), cancellationToken);
+        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (response.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"Component request returned HTTP {(int)response.StatusCode}.");
+        var requestId = response.Headers.GetValues("X-Request-Id").Single();
+        using var completion = JsonDocument.Parse(responseBody);
+        var responseMarker = completion.RootElement.GetProperty("choices")[0]
+            .GetProperty("message").GetProperty("content").GetString();
+        if (responseMarker != provider.ResponseMarker)
+            throw new InvalidOperationException("Component response marker does not match the fake provider.");
+
+        var upstream = Assert.Single(provider.SnapshotRequests());
+        Assert.Equal("POST", upstream.Method);
+        Assert.Equal("/v1/chat/completions", upstream.Path);
+        Assert.Equal("Bearer sk-fake-provider", upstream.Authorization);
+        using var upstreamJson = JsonDocument.Parse(upstream.Body);
+        Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
+        Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
+        var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
+            requestId, TimeSpan.FromSeconds(10), cancellationToken);
+        DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
+        return new ComponentRequestEvidence(requestId, responseMarker, upstream.Path);
+    }
+
+    /// <summary>Seed trước khi start process có settings cache; trả client key cho request probe.</summary>
+    public static async Task<string> SeedAsync(string dataDirectory, string datasetDirectory,
+        FakeLlmProvider provider, CancellationToken cancellationToken = default)
+    {
         await WaitForSchemaAsync(dataDirectory, cancellationToken);
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
             .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
@@ -62,41 +104,7 @@ internal static class ComponentRequestProbe
         var clientKeys = new ClientKeyService(dbFactory);
         var (_, clientKey) = await clientKeys.CreateAsync(new ClientKeyDraft("component-client", null, null),
             cancellationToken);
-        using var client = new HttpClient
-        {
-            BaseAddress = new Uri($"http://127.0.0.1:{publicPort}"),
-            Timeout = TimeSpan.FromSeconds(30),
-        };
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientKey);
-        var requestJson = JsonSerializer.Serialize(new
-        {
-            model = "fake-model",
-            messages = new[] { new { role = "user", content = prompt } },
-            stream = false,
-        });
-        using var response = await client.PostAsync("/v1/chat/completions",
-            new StringContent(requestJson, Encoding.UTF8, "application/json"), cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (response.StatusCode != HttpStatusCode.OK)
-            throw new InvalidOperationException($"Component request returned HTTP {(int)response.StatusCode}.");
-        var requestId = response.Headers.GetValues("X-Request-Id").Single();
-        using var completion = JsonDocument.Parse(responseBody);
-        var responseMarker = completion.RootElement.GetProperty("choices")[0]
-            .GetProperty("message").GetProperty("content").GetString();
-        if (responseMarker != provider.ResponseMarker)
-            throw new InvalidOperationException("Component response marker does not match the fake provider.");
-
-        var upstream = Assert.Single(provider.SnapshotRequests());
-        Assert.Equal("POST", upstream.Method);
-        Assert.Equal("/v1/chat/completions", upstream.Path);
-        Assert.Equal("Bearer sk-fake-provider", upstream.Authorization);
-        using var upstreamJson = JsonDocument.Parse(upstream.Body);
-        Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
-        Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
-        var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
-            requestId, TimeSpan.FromSeconds(10), cancellationToken);
-        DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
-        return new ComponentRequestEvidence(requestId, responseMarker, upstream.Path);
+        return clientKey;
     }
 
     private static async Task WaitForSchemaAsync(string dataDirectory, CancellationToken cancellationToken)
