@@ -26,6 +26,17 @@ public sealed class WebViewReadinessProbeTests
     }
 
     [Fact]
+    public void ConfigureForProcessStart_MissingWebViewArguments_AddsDebugPort()
+    {
+        var start = new System.Diagnostics.ProcessStartInfo();
+
+        WebViewReadinessProbe.ConfigureForProcessStart(start, 54321);
+
+        Assert.Equal("--remote-debugging-port=54321",
+            start.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]);
+    }
+
+    [Fact]
     public void ConfigureForProcessStart_PreservesExistingWebViewArguments()
     {
         var start = new System.Diagnostics.ProcessStartInfo();

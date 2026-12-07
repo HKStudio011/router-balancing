@@ -14,7 +14,8 @@ internal static class WebViewReadinessProbe
         if (debugPort is <= 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(debugPort));
         var argument = $"--remote-debugging-port={debugPort}";
         const string name = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-        start.Environment[name] = start.Environment[name] is { Length: > 0 } existing
+        start.Environment[name] = start.Environment.TryGetValue(name, out var existing)
+            && !string.IsNullOrEmpty(existing)
             ? existing.TrimEnd() + " " + argument
             : argument;
     }
