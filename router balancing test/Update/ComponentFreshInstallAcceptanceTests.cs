@@ -1,0 +1,70 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using RouterBalancing.Core.Update;
+using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
+
+namespace router_balancing_test.Update;
+
+/// <summary>Baseline fresh-extract: một entry point, UI thật và request/dataset.</summary>
+public sealed class ComponentFreshInstallAcceptanceTests
+{
+    [Fact(Explicit = true)]
+    public async Task FreshExtract_RootEntry_StartsAllAndServesRequest()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Fresh install acceptance requires Windows/WebView2.");
+        var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_COMPONENT_PACKAGE")
+            ?? throw new InvalidOperationException("A generation-only candidate package is required."));
+        using var fixture = new ComponentUpdateFixture();
+        var datasetDirectory = Path.Combine(fixture.Root, "dataset");
+        Process? app = null;
+        try
+        {
+            ZipFile.ExtractToDirectory(package, fixture.InstallRoot);
+            var rootExecutable = Path.Combine(fixture.InstallRoot, "router-balancing.exe");
+            Assert.True(File.Exists(rootExecutable), $"Fresh package has no root entry point: {rootExecutable}");
+
+            var publicPort = FreePort();
+            var debugPort = FreePort();
+            var start = fixture.CreateProcess(rootExecutable);
+            start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
+            start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
+            WebViewReadinessProbe.ConfigureForProcessStart(start, debugPort);
+            app = Process.Start(start) ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
+            fixture.Track(app);
+            var ui = await WebViewReadinessProbe.WaitForDashboardAsync(debugPort,
+                TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            Assert.False(app.HasExited);
+
+            await using var provider = new FakeLlmProvider();
+            await provider.StartAsync();
+            var request = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken);
+            Assert.Equal(provider.ResponseMarker, request.ResponseMarker);
+            Assert.False(app.HasExited);
+            fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
+            {
+                ["state"] = "Passed",
+                ["rootEntryPoint"] = rootExecutable,
+                ["appProcessId"] = app.Id,
+                ["appRunning"] = !app.HasExited,
+                ["uiPageWebSocketUrl"] = ui.PageWebSocketUrl,
+                ["requestId"] = request.RequestId,
+                ["responseMarker"] = request.ResponseMarker,
+            });
+        }
+        catch (Exception ex)
+        {
+            fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
+            {
+                ["state"] = "Failed",
+                ["error"] = ex.ToString(),
+            });
+            throw;
+        }
+        finally
+        {
+            fixture.CopyStateEvidence("fresh-install");
+        }
+    }
+}

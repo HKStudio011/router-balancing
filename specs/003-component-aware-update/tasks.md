@@ -15,7 +15,7 @@
 
 **Checkpoint bắt buộc:** Không bắt đầu production change khi baseline và guard-cleanup strategy chưa rõ.
 
-- [ ] T005 [US1] Viết RED fresh-extract: root entry start được App/Owner/Keeper, UI sẵn sàng và fake request thành công trên AppData sạch.
+- [X] T005 [US1] Viết RED fresh-extract: root entry start được App/Owner/Keeper, UI sẵn sàng và fake request thành công trên AppData sạch. Baseline FAIL đúng vì generation-only thiếu root `router-balancing.exe`; full suite 1845/0/21.
 - [ ] T006 [US2] Viết RED component matrix: App-only giữ backend, Keeper-only dùng handoff, Owner-only reconnect, component ngoài manifest không bị đụng.
 - [ ] T007 [US4] Viết RED Dataset Export: enabled/custom path và prompt/response trước/trong/sau update/restart đúng một lần, drain trước Keeper retire.
 - [ ] T008 [US4] Viết RED Start with Windows: `startWithWindows=true` trước update, registry trỏ entry tồn tại và đăng xuất→đăng nhập mở App + fake request.
