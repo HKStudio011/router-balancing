@@ -17,6 +17,8 @@ public sealed class DatasetUpdateAcceptanceTests
             ?? throw new InvalidOperationException("A legacy update package is required."));
         using var fixture = new ComponentUpdateFixture();
         var datasetDirectory = Path.Combine(fixture.Root, "dataset");
+        // Released v1.12.4 không hỗ trợ data-directory override; persistent DB phải giữ nguyên chỗ này qua update.
+        var persistentDataDirectory = Path.Combine(fixture.AppDataDirectory, "router-balancing");
         await using var provider = new FakeLlmProvider();
         await provider.StartAsync();
         try
@@ -30,7 +32,7 @@ public sealed class DatasetUpdateAcceptanceTests
             await LegacyProcessReadiness.WaitAsync(legacy, TimeSpan.FromSeconds(30),
                 TestContext.Current.CancellationToken);
             var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(legacy.Id));
-            var before = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, legacyPort,
+            var before = await ComponentRequestProbe.SendAsync(persistentDataDirectory, legacyPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE");
             await StopProcessAsync(legacy.Id);
 
@@ -43,7 +45,7 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
             await WaitForHealthAsync(publicPort);
-            var after = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+            var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE");
 
             await StopProcessAsync(committed.AppProcessId!.Value);
@@ -59,7 +61,7 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.Equal("Committed", stableOutcome.State);
             Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
             await WaitForHealthAsync(publicPort);
-            var restarted = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+            var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART");
 
             Assert.Equal(3, DatasetEvidenceReader.CountRecords(datasetDirectory));
