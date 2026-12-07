@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Security;
@@ -18,6 +19,7 @@ internal static class ComponentRequestProbe
         string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
         string prompt = "Return the acceptance marker.")
     {
+        await WaitForSchemaAsync(dataDirectory, cancellationToken);
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
             .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
             .Options;
@@ -95,6 +97,32 @@ internal static class ComponentRequestProbe
             requestId, TimeSpan.FromSeconds(10), cancellationToken);
         DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
         return new ComponentRequestEvidence(requestId, responseMarker, upstream.Path);
+    }
+
+    private static async Task WaitForSchemaAsync(string dataDirectory, CancellationToken cancellationToken)
+    {
+        var databasePath = Path.Combine(dataDirectory, "router-balancing.db");
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (File.Exists(databasePath))
+                {
+                    using var connection = new SqliteConnection($"Data Source={databasePath};Pooling=False");
+                    await connection.OpenAsync(cancellationToken);
+                    using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('AppSettings','Providers','ClientKeys')";
+                    if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) == 3) return;
+                }
+            }
+            catch (SqliteException)
+            {
+                // DB đang migrate/đổi schema; chỉ retry trong deadline.
+            }
+            await Task.Delay(100, cancellationToken);
+        }
+        throw new TimeoutException("Shared schema was not ready within 30 seconds.");
     }
 
     private sealed class ProbeDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)

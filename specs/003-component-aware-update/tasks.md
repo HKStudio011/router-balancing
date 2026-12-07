@@ -22,7 +22,7 @@
 - [X] T009 [US3] Viết RED forced startup failure sau copy: previous-tag được tải/verify, failed payload bị dọn và released `v1.12.4` mở lại + request thành công. Contract RED vì `PreviousReleaseRecovery` chưa tồn tại; thêm missing/invalid-signature cases.
 - [ ] T010 [US3] Layout/process spike chứng minh cách gỡ migration guard mà không phá apphost/entry point; ghi quyết định vào `plan.md` hoặc dừng design nếu không khả thi.
 - [X] T011 [P] [US2] Viết contract tests cho `ComponentUpdateManifest`: changed components, hashes, protocol compatibility, entry/readiness fields và reject thiếu payload. Cùng `ComponentUpdatePlannerTests` với T006, RED vì contract chưa tồn tại.
-- [ ] T012 [P] [US5] Viết contract tests cho shared update progress/outcome: mọi phase có timestamp, terminal state và không secret/prompt body.
+- [X] T012 [P] [US5] Viết contract tests cho shared update progress/outcome: mọi phase có timestamp, terminal state và không secret/prompt body. `UpdateProgressReporter` 4/4 PASS.
 
 ## Phase 3: User Story 1 — Fresh install và một entry point 🎯 MVP
 
