@@ -33,7 +33,7 @@ public sealed class PreviousReleaseRecoveryTests
                 },
             };
             var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
-                server.PublicKeyBase64);
+                server.PublicKeyBase64, () => Task.FromResult(true));
 
             var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, previous, failedManifest);
 
@@ -61,7 +61,7 @@ public sealed class PreviousReleaseRecoveryTests
             Directory.CreateDirectory(Path.GetDirectoryName(current)!);
             File.WriteAllText(current, "current");
             var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
-                server.PublicKeyBase64);
+                server.PublicKeyBase64, () => Task.FromResult(true));
 
             var outcome = await recovery.RestoreAsync("v0.0.0", ComponentKind.App, install.FullName,
                 new ComponentUpdateManifest { ReleaseId = "current", ProtocolMajor = 1 });
@@ -86,7 +86,7 @@ public sealed class PreviousReleaseRecoveryTests
             Directory.CreateDirectory(Path.GetDirectoryName(current)!);
             File.WriteAllText(current, "current");
             var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
-                server.PublicKeyBase64);
+                server.PublicKeyBase64, () => Task.FromResult(true));
 
             var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName,
                 new ComponentUpdateManifest { ReleaseId = "current", ProtocolMajor = 1 });
