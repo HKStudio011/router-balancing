@@ -77,6 +77,7 @@
     <Compile Include="..\RouterBalancing.Updater\OwnerOutputBuffer.cs" Link="Update\OwnerOutputBuffer.cs" />
     <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
     <Content Include="..\scripts\publish-legacy-bridge.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-legacy-bridge.ps1" />
+    <Content Include="..\scripts\publish-component-package.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-component-package.ps1" />
     <Content Include="..\scripts\LegacyRecovery.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\LegacyRecovery.ps1" />
     <Content Include="..\scripts\LegacyRecovery.cmd" CopyToOutputDirectory="PreserveNewest" Link="scripts\LegacyRecovery.cmd" />
     <Content Include="..\scripts\Invoke-LegacyBridgeMigration.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\Invoke-LegacyBridgeMigration.ps1" />
