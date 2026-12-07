@@ -8,7 +8,7 @@
 
 Thay bridge outer/nested/LegacyBackup bằng một package có signed component manifest. App có một entry point tự start/attach được dependency; updater chỉ thay đổi component được chọn. App-only giữ backend, Keeper-only tái sử dụng handoff hiện có, Owner-only dùng planned disconnect và reconnect. Previous release được tải từ GitHub khi cần rollback, không nhét vào package.
 
-Released `v1.12.4` chỉ copy/start nên lần chuyển đầu dùng migration guard để kiểm startup và khôi phục. Cách gỡ guard phải được chứng minh bằng layout/process spike trước implementation; nếu không có cơ chế an toàn thì dừng để quyết lại thay vì giữ thêm một migration framework.
+Các update từ runtime mới chạy updater từ package vừa tải sau signature/manifest verification nên updater có thể tự update giữa các release. Released `v1.12.4` chỉ copy/start nên chỉ hop đầu dùng migration guard để kiểm startup và khôi phục. Cách gỡ guard phải được chứng minh bằng layout/process spike trước implementation; nếu không có cơ chế an toàn thì dừng để quyết lại thay vì giữ thêm một migration framework. Một supervisor nhỏ, không chứa versioned update logic, theo dõi package updater và gọi recovery khi updater crash.
 
 ## Technical Context
 
@@ -61,6 +61,7 @@ src/
 │   ├── Dataset/DatasetSink.cs             # bounded drain trước Keeper retire
 │   └── Update/
 │       ├── PreviousReleaseRecovery.cs     # previous-tag download/verify/component restore
+│       ├── PackageUpdateSupervisor.cs     # launch/monitor extracted updater, crash recovery
 │       └── UpdateProgressReporter.cs      # shared phase/progress diagnostics
 ├── RouterBalancing.SocketOwner/
 │   ├── Program.cs                         # Owner lifecycle/reconnect contract
@@ -105,7 +106,7 @@ router balancing test/
 - Tạo isolated acceptance fixture với fake provider, real prompt/response assertions và process/file evidence.
 - Viết RED cho fresh-extract startup, App-only backend lifetime, dataset sau update/restart, Start with Windows và forced startup failure.
 - Chứng minh interactive UI readiness trên môi trường acceptance; nếu runner không có desktop, dùng Windows VM tương tác thay vì hạ tiêu chí xuống process health.
-- Layout spike cho component manifest và migration guard cleanup: root entry point, App payload, Owner/Keeper paths và cách gỡ guard mà không phá apphost/startup.
+- Layout spike cho component manifest, extracted package updater/supervisor và migration guard cleanup: root entry point, App payload, Owner/Keeper paths, cách chạy updater từ staging và cách gỡ guard mà không phá apphost/startup.
 - **Gate:** không implement production change nếu chưa reproduce hoặc chưa có cleanup strategy khả thi.
 
 ### Phase 1 — Manifest, package và startup
@@ -137,8 +138,10 @@ router balancing test/
 - Combined update xử lý backend trước, App cuối cùng, chỉ component được khai báo.
 - **Gate:** Owner reconnect và combined ordering đạt, planned disconnect hiển thị rõ.
 
-### Phase 5 — Migration từ released `v1.12.4`
+### Phase 5 — Package updater và migration từ released `v1.12.4`
 
+- Implement supervisor tải/verify/extract package rồi start included updater từ staging; không dùng installed/shadow updater cho các update từ runtime mới.
+- Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced updater crash được supervisor phát hiện và gọi recovery.
 - Precheck previous-tag/release/signature trước khi App cũ thoát.
 - Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.
 - Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify UI/request/settings/dataset.

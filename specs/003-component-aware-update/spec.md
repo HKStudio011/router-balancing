@@ -64,6 +64,7 @@ Người dùng đang chạy released `v1.12.4` update lên runtime mới. Nếu 
 2. **Given** candidate đã ghi vào install root nhưng App mới không sẵn sàng, **When** migration guard xử lý lỗi, **Then** guard tải đúng previous-tag, verify signature, xóa failed payload theo manifest và mở lại `v1.12.4`.
 3. **Given** lỗi trước khi install root bị thay đổi, **When** update dừng, **Then** App hiện tại được start lại mà không cần tải lại previous release.
 4. **Given** previous release bị thiếu, mất mạng hoặc signature sai, **When** rollback được yêu cầu, **Then** outcome là `RecoveryRequired`, không giả `RolledBack`.
+5. **Given** hai release có updater implementations khác nhau, **When** update A→B chạy, **Then** updater của B là process thực hiện update và updater của A không phải là dependency; forced B-updater crash được supervisor phát hiện và gọi recovery.
 
 ---
 
@@ -126,7 +127,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-007**: Trước update phải xác định previous-tag và xác nhận previous package/signature còn khả dụng trên GitHub; thiếu rollback source thì không bắt đầu update.
 - **FR-008**: Rollback phải tải và verify previous package từ GitHub, chỉ restore component bị lỗi và không nhét previous binaries vào update ZIP.
 - **FR-009**: `RolledBack` chỉ được ghi khi component cũ sẵn sàng và request thật thành công; lỗi khôi phục phải là `RecoveryRequired`.
-- **FR-010**: Lần chuyển từ released `v1.12.4` phải có migration guard để kiểm startup và rollback vì released updater không có health-check; guard chỉ phục vụ migration và phải được dọn theo contract đã kiểm chứng.
+- **FR-010**: Mọi update từ runtime mới phải chạy updater từ package vừa tải sau khi signature và manifest/hash được verify, không dùng installed/shadow updater làm source of truth; điều này cho phép updater tự update giữa các release. Riêng hop đầu từ released `v1.12.4` được phép delegate một lần tới included migration guard vì released updater chỉ copy/start.
 - **FR-011**: DB/settings/providers/client keys/dataset phải được giữ; runtime role/epoch/named-pipe state phải được tạo mới khi cần và không được chặn khởi động.
 - **FR-012**: Dataset Export phải lưu prompt/response đúng một lần cho request trước/trong/sau update và drain trước Keeper retire hoặc báo lỗi timeout rõ ràng.
 - **FR-013**: Start with Windows phải giữ setting và trỏ vào entry point tồn tại; phải có Windows-logon acceptance.
@@ -137,6 +138,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-018**: Acceptance phải dùng temporary install/state/AppData, standard Windows user và fake provider; không dùng production AppData hoặc real provider quota.
 - **FR-019**: Mọi production behavior change phải có failing test trước implementation và passing evidence sau implementation.
 - **FR-020**: Không được release/promote nếu bất kỳ required acceptance nào bị skip, thiếu artifact hoặc chỉ chứng minh process health/fake response.
+- **FR-021**: Package updater phải có supervisor độc lập theo dõi process exit/readiness và gọi recovery khi updater crash; updater không được tự chứng nhận thành công hoặc tự khôi phục chính mình khi không còn chạy được.
 
 ### Key Entities
 
