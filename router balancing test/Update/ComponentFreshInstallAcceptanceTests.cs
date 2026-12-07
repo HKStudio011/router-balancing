@@ -79,7 +79,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
                 ["appExitCode"] = appProcess is { HasExited: true } ? appProcess.ExitCode : null,
                 ["debugPort"] = debugPort,
                 ["publicPort"] = publicPort,
-                ["cdpSnapshot"] = await CaptureCdpSnapshotAsync(debugPort),
+                ["cdpSnapshot"] = await CaptureCdpSnapshotAsync(debugPort, fixture.StateDirectory),
             });
             throw;
         }
@@ -89,11 +89,13 @@ public sealed class ComponentFreshInstallAcceptanceTests
         }
     }
 
-    private static async Task<string> CaptureCdpSnapshotAsync(int debugPort)
+    private static async Task<string> CaptureCdpSnapshotAsync(int debugPort, string stateDirectory)
     {
         if (debugPort <= 0) return "CDP was not configured.";
         var response = await RunSnapshotProcessAsync("curl.exe", ["-sS", "--max-time", "10",
             $"http://127.0.0.1:{debugPort}/json/list"]);
+        var localhost = await RunSnapshotProcessAsync("curl.exe", ["-sS", "--max-time", "10",
+            $"http://localhost:{debugPort}/json/list"]);
         var listenerCommand = "$c=Get-NetTCPConnection -LocalPort " + debugPort +
             " -ErrorAction SilentlyContinue; $c | ForEach-Object { $p=Get-Process -Id $_.OwningProcess " +
             "-ErrorAction SilentlyContinue; [PSCustomObject]@{Address=$_.LocalAddress;Port=$_.LocalPort;" +
@@ -101,7 +103,11 @@ public sealed class ComponentFreshInstallAcceptanceTests
         var listener = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", listenerCommand]);
         const string processCommand = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'msedge|webview' -and $_.CommandLine -match 'router-balancing|webview2|remote-debugging' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
         var processes = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", processCommand]);
-        return $"CURL\n{response}\nLISTENER\n{listener}\nPROCESSES\n{processes}";
+        var activePortPath = Path.Combine(stateDirectory, "webview2", "EBWebView", "DevToolsActivePort");
+        var activePort = File.Exists(activePortPath) ? await File.ReadAllTextAsync(activePortPath) : "DevToolsActivePort is missing";
+        const string policyCommand = "$paths=@('HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge'); $results=foreach($path in $paths){ Get-ItemProperty -Path $path -Name RemoteDebuggingAllowed,DeveloperToolsAvailability -ErrorAction SilentlyContinue | Select-Object PSPath,RemoteDebuggingAllowed,DeveloperToolsAvailability }; $results | ConvertTo-Json -Compress";
+        var policies = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", policyCommand]);
+        return $"CURL\n{response}\nLOCALHOST\n{localhost}\nLISTENER\n{listener}\nACTIVE_PORT\n{activePort}\nPOLICIES\n{policies}\nPROCESSES\n{processes}";
     }
 
     private static async Task<string> RunSnapshotProcessAsync(string fileName, IReadOnlyList<string> arguments)
