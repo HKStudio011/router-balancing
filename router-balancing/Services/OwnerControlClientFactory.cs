@@ -32,7 +32,16 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             StoragePathProvider.GetRuntimeDirectory(), "owner-launch.json");
         _currentPayloadRoot = currentPayloadRoot is not null
             ? Path.GetFullPath(currentPayloadRoot)
-            : Directory.GetParent(AppContext.BaseDirectory)?.FullName ?? AppContext.BaseDirectory;
+            : ResolveCurrentPayloadRoot(AppContext.BaseDirectory);
+    }
+
+    internal static string ResolveCurrentPayloadRoot(string appBaseDirectory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(appBaseDirectory);
+        var directory = new DirectoryInfo(Path.GetFullPath(appBaseDirectory));
+        return directory.Name.Equals("App", StringComparison.OrdinalIgnoreCase) && directory.Parent is not null
+            ? directory.Parent.FullName
+            : directory.FullName;
     }
 
     private async Task<IOwnerControlClient> GetClientAsync()

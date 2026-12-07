@@ -22,8 +22,11 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(owner)!);
         File.WriteAllText(owner, "owner");
 
-        var resolved = OwnerControlClientFactory.ResolveCurrentOwnerExecutable(payload);
+        var appBase = Path.Combine(payload, "App") + Path.DirectorySeparatorChar;
+        var resolvedRoot = OwnerControlClientFactory.ResolveCurrentPayloadRoot(appBase);
+        var resolved = OwnerControlClientFactory.ResolveCurrentOwnerExecutable(resolvedRoot);
 
+        Assert.Equal(payload, resolvedRoot);
         Assert.Equal(owner, resolved);
     }
 
