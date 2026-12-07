@@ -30,11 +30,18 @@ try
         ? value : throw new ArgumentException($"Missing {name} argument.");
     var generationDirectory = Path.GetFullPath(Required("--generation-dir"));
     StartupTrace("ArgumentsParsed");
-    var releaseId = Path.GetFileName(generationDirectory);
-    var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
-        ?? throw new InvalidOperationException("Generation directory has no parent.");
-    GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
-        Required("--package"), Required("--signature"));
+    var currentPayload = values.TryGetValue("--current-payload", out var currentValue)
+        && bool.Parse(currentValue);
+    var releaseId = currentPayload
+        ? GenerationPackageInspector.ValidateCurrentPayload(generationDirectory).ReleaseId
+        : Path.GetFileName(generationDirectory);
+    if (!currentPayload)
+    {
+        var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
+            ?? throw new InvalidOperationException("Generation directory has no parent.");
+        GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
+            Required("--package"), Required("--signature"));
+    }
     StartupTrace("PackageValidated");
     var port = values.TryGetValue("--port", out var configuredPort)
         ? int.Parse(configuredPort) : 5280;
@@ -122,9 +129,11 @@ static void StartupTrace(string stage)
 }
 
 static string RuntimeDataDirectory() =>
-    Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
-        ? Path.GetFullPath(overrideDirectory)
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+    Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime
+        ? Path.GetFullPath(runtime)
+        : Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } data
+            ? Path.GetFullPath(data)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 
 static Dictionary<string, string> ParseArguments(string[] args)
 {

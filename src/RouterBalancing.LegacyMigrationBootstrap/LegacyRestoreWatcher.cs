@@ -27,7 +27,10 @@ public sealed class LegacyRestoreWatcher(
             WorkingDirectory = restoreDirectory,
             UseShellExecute = false,
         };
-        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
+            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
+                ? persistent : stateDirectory;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
         var arguments = new List<string> { "--restore", "--install-root", installRoot,
             "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString() };
         if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
@@ -76,7 +79,10 @@ public sealed class LegacyRestoreWatcher(
                 WorkingDirectory = installRoot,
                 UseShellExecute = false,
             };
-            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory;
+            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
+            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
+                ? persistent : stateDirectory;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
             var legacyPid = await processRunner.StartLegacyAndWaitAsync(start, cancellationToken);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {

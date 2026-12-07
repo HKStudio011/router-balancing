@@ -30,9 +30,11 @@ if (args is ["--restore", ..])
     }
 }
 
-var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY")
-    is { Length: > 0 } isolated ? isolated : Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+    is { Length: > 0 } runtime ? Path.GetFullPath(runtime)
+    : Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY")
+        is { Length: > 0 } isolated ? isolated : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 var orchestrator = new LegacyMigrationOrchestrator(AppContext.BaseDirectory, stateDirectory,
     new SystemMigrationProcessRunner(), new MigrationOutcomeStore(stateDirectory));
 try

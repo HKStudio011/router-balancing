@@ -24,6 +24,38 @@ public sealed class StableLaunchResolverTests : IDisposable
     }
 
     [Fact]
+    public void Resolve_CurrentPayloadWithoutLaunchRecord_ReturnsRootApp()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        var app = Path.Combine(_root, "App", "router-balancing.exe");
+        File.WriteAllText(app, "app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+
+        var decision = StableLaunchResolver.Resolve(_root, _stateDirectory);
+
+        Assert.Equal(StableLaunchMode.StableLaunch, decision.Mode);
+        Assert.Equal(app, decision.AppExecutable);
+        Assert.Equal(_root, decision.GenerationDirectory);
+    }
+
+    [Fact]
+    public void Resolve_LegacyMigrationPackageWithCurrentPayload_ReturnsMigrate()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        Directory.CreateDirectory(Path.Combine(_root, "LegacyMigration"));
+        File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+        File.WriteAllText(Path.Combine(_root, "LegacyMigration", "metadata.json"), "{}");
+
+        var decision = StableLaunchResolver.Resolve(_root, _stateDirectory);
+
+        Assert.Equal(StableLaunchMode.Migrate, decision.Mode);
+        Assert.Null(decision.AppExecutable);
+    }
+
+    [Fact]
     public void Resolve_CommittedRecord_ReturnsRecordedAppWithoutOwnerProbe()
     {
         var generation = CreateGeneration("1.13.5-legacy");
@@ -34,6 +66,23 @@ public sealed class StableLaunchResolverTests : IDisposable
         Assert.Equal(StableLaunchMode.StableLaunch, decision.Mode);
         Assert.Equal(Path.Combine(generation, "App", "router-balancing.exe"), decision.AppExecutable);
         Assert.Null(decision.Error);
+    }
+
+    [Fact]
+    public void Resolve_CorruptLaunchRecordWithCurrentPayload_StartsCurrentApp()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        var app = Path.Combine(_root, "App", "router-balancing.exe");
+        File.WriteAllText(app, "app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+        File.WriteAllText(Path.Combine(_stateDirectory, "owner-launch.json"), "{broken");
+
+        var decision = StableLaunchResolver.Resolve(_root, _stateDirectory);
+
+        Assert.Equal(StableLaunchMode.StableLaunch, decision.Mode);
+        Assert.Equal(app, decision.AppExecutable);
+        Assert.Equal(_root, decision.GenerationDirectory);
     }
 
     [Fact]

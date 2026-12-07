@@ -104,7 +104,12 @@ public sealed class OwnerRoleBootstrap
             foreach (OwnerRole role in Enum.GetValues<OwnerRole>())
             {
                 var path = RolePath(role);
-                if (File.Exists(path)) previous.Add((role, (await ReadStoredAsync(role)).PipeName));
+                if (!File.Exists(path)) continue;
+                try { previous.Add((role, (await ReadStoredAsync(role)).PipeName)); }
+                catch (InvalidDataException)
+                {
+                    // Runtime hỏng không có authority; Owner sẽ cấp role/capability mới sau rotate.
+                }
             }
             await File.WriteAllTextAsync(EpochPath, epoch.ToString());
             ApplyCurrentUserAcl(EpochPath);

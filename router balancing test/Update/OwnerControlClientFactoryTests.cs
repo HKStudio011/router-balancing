@@ -15,6 +15,19 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
     }
 
     [Fact]
+    public void ResolveCurrentOwnerExecutable_UsesOwnerWithinPayload()
+    {
+        var payload = Path.Combine(_root, "payload");
+        var owner = Path.Combine(payload, "Owner", "RouterBalancing.SocketOwner.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(owner)!);
+        File.WriteAllText(owner, "owner");
+
+        var resolved = OwnerControlClientFactory.ResolveCurrentOwnerExecutable(payload);
+
+        Assert.Equal(owner, resolved);
+    }
+
+    [Fact]
     public async Task GetStatusAsync_CamelCaseRecord_UsesOwnerExecutablePath()
     {
         var missingOwner = Path.Combine(_root, "missing-owner.exe");

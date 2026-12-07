@@ -54,7 +54,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--owner-exe");
         start.ArgumentList.Add(ownerExe);
         start.ArgumentList.Add("--state-directory");
-        start.ArgumentList.Add(StoragePathProvider.GetDataDirectory());
+        start.ArgumentList.Add(StoragePathProvider.GetRuntimeDirectory());
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
         await process.WaitForExitAsync();
@@ -94,7 +94,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     }
 
     private readonly string _launchSettingsPath = Path.Combine(
-        StoragePathProvider.GetDataDirectory(), "owner-launch.json");
+        StoragePathProvider.GetRuntimeDirectory(), "owner-launch.json");
 
     /// <inheritdoc/>
     public async Task<bool> PrepareAsync(string zipPath, string releaseId)

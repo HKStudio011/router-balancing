@@ -41,7 +41,7 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             lock (stdout) output = stdout.ToString();
             lock (stderr) error = stderr.ToString();
         }
-        if (startInfo.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] is { Length: > 0 } stateDirectory)
+        if (RuntimeDirectory(startInfo) is { Length: > 0 } stateDirectory)
         {
             Directory.CreateDirectory(stateDirectory);
             await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-updater.log"),
@@ -91,12 +91,17 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
         }
     }
 
+    private static string? RuntimeDirectory(ProcessStartInfo startInfo) =>
+        startInfo.Environment.TryGetValue("ROUTER_BALANCING_RUNTIME_DIRECTORY", out var runtime)
+            && !string.IsNullOrEmpty(runtime)
+            ? runtime
+            : startInfo.Environment.TryGetValue("ROUTER_BALANCING_DATA_DIRECTORY", out var data) ? data : null;
+
     private static void TraceStart(ProcessStartInfo startInfo, string stage)
     {
         try
         {
-            if (!startInfo.Environment.TryGetValue("ROUTER_BALANCING_DATA_DIRECTORY", out var stateDirectory)
-                || string.IsNullOrEmpty(stateDirectory)) return;
+            if (RuntimeDirectory(startInfo) is not { Length: > 0 } stateDirectory) return;
             Directory.CreateDirectory(stateDirectory);
             File.AppendAllText(Path.Combine(stateDirectory, "legacy-process-trace.log"),
                 $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");

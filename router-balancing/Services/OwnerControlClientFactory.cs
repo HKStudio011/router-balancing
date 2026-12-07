@@ -12,6 +12,7 @@ namespace router_balancing.Services;
 public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
 {
     private readonly string _launchSettingsPath;
+    private readonly string _currentPayloadRoot;
     private readonly SemaphoreSlim _sync = new(1, 1);
     private IOwnerControlClient? _client;
     private readonly IAppSettingsService? _appSettings;
@@ -24,11 +25,14 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
 
     /// <summary>Dùng launch record trong AppData; test có thể truyền path riêng.</summary>
     public OwnerControlClientFactory(string? launchSettingsPath = null,
-        IAppSettingsService? appSettings = null)
+        IAppSettingsService? appSettings = null, string? currentPayloadRoot = null)
     {
         _appSettings = appSettings;
         _launchSettingsPath = launchSettingsPath ?? Path.Combine(
-            StoragePathProvider.GetDataDirectory(), "owner-launch.json");
+            StoragePathProvider.GetRuntimeDirectory(), "owner-launch.json");
+        _currentPayloadRoot = currentPayloadRoot is not null
+            ? Path.GetFullPath(currentPayloadRoot)
+            : Directory.GetParent(AppContext.BaseDirectory)?.FullName ?? AppContext.BaseDirectory;
     }
 
     private async Task<IOwnerControlClient> GetClientAsync()
@@ -42,7 +46,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
                 ? ParseLaunchSettings(await File.ReadAllTextAsync(_launchSettingsPath))
                 : null;
             var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
-                StoragePathProvider.GetDataDirectory(), "runtime");
+                StoragePathProvider.GetRuntimeDirectory(), "runtime");
             var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
             try
             {
@@ -73,9 +77,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             {
                 // Chưa có role record; launch record sẽ quyết định initial Owner payload.
             }
-            if (settings is null)
-                throw new InvalidOperationException("Owner is offline and launch settings are missing.");
-            StartOwner(settings);
+            if (settings is null) StartCurrentOwner(roleDirectory);
+            else StartOwner(settings);
             var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromMinutes(2),
                 _expectNewEpoch ? _lastEpoch : null);
             var verified = await VerifyClientAsync(connection, TimeSpan.FromMinutes(2));
@@ -120,6 +123,43 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         return settings;
     }
 
+    internal static string ResolveCurrentOwnerExecutable(string payloadRoot)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(payloadRoot);
+        var root = Path.GetFullPath(payloadRoot);
+        var owner = Path.Combine(root, "Owner", "RouterBalancing.SocketOwner.exe");
+        if (!File.Exists(owner)) throw new InvalidDataException("Current payload Owner executable is missing.");
+        return owner;
+    }
+
+    private void StartCurrentOwner(string roleDirectory)
+    {
+        var owner = ResolveCurrentOwnerExecutable(_currentPayloadRoot);
+        var start = new ProcessStartInfo
+        {
+            FileName = owner,
+            WorkingDirectory = Path.GetDirectoryName(owner)!,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("--generation-dir");
+        start.ArgumentList.Add(_currentPayloadRoot);
+        start.ArgumentList.Add("--current-payload");
+        start.ArgumentList.Add("true");
+        start.ArgumentList.Add("--port");
+        start.ArgumentList.Add((_appSettings?.Port ?? 5280).ToString());
+        if (_appSettings?.LanAccess == true)
+        {
+            start.ArgumentList.Add("--lan-access");
+            start.ArgumentList.Add("true");
+        }
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = StoragePathProvider.GetDataDirectory();
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = Directory.GetParent(roleDirectory)?.FullName
+            ?? throw new InvalidDataException("Owner role directory has no parent.");
+        TraceOwnerStart(roleDirectory, "CurrentStartRequested");
+        _ = Process.Start(start) ?? throw new InvalidOperationException("Socket Owner could not be started.");
+        TraceOwnerStart(roleDirectory, "StartReturned");
+    }
+
     private void StartOwner(OwnerLaunchSettings settings)
     {
         var workingDirectory = Path.GetDirectoryName(settings.OwnerExecutablePath);
@@ -140,7 +180,8 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         start.ArgumentList.Add("--public-key");
         start.ArgumentList.Add(settings.PublicKeyBase64);
         start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = settings.PublicKeyBase64;
-        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = Directory.GetParent(settings.RoleDirectory)?.FullName
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = StoragePathProvider.GetDataDirectory();
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = Directory.GetParent(settings.RoleDirectory)?.FullName
             ?? throw new InvalidDataException("Owner role directory has no parent.");
         start.ArgumentList.Add("--port");
         start.ArgumentList.Add((_appSettings?.Port ?? settings.Port).ToString());

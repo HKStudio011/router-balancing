@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using RouterBalancing.SocketOwner.Generations;
 
 namespace router_balancing_test.Update;
 
@@ -58,6 +59,27 @@ public sealed class ComponentPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task CurrentPayloadInspector_ValidatesExtractedLayoutWithoutOriginalZip()
+    {
+        var app = CreatePayload("app", "router-balancing.exe");
+        File.WriteAllText(Path.Combine(app, "RouterBalancing.Updater.exe"), "updater");
+        var keeper = CreatePayload("keeper", "RouterBalancing.Keeper.exe");
+        var owner = CreatePayload("owner", "RouterBalancing.SocketOwner.exe");
+        var bootstrapper = CreatePayload("bootstrapper", "router-balancing.exe");
+        var result = await RunPowerShell(["-ReleaseId", "1.14.0", "-OutputRoot", Path.Combine(_root, "output"),
+            "-AppSource", app, "-KeeperSource", keeper, "-OwnerSource", owner,
+            "-BootstrapperSource", bootstrapper]);
+        Assert.True(result.ExitCode == 0, result.Error);
+        var package = Path.Combine(_root, "output", "package");
+
+        var manifest = GenerationPackageInspector.ValidateCurrentPayload(package);
+
+        Assert.Equal("1.14.0", manifest.ReleaseId);
+        File.WriteAllText(Path.Combine(package, "Owner", "RouterBalancing.SocketOwner.exe"), "tampered");
+        Assert.Throws<InvalidDataException>(() => GenerationPackageInspector.ValidateCurrentPayload(package));
+    }
+
+    [Fact]
     public async Task PublishComponentPackage_MissingIncludedUpdater_IsRejected()
     {
         var app = CreatePayload("app", "router-balancing.exe");
@@ -79,6 +101,7 @@ public sealed class ComponentPackageTests : IDisposable
         var path = Path.Combine(_root, name);
         Directory.CreateDirectory(path);
         File.WriteAllText(Path.Combine(path, executable), name);
+        File.WriteAllText(Path.Combine(path, executable.Replace(".exe", ".runtimeconfig.json")), "{}");
         File.WriteAllText(Path.Combine(path, "hostfxr.dll"), "hostfxr");
         return path;
     }
