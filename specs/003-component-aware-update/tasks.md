@@ -7,7 +7,7 @@
 ## Phase 1: Setup và acceptance scaffolding
 
 - [X] T001 Tạo branch `feat/component-aware-update` và ghi approved `spec.md`/`plan.md`/`tasks.md` làm nguồn sự thật.
-- [ ] T002 [P] Tạo isolated component-update fixture trong `router balancing test/Update/`: temporary install/state/AppData, exact PID cleanup, released-binary resolver và evidence artifacts; cấm production paths/quota.
+- [X] T002 [P] Tạo isolated component-update fixture trong `router balancing test/Update/`: temporary install/state/AppData, exact PID cleanup, released-binary resolver và evidence artifacts; cấm production paths/quota. Focused 4/4; full suite 1834/0/20.
 - [ ] T003 [P] Tạo interactive UI-readiness harness chứng minh được App vượt loading và fake request hoàn tất trên Windows desktop/VM; không thay bằng process health.
 - [ ] T004 [P] Tạo fake HTTP provider/HTTP client fixture có prompt/response markers, method/path/count capture và dataset readers để assert đúng nội dung một lần.
 
