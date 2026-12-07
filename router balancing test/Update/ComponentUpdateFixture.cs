@@ -11,7 +11,7 @@ internal sealed class ComponentUpdateFixture : IDisposable
 
     public ComponentUpdateFixture(string? root = null, string? evidenceRoot = null)
     {
-        _inner = new LegacyReleasedFixture(root);
+        _inner = new LegacyReleasedFixture(root, separatePersistentData: true);
         _evidenceRoot = evidenceRoot is not null
             ? Path.GetFullPath(evidenceRoot)
             : Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_EVIDENCE")
@@ -24,6 +24,7 @@ internal sealed class ComponentUpdateFixture : IDisposable
     public string StateDirectory => _inner.StateDirectory;
     public string AppDataDirectory => _inner.AppDataDirectory;
     public string LocalAppDataDirectory => _inner.LocalAppDataDirectory;
+    public string PersistentDataDirectory => _inner.PersistentDataDirectory;
 
     public ProcessStartInfo CreateProcess(string fileName) => _inner.CreateProcess(fileName);
 

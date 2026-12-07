@@ -18,7 +18,9 @@ public sealed class ComponentUpdateFixtureTests
         Assert.True(Directory.Exists(fixture.AppDataDirectory));
         Assert.True(Directory.Exists(fixture.LocalAppDataDirectory));
         Assert.Equal(fixture.InstallRoot, start.WorkingDirectory);
-        Assert.Equal(fixture.StateDirectory, start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"]);
+        Assert.Equal(Path.Combine(fixture.AppDataDirectory, "router-balancing"),
+            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"]);
+        Assert.Equal(fixture.StateDirectory, start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"]);
         Assert.Equal(fixture.AppDataDirectory, start.Environment["APPDATA"]);
         Assert.Equal(fixture.LocalAppDataDirectory, start.Environment["LOCALAPPDATA"]);
     }

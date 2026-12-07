@@ -560,9 +560,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, legacy, zip, port);
 
     internal static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, string publicKeyBase64,
-        string legacy, string zip, int port)
+        string legacy, string zip, int port, bool copyLegacyToInstall = true)
     {
-        CopyDirectory(legacy, fixture.InstallRoot);
+        if (copyLegacyToInstall) CopyDirectory(legacy, fixture.InstallRoot);
         var shadow = Path.Combine(fixture.Root, "updater-shadow");
         CopyDirectory(legacy, shadow);
         var start = fixture.CreateProcess(Path.Combine(shadow, "RouterBalancing.Updater.exe"));

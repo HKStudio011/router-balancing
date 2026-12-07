@@ -18,7 +18,7 @@ public sealed class DatasetUpdateAcceptanceTests
         using var fixture = new ComponentUpdateFixture();
         var datasetDirectory = Path.Combine(fixture.Root, "dataset");
         // Released v1.12.4 không hỗ trợ data-directory override; persistent DB phải giữ nguyên chỗ này qua update.
-        var persistentDataDirectory = Path.Combine(fixture.AppDataDirectory, "router-balancing");
+        var persistentDataDirectory = fixture.PersistentDataDirectory;
         await using var provider = new FakeLlmProvider();
         await provider.StartAsync();
         try
@@ -31,7 +31,7 @@ public sealed class DatasetUpdateAcceptanceTests
             fixture.Track(legacy);
             await LegacyProcessReadiness.WaitAsync(legacy, TimeSpan.FromSeconds(30),
                 TestContext.Current.CancellationToken);
-            await ComponentRequestProbe.SeedAsync(persistentDataDirectory, datasetDirectory, provider,
+            var clientKey = await ComponentRequestProbe.SeedAsync(persistentDataDirectory, datasetDirectory, provider,
                 TestContext.Current.CancellationToken);
             await StopProcessAsync(legacy.Id);
 
@@ -44,12 +44,12 @@ public sealed class DatasetUpdateAcceptanceTests
                 TestContext.Current.CancellationToken);
             var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(seededLegacy.Id));
             var before = await ComponentRequestProbe.SendAsync(persistentDataDirectory, legacyPort,
-                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE");
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE", clientKey);
             await StopProcessAsync(seededLegacy.Id);
 
             var publicPort = FreePort();
             var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, PackageSignatureVerifier.ReleasePublicKeyBase64,
-                legacyBinaries, package, publicPort);
+                legacyBinaries, package, publicPort, copyLegacyToInstall: false);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
@@ -57,7 +57,7 @@ public sealed class DatasetUpdateAcceptanceTests
             TrackRootProcesses(fixture.Released);
             await WaitForHealthAsync(publicPort);
             var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
-                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE");
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE", clientKey);
 
             await StopProcessAsync(committed.AppProcessId!.Value);
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
@@ -73,7 +73,7 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
             await WaitForHealthAsync(publicPort);
             var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
-                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART");
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART", clientKey);
 
             Assert.Equal(3, DatasetEvidenceReader.CountRecords(datasetDirectory));
             Assert.NotEqual(before.RequestId, after.RequestId);

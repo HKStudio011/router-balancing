@@ -32,22 +32,27 @@ public sealed class ComponentFreshInstallAcceptanceTests
             WebViewReadinessProbe.ConfigureForProcessStart(start, debugPort);
             app = Process.Start(start) ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
             fixture.Track(app);
+            var launched = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", launched.State);
+            Assert.True(launched.AppProcessId > 0);
+            TrackRootProcesses(fixture.Released);
+            using var appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
             var ui = await WebViewReadinessProbe.WaitForDashboardAsync(debugPort,
                 TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
-            Assert.False(app.HasExited);
+            Assert.False(appProcess.HasExited);
 
             await using var provider = new FakeLlmProvider();
             await provider.StartAsync();
-            var request = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+            var request = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken);
             Assert.Equal(provider.ResponseMarker, request.ResponseMarker);
-            Assert.False(app.HasExited);
+            Assert.False(appProcess.HasExited);
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
             {
                 ["state"] = "Passed",
                 ["rootEntryPoint"] = rootExecutable,
-                ["appProcessId"] = app.Id,
-                ["appRunning"] = !app.HasExited,
+                ["appProcessId"] = appProcess.Id,
+                ["appRunning"] = !appProcess.HasExited,
                 ["uiPageWebSocketUrl"] = ui.PageWebSocketUrl,
                 ["requestId"] = request.RequestId,
                 ["responseMarker"] = request.ResponseMarker,

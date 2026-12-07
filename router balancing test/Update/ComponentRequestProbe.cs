@@ -17,9 +17,10 @@ internal static class ComponentRequestProbe
 {
     public static async Task<ComponentRequestEvidence> SendAsync(string dataDirectory, int publicPort,
         string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
-        string prompt = "Return the acceptance marker.")
+        string prompt = "Return the acceptance marker.", string? clientKey = null)
     {
-        var clientKey = await SeedAsync(dataDirectory, datasetDirectory, provider, cancellationToken);
+        if (clientKey is null) clientKey = await SeedAsync(dataDirectory, datasetDirectory, provider, cancellationToken);
+        else await WaitForSchemaAsync(dataDirectory, cancellationToken);
         using var client = new HttpClient
         {
             BaseAddress = new Uri($"http://127.0.0.1:{publicPort}"),
@@ -32,6 +33,7 @@ internal static class ComponentRequestProbe
             messages = new[] { new { role = "user", content = prompt } },
             stream = false,
         });
+        var previousUpstreamCount = provider.SnapshotRequests().Count;
         using var response = await client.PostAsync("/v1/chat/completions",
             new StringContent(requestJson, Encoding.UTF8, "application/json"), cancellationToken);
         var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -44,7 +46,9 @@ internal static class ComponentRequestProbe
         if (responseMarker != provider.ResponseMarker)
             throw new InvalidOperationException("Component response marker does not match the fake provider.");
 
-        var upstream = Assert.Single(provider.SnapshotRequests());
+        var upstreamRequests = provider.SnapshotRequests();
+        Assert.Equal(previousUpstreamCount + 1, upstreamRequests.Count);
+        var upstream = upstreamRequests[^1];
         Assert.Equal("POST", upstream.Method);
         Assert.Equal("/v1/chat/completions", upstream.Path);
         Assert.Equal("Bearer sk-fake-provider", upstream.Authorization);
