@@ -28,7 +28,8 @@ public sealed class ComponentFreshInstallAcceptanceTests
             var rootExecutable = Path.Combine(fixture.InstallRoot, "router-balancing.exe");
             Assert.True(File.Exists(rootExecutable), $"Fresh package has no root entry point: {rootExecutable}");
 
-            publicPort = 5280;
+            // Acceptance publish dùng Debug: AppSettingsService.Port mặc định 8417 (Release là 8317).
+            publicPort = 8417;
             debugPort = FreePort();
             var start = fixture.CreateProcess(rootExecutable);
             start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
