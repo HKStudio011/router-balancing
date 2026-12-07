@@ -82,7 +82,11 @@ Sử dụng **Spec Kit** và **Superpowers** như **một quy trình duy nhất*
 
 Quy trình mặc định:
 
-**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/OCR Delegate review/security-audit→ Spec Kit convergence.**
+**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/OCR Delegate review/security-audit → Spec Kit convergence.**
+
+Sử dụng **CodeGraph**, **OCR Delegate**, **security-audit**, **frontend-design** và **Visual Companion** khi nhiệm vụ yêu cầu, đặc biệt trong giai đoạn lập kế hoạch và review.
+
+**Có thể tạo branch nhưng không tạo worktree trừ khi được yêu cầu.**
 
 Cụ thể:
 
