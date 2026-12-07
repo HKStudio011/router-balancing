@@ -79,12 +79,51 @@ public sealed class ComponentFreshInstallAcceptanceTests
                 ["appExitCode"] = appProcess is { HasExited: true } ? appProcess.ExitCode : null,
                 ["debugPort"] = debugPort,
                 ["publicPort"] = publicPort,
+                ["cdpSnapshot"] = await CaptureCdpSnapshotAsync(debugPort),
             });
             throw;
         }
         finally
         {
             fixture.CopyStateEvidence("fresh-install");
+        }
+    }
+
+    private static async Task<string> CaptureCdpSnapshotAsync(int debugPort)
+    {
+        if (debugPort <= 0) return "CDP was not configured.";
+        var response = await RunSnapshotProcessAsync("curl.exe", ["-sS", "--max-time", "10",
+            $"http://127.0.0.1:{debugPort}/json/list"]);
+        var listenerCommand = "$c=Get-NetTCPConnection -LocalPort " + debugPort +
+            " -ErrorAction SilentlyContinue; $c | ForEach-Object { $p=Get-Process -Id $_.OwningProcess " +
+            "-ErrorAction SilentlyContinue; [PSCustomObject]@{Address=$_.LocalAddress;Port=$_.LocalPort;" +
+            "State=$_.State;Pid=$_.OwningProcess;Process=$p.ProcessName;Path=$p.Path} } | ConvertTo-Json -Compress";
+        var listener = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", listenerCommand]);
+        return $"CURL\n{response}\nLISTENER\n{listener}";
+    }
+
+    private static async Task<string> RunSnapshotProcessAsync(string fileName, IReadOnlyList<string> arguments)
+    {
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = fileName,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Snapshot process failed to start.");
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            var text = $"exit={process.ExitCode}\n{await output}\n{await error}";
+            return text.Length <= 8000 ? text : text[..8000];
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
         }
     }
 }
