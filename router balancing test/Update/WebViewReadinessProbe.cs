@@ -39,7 +39,7 @@ internal static class WebViewReadinessProbe
                     return new WebViewReadinessResult(bodyText, pageWebSocketUrl);
             }
             catch (Exception ex) when (ex is HttpRequestException or WebSocketException
-                or JsonException or InvalidOperationException)
+                or JsonException or InvalidOperationException or TaskCanceledException)
             {
                 // WebView/CDP chưa sẵn sàng; chỉ retry tới deadline chung.
             }

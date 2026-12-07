@@ -60,6 +60,18 @@ public sealed class WebViewReadinessProbeTests
         Assert.Equal(server.WebSocketDebuggerUrl, result.PageWebSocketUrl);
     }
 
+    [Fact]
+    public async Task WaitForDashboardAsync_RetriesHttpClientTimeout()
+    {
+        using var server = new FakeCdpServer("Dashboard\nStatus\nRunning",
+            firstRequestDelay: TimeSpan.FromMilliseconds(2500));
+
+        var result = await WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
+            TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal("Dashboard\nStatus\nRunning", result.BodyText);
+    }
+
     private static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -73,11 +85,14 @@ public sealed class WebViewReadinessProbeTests
     {
         private readonly HttpListener _listener = new();
         private readonly string _bodyText;
+        private readonly TimeSpan? _firstRequestDelay;
         private readonly Task _serveTask;
+        private int _jsonListRequests;
 
-        public FakeCdpServer(string bodyText)
+        public FakeCdpServer(string bodyText, TimeSpan? firstRequestDelay = null)
         {
             _bodyText = bodyText;
+            _firstRequestDelay = firstRequestDelay;
             Port = FreePort();
             WebSocketDebuggerUrl = $"ws://127.0.0.1:{Port}/devtools/page/1";
             _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
@@ -97,13 +112,22 @@ public sealed class WebViewReadinessProbeTests
                     var context = await _listener.GetContextAsync();
                     if (context.Request.Url?.AbsolutePath == "/json/list")
                     {
-                        var payload = JsonSerializer.SerializeToUtf8Bytes(new[]
+                        try
                         {
-                            new { type = "page", webSocketDebuggerUrl = WebSocketDebuggerUrl },
-                        });
-                        context.Response.ContentType = "application/json";
-                        await context.Response.OutputStream.WriteAsync(payload);
-                        context.Response.Close();
+                            if (Interlocked.Increment(ref _jsonListRequests) == 1 && _firstRequestDelay is { } delay)
+                                await Task.Delay(delay);
+                            var payload = JsonSerializer.SerializeToUtf8Bytes(new[]
+                            {
+                                new { type = "page", webSocketDebuggerUrl = WebSocketDebuggerUrl },
+                            });
+                            context.Response.ContentType = "application/json";
+                            await context.Response.OutputStream.WriteAsync(payload);
+                            context.Response.Close();
+                        }
+                        catch (Exception ex) when (ex is IOException or HttpListenerException)
+                        {
+                            // Client đầu timeout và đóng socket; request retry sau đó vẫn phải được phục vụ.
+                        }
                         continue;
                     }
                     if (context.Request.IsWebSocketRequest)
