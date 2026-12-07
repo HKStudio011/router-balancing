@@ -64,6 +64,23 @@ internal static class DatasetEvidenceReader
             ResolveDocument(record, "completion", "completion", directory));
     }
 
+    public static int CountRecords(string directory)
+    {
+        var count = 0;
+        if (!Directory.Exists(directory)) return count;
+        foreach (var file in Directory.EnumerateFiles(directory, "requests-*.jsonl", SearchOption.TopDirectoryOnly))
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            while (reader.ReadLine() is { } line)
+            {
+                if (!string.IsNullOrWhiteSpace(line)) count++;
+            }
+        }
+        return count;
+    }
+
     public static void AssertPromptAndCompletion(DatasetRecordEvidence evidence,
         string expectedPrompt, string expectedCompletion)
     {

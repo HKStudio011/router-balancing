@@ -1,0 +1,94 @@
+using System.Diagnostics;
+using RouterBalancing.Core.Update;
+using RouterBalancing.LegacyMigrationBootstrap;
+using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
+
+namespace router_balancing_test.Update;
+
+/// <summary>Dataset Export qua legacy update và second launch, dùng released binaries.</summary>
+public sealed class DatasetUpdateAcceptanceTests
+{
+    [Fact(Explicit = true)]
+    public async Task DatasetExport_BeforeDuringAndAfterUpdate_IsPreservedExactlyOnce()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Dataset update acceptance requires Windows.");
+        var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_COMPONENT_LEGACY_PACKAGE")
+            ?? throw new InvalidOperationException("A legacy update package is required."));
+        using var fixture = new ComponentUpdateFixture();
+        var datasetDirectory = Path.Combine(fixture.Root, "dataset");
+        await using var provider = new FakeLlmProvider();
+        await provider.StartAsync();
+        try
+        {
+            var legacyBinaries = await LegacyReleasedFixture.EnsureReleasedV1124Async();
+            CopyDirectory(legacyBinaries, fixture.InstallRoot);
+            var legacyStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            using var legacy = Process.Start(legacyStart)
+                ?? throw new InvalidOperationException("Cannot start released v1.12.4.");
+            fixture.Track(legacy);
+            await LegacyProcessReadiness.WaitAsync(legacy, TimeSpan.FromSeconds(30),
+                TestContext.Current.CancellationToken);
+            var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(legacy.Id));
+            var before = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, legacyPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE");
+            await StopProcessAsync(legacy.Id);
+
+            var publicPort = FreePort();
+            var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, PackageSignatureVerifier.ReleasePublicKeyBase64,
+                legacyBinaries, package, publicPort);
+            Assert.Equal(0, updaterExit);
+            var committed = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", committed.State);
+            Assert.True(committed.AppProcessId > 0);
+            TrackRootProcesses(fixture.Released);
+            await WaitForHealthAsync(publicPort);
+            var after = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE");
+
+            await StopProcessAsync(committed.AppProcessId!.Value);
+            var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
+            stableStart.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
+            using var stable = Process.Start(stableStart)
+                ?? throw new InvalidOperationException("Cannot start stable bootstrapper.");
+            fixture.Track(stable);
+            await stable.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, stable.ExitCode);
+            var stableOutcome = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", stableOutcome.State);
+            Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
+            await WaitForHealthAsync(publicPort);
+            var restarted = await ComponentRequestProbe.SendAsync(fixture.StateDirectory, publicPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART");
+
+            Assert.Equal(3, DatasetEvidenceReader.CountRecords(datasetDirectory));
+            Assert.NotEqual(before.RequestId, after.RequestId);
+            Assert.NotEqual(before.RequestId, restarted.RequestId);
+            Assert.NotEqual(after.RequestId, restarted.RequestId);
+            fixture.WriteSummary("dataset-update", new Dictionary<string, object?>
+            {
+                ["state"] = "Passed",
+                ["beforeRequestId"] = before.RequestId,
+                ["afterRequestId"] = after.RequestId,
+                ["restartedRequestId"] = restarted.RequestId,
+                ["datasetRecordCount"] = DatasetEvidenceReader.CountRecords(datasetDirectory),
+                ["migrationState"] = committed.State,
+            });
+        }
+        catch (Exception ex)
+        {
+            fixture.WriteSummary("dataset-update", new Dictionary<string, object?>
+            {
+                ["state"] = "Failed",
+                ["error"] = ex.ToString(),
+            });
+            throw;
+        }
+        finally
+        {
+            TrackRootProcesses(fixture.Released);
+            fixture.CopyStateEvidence("dataset-update");
+        }
+    }
+}

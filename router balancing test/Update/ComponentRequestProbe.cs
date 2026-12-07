@@ -15,7 +15,8 @@ namespace router_balancing_test.Update;
 internal static class ComponentRequestProbe
 {
     public static async Task<ComponentRequestEvidence> SendAsync(string dataDirectory, int publicPort,
-        string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default)
+        string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
+        string prompt = "Return the acceptance marker.")
     {
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
             .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
@@ -28,30 +29,37 @@ internal static class ComponentRequestProbe
         var protector = new DpapiSecretProtector();
         await using (var db = dbFactory.CreateDbContext())
         {
-            db.Providers.Add(new Provider
+            var existing = db.Providers.SingleOrDefault(provider => provider.Identifier == "component-fake");
+            if (existing is null)
             {
-                Name = "component-fake-provider",
-                Identifier = "component-fake",
-                BaseUrl = provider.BaseAddress.GetLeftPart(UriPartial.Path).TrimEnd('/'),
-                Type = ProviderType.OpenAI,
-                Enabled = true,
-                Models = { new Model { ModelId = "fake-model", Enabled = true } },
-                Accounts =
+                db.Providers.Add(new Provider
                 {
-                    new ProviderAccount
+                    Name = "component-fake-provider",
+                    Identifier = "component-fake",
+                    BaseUrl = provider.BaseAddress.GetLeftPart(UriPartial.Path).TrimEnd('/'),
+                    Type = ProviderType.OpenAI,
+                    Enabled = true,
+                    Models = { new Model { ModelId = "fake-model", Enabled = true } },
+                    Accounts =
                     {
-                        Name = "fake-account",
-                        Enabled = true,
-                        ApiKeyEncrypted = protector.Protect("sk-fake-provider"),
+                        new ProviderAccount
+                        {
+                            Name = "fake-account",
+                            Enabled = true,
+                            ApiKeyEncrypted = protector.Protect("sk-fake-provider"),
+                        },
                     },
-                },
-            });
+                });
+            }
+            else
+            {
+                existing.BaseUrl = provider.BaseAddress.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            }
             await db.SaveChangesAsync(cancellationToken);
         }
         var clientKeys = new ClientKeyService(dbFactory);
         var (_, clientKey) = await clientKeys.CreateAsync(new ClientKeyDraft("component-client", null, null),
             cancellationToken);
-        const string prompt = "Return the acceptance marker.";
         using var client = new HttpClient
         {
             BaseAddress = new Uri($"http://127.0.0.1:{publicPort}"),

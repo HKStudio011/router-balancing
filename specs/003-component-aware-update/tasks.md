@@ -26,7 +26,7 @@
 
 ## Phase 3: User Story 1 — Fresh install và một entry point 🎯 MVP
 
-- [ ] T013 [US1] Implement `ComponentUpdateManifest` và outcome models trong `src/RouterBalancing.Contracts/Updates/` từ T011/T012.
+- [X] T013 [US1] Implement `ComponentUpdateManifest` và outcome models trong `src/RouterBalancing.Contracts/Updates/` từ T011/T012. Planner focused 8/8; full suite 1856/0/22.
 - [ ] T014 [US1] Implement `scripts/publish-component-package.ps1`: một package, đủ root/dependency entry points, không outer+nested+LegacyBackup; thêm package smoke tests.
 - [ ] T015 [US1] Implement start/attach dependency resolver trong `router-balancing/Services/OwnerControlClientFactory.cs` và Owner/Keeper launch path; fresh state không cần `owner-launch.json`.
 - [ ] T016 [US1] Tách persistent data và runtime role/epoch/named-pipe state; invalid runtime không chặn khởi động, persistent failure có actionable error thay vì loading vô hạn.
@@ -48,7 +48,7 @@
 - [ ] T022 [US2] Tích hợp Keeper-only plan với `GenerationUpdateService`: candidate handoff, drain, Dataset drain, pre-commit candidate rollback và retire đúng PID.
 - [ ] T023 [US2] Implement Owner-only planned disconnect: chặn ingress, drain, stop/start Owner, reconnect Keeper, restore public listener hoặc `RecoveryRequired`.
 - [ ] T024 [US2] Implement combined ordering theo compatibility: backend sẵn sàng trước, App cuối cùng, không thay component ngoài manifest.
-- [ ] T025 [US2] Implement `PreviousReleaseRecovery`: previous-tag download/signature verify, chỉ restore component bị lỗi và chỉ ghi `RolledBack` sau UI/request thật.
+- [X] T025 [US2] Implement `PreviousReleaseRecovery`: previous-tag download/signature verify, chỉ restore component bị lỗi và chỉ ghi `RolledBack` sau UI/request thật. Focused 3/3; full suite 1856/0/22.
 - [ ] T026 [US2] Implement component-scoped file/process cleanup và queued/in-flight gate; hủy/timeout tiếp tục version cũ, không xóa request hoặc broad-kill.
 
 **Checkpoint:** App-only, Keeper-only, Owner-only và combined success/failure matrix đều có artifacts.

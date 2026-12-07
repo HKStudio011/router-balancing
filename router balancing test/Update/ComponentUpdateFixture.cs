@@ -18,6 +18,7 @@ internal sealed class ComponentUpdateFixture : IDisposable
                 ?? Path.Combine(Root, "evidence");
     }
 
+    internal LegacyReleasedFixture Released => _inner;
     public string Root => _inner.Root;
     public string InstallRoot => _inner.InstallRoot;
     public string StateDirectory => _inner.StateDirectory;

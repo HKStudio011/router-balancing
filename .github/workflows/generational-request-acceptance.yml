@@ -53,6 +53,9 @@ jobs:
             throw "Published Owner is missing: $generation"
           }
           "ROUTER_BALANCING_ACCEPTANCE_GENERATION=$generation" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $componentPackage = Join-Path $outputRoot "generation-only.zip"
+          Compress-Archive -Path "$generation/*" -DestinationPath $componentPackage
+          "ROUTER_BALANCING_COMPONENT_PACKAGE=$componentPackage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Package a simulated update with an ephemeral test key
         shell: pwsh
@@ -94,6 +97,7 @@ jobs:
             $hash = [System.Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($zip))
             [IO.File]::WriteAllText("$zip.sig", [Convert]::ToBase64String($key.SignHash($hash)))
             "ROUTER_BALANCING_ACCEPTANCE_UPDATE_PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "ROUTER_BALANCING_COMPONENT_LEGACY_PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             $publicKey = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo())
             "ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY=$publicKey" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
@@ -134,6 +138,21 @@ jobs:
               -Filter "*V113_SimulatedUpdateThenFakeClient_CompletesHttpRoundTrip" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "simulated-update-request"
             if ($LASTEXITCODE -ne 0) { throw "Simulated update request acceptance failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*DatasetExport_BeforeDuringAndAfterUpdate_IsPreservedExactlyOnce" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "dataset-update"
+            if ($LASTEXITCODE -ne 0) { throw "Dataset update acceptance failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*StartWithWindows_UpdatedRunTargetExists" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "startup-registration"
+            if ($LASTEXITCODE -ne 0) { throw "Startup registration acceptance failed." }
+            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+              -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+              -Filter "*FreshExtract_RootEntry_StartsAllAndServesRequest" `
+              -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "fresh-install"
+            if ($LASTEXITCODE -ne 0) { throw "Fresh install acceptance failed." }
           }
           finally {
             if (Get-LocalUser -Name $username -ErrorAction Ignore) {
