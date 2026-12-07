@@ -1,0 +1,161 @@
+# Implementation Plan: Component-Aware Update
+
+**Branch**: `feat/component-aware-update` | **Date**: 2026-12-07 | **Spec**: [spec.md](spec.md)
+
+**Input**: Approved feature specification từ `specs/003-component-aware-update/spec.md` và code survey của released `v1.12.4`, current Updater, Owner/Keeper handoff, Dataset Export và StartupRegistration.
+
+## Summary
+
+Thay bridge outer/nested/LegacyBackup bằng một package có signed component manifest. App có một entry point tự start/attach được dependency; updater chỉ thay đổi component được chọn. App-only giữ backend, Keeper-only tái sử dụng handoff hiện có, Owner-only dùng planned disconnect và reconnect. Previous release được tải từ GitHub khi cần rollback, không nhét vào package.
+
+Released `v1.12.4` chỉ copy/start nên lần chuyển đầu dùng migration guard để kiểm startup và khôi phục. Cách gỡ guard phải được chứng minh bằng layout/process spike trước implementation; nếu không có cơ chế an toàn thì dừng để quyết lại thay vì giữ thêm một migration framework.
+
+## Technical Context
+
+**Language/Version**: C# / .NET 10; PowerShell 7 cho package/release/acceptance scripts.
+
+**Primary Dependencies**: Existing `RouterBalancing.Updater`, `GenerationUpdateService`, `GenerationHandoffCoordinator`, `OwnerControlClientFactory`, `DatasetSink`, `AppSettingsService`, `StartupRegistration`, `System.IO.Compression`, ECDSA release verification, xUnit v3.
+
+**Storage**: Signed component manifests/packages; existing SQLite settings/journal và Dataset JSONL dưới resolved data directory. Runtime role/epoch/named-pipe state là ephemeral. Previous-tag/recovery metadata không chứa secret.
+
+**Testing**: xUnit unit/integration tests, released-binary process tests, package smoke, real prompt/response assertions, interactive Windows UI readiness, Windows logon tests, GitHub Actions standard user, fake HTTP provider.
+
+**Target Platform**: Windows x64 desktop; migration source chỉ released `v1.12.4` trong acceptance đầu tiên.
+
+**Project Type**: .NET MAUI desktop + console updater/migration guard + Owner/Keeper services + release tooling.
+
+**Performance Goals**: Không thay request/handoff hot paths; progress có timestamp; download hiển thị byte/% khi biết; không restart component ngoài manifest; không giữ candidate/staging vô hạn.
+
+**Constraints**: Không outer+nested+LegacyBackup; component-scoped file/process changes; exact PID cleanup; previous release verify bằng production trust root; rollback cần mạng; không production AppData/provider quota; TDD RED trước production change.
+
+**Scale/Scope**: App/Keeper/Owner manifests và update flows, một migration guard, Dataset/Start-with-Windows compatibility, acceptance matrix. Không viết lại balancer/providers hoặc tạo permanent updater-first architecture.
+
+## Constitution Check
+
+`.specify/memory/constitution.md` chưa định nghĩa project-specific gates ngoài AGENTS/spec. Không có constitution violation cần miễn trừ.
+
+Áp dụng bắt buộc: `Nullable`/`ImplicitUsings`, XML docs cho public API, không secret/prompt body trong logs, small conventional commits, focused/full tests, independent review và Spec Kit convergence.
+
+**Post-design re-check:** PASS với điều kiện migration guard cleanup được spike chứng minh trước khi implement. Nếu spike thất bại, không được âm thầm giữ guard thành một hệ thống starter phức tạp mới.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/003-component-aware-update/
+├── spec.md              # Approved requirements/acceptance
+├── plan.md              # Technical approach và phase gates
+└── tasks.md             # TDD execution tasks
+```
+
+### Source Code (repository root)
+
+```text
+src/
+├── RouterBalancing.Contracts/
+│   └── Updates/
+│       ├── ComponentUpdateManifest.cs      # manifest/schema/component identities
+│       └── ComponentUpdateOutcome.cs       # Committed/RolledBack/RecoveryRequired
+├── RouterBalancing.Core/
+│   ├── Dataset/DatasetSink.cs             # bounded drain trước Keeper retire
+│   └── Update/
+│       ├── PreviousReleaseRecovery.cs     # previous-tag download/verify/component restore
+│       └── UpdateProgressReporter.cs      # shared phase/progress diagnostics
+├── RouterBalancing.SocketOwner/
+│   ├── Program.cs                         # Owner lifecycle/reconnect contract
+│   └── Generations/
+│       └── GenerationUpdateService.cs     # reuse Keeper handoff, không tạo path song song
+└── RouterBalancing.LegacyMigrationBootstrap/
+    └── MigrationGuard.cs                  # migration-only startup/recovery guard
+
+RouterBalancing.Updater/
+├── Program.cs                              # component-plan entry/progress
+├── ComponentUpdatePlanner.cs              # manifest → App/Keeper/Owner actions
+└── ComponentUpdateExecutor.cs             # scoped file/process transitions
+
+router-balancing/
+├── Services/OwnerControlClientFactory.cs  # start/attach Owner từ current payload khi cần
+├── Services/SocketOwnerProxyHost.cs       # detach UI, giữ backend theo component contract
+└── Platforms/Windows/StartupRegistration.cs
+
+scripts/
+├── publish-component-package.ps1          # một package, component manifest, không nested backup
+└── Invoke-ComponentUpdateAcceptance.ps1
+
+router balancing test/
+├── Update/ComponentUpdateManifestTests.cs
+├── Update/ComponentUpdatePlannerTests.cs
+├── Update/ComponentUpdateAcceptanceTests.cs
+├── Update/MigrationGuardTests.cs
+├── Update/PreviousReleaseRecoveryTests.cs
+├── Update/StartupRegistrationAcceptanceTests.cs
+└── Dataset/DatasetUpdateAcceptanceTests.cs
+
+.github/workflows/
+└── component-update-acceptance.yml        # isolated standard-user acceptance/artifacts
+```
+
+**Structure Decision**: Reuse existing Updater và Keeper handoff thay vì tạo update engine thứ hai. Manifest/planner quyết định component actions; executor chỉ thực hiện actions được phép. Migration guard nằm riêng để released updater cũ có thể start nó, nhưng không được trở thành một hệ thống migration song song sau khi success.
+
+## Implementation phases
+
+### Phase 0 — Baseline reproduction và feasibility spikes
+
+- Tạo isolated acceptance fixture với fake provider, real prompt/response assertions và process/file evidence.
+- Viết RED cho fresh-extract startup, App-only backend lifetime, dataset sau update/restart, Start with Windows và forced startup failure.
+- Chứng minh interactive UI readiness trên môi trường acceptance; nếu runner không có desktop, dùng Windows VM tương tác thay vì hạ tiêu chí xuống process health.
+- Layout spike cho component manifest và migration guard cleanup: root entry point, App payload, Owner/Keeper paths và cách gỡ guard mà không phá apphost/startup.
+- **Gate:** không implement production change nếu chưa reproduce hoặc chưa có cleanup strategy khả thi.
+
+### Phase 1 — Manifest, package và startup
+
+- Implement manifest schema/validation và package smoke: một payload, đủ entry points, không nested previous version.
+- Làm App start/attach Owner từ current payload; Owner start Keeper; fresh AppData không cần launch record cũ.
+- Tách persistent data và runtime state; lỗi startup phải hiển thị actionable error thay vì loading vô hạn.
+- Thêm shared progress reporter cho precheck/download/extract/drain/update/start/readiness/outcome.
+- **Gate:** fresh-extract + UI + fake request + second start đạt.
+
+### Phase 2 — Dataset và Start with Windows compatibility
+
+- Bảo đảm Dataset writer drain trước Keeper retire; timeout có error, không silent loss.
+- Test enabled/custom path và prompt/response trước/trong/sau update đúng một lần.
+- Làm registry trỏ vào entry point tồn tại trong package mới; kiểm Windows logon và request sau logon.
+- **Gate:** Dataset và Windows-logon acceptance đạt độc lập trước khi mở rộng updater.
+
+### Phase 3 — App-only và Keeper-only update
+
+- Implement manifest planner/executor cho App-only: backend/PIDs/socket giữ nguyên.
+- Keeper-only: reuse `GenerationUpdateService`/handoff, candidate rollback trước commit và dataset drain trước retire.
+- Component-scoped copy/delete/cleanup và previous-release recovery.
+- **Gate:** App-only và Keeper-only success/failure matrix đạt; component ngoài manifest không bị ảnh hưởng.
+
+### Phase 4 — Owner-only và combined update
+
+- Chặn ingress, drain, stop/start Owner, reconnect Keeper và mở lại listener sau readiness.
+- Owner failure phải restore Owner cũ hoặc báo `RecoveryRequired`; không giả public health.
+- Combined update xử lý backend trước, App cuối cùng, chỉ component được khai báo.
+- **Gate:** Owner reconnect và combined ordering đạt, planned disconnect hiển thị rõ.
+
+### Phase 5 — Migration từ released `v1.12.4`
+
+- Precheck previous-tag/release/signature trước khi App cũ thoát.
+- Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.
+- Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify UI/request/settings/dataset.
+- Hoàn thiện cleanup guard theo spike; không giữ migration loop/staging sau success.
+- **Gate:** migration success + rollback thật đạt; offline/missing previous release báo `RecoveryRequired`.
+
+### Phase 6 — Full acceptance, review và release decision riêng
+
+- Chạy fresh, App-only, Keeper-only, Owner-only, combined, migration và forced failures trên clean runner/VM.
+- Chạy Dataset, Start with Windows, cleanup/process/file assertions và full .NET suite/Windows Release build.
+- OCR Delegate review cho update/security-critical paths; `security-audit` nếu phạm vi yêu cầu.
+- `/speckit.analyze` và `/speckit.converge`; cập nhật verification evidence.
+- **Gate:** chỉ sau đó mới xin quyết định release; không tự promote latest.
+
+## Risk và trade-off được chấp nhận
+
+- Rollback cần GitHub/network; offline hoặc previous release bị xóa là `RecoveryRequired`.
+- Owner update có planned disconnect; không thêm Owner handoff zero-downtime trong scope này.
+- Component-only packages giảm payload nhưng vẫn phải chứa đủ dependency theo compatibility manifest.
+- Guard là cách duy nhất để bù health-check mà released `v1.12.4` updater không có; nếu cleanup spike thất bại thì dừng thiết kế thay vì tích lũy thêm workaround.
