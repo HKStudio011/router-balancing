@@ -21,6 +21,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
         Process? appProcess = null;
         var publicPort = 0;
         var debugPort = 0;
+        var stage = "NotStarted";
         try
         {
             ZipFile.ExtractToDirectory(package, fixture.InstallRoot);
@@ -40,10 +41,14 @@ public sealed class ComponentFreshInstallAcceptanceTests
             Assert.True(launched.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
             appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
+            stage = "WaitingForOwnerHealth";
+            await WaitForHealthAsync(publicPort);
+            stage = "WaitingForUiReadiness";
             var ui = await WebViewReadinessProbe.WaitForDashboardAsync(debugPort,
                 TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
             Assert.False(appProcess.HasExited);
 
+            stage = "SendingFakeRequest";
             await using var provider = new FakeLlmProvider();
             await provider.StartAsync();
             var request = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
@@ -66,6 +71,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
             {
                 ["state"] = "Failed",
+                ["stage"] = stage,
                 ["error"] = ex.ToString(),
                 ["appProcessId"] = appProcess?.Id,
                 ["appRunning"] = appProcess is { HasExited: false },

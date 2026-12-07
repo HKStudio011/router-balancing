@@ -27,23 +27,35 @@ internal static class WebViewReadinessProbe
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(timeout);
         var token = timeoutSource.Token;
-        while (true)
+        Exception? lastError = null;
+        string? lastBody = null;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            try
+            while (true)
             {
-                var pageWebSocketUrl = await GetPageWebSocketUrlAsync(debugPort, token);
-                var bodyText = await EvaluateAsync(pageWebSocketUrl,
-                    "document.body ? document.body.innerText : ''", token);
-                if (IsDashboardReady(bodyText))
-                    return new WebViewReadinessResult(bodyText, pageWebSocketUrl);
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var pageWebSocketUrl = await GetPageWebSocketUrlAsync(debugPort, token);
+                    lastBody = await EvaluateAsync(pageWebSocketUrl,
+                        "document.body ? document.body.innerText : ''", token);
+                    if (IsDashboardReady(lastBody))
+                        return new WebViewReadinessResult(lastBody, pageWebSocketUrl);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or WebSocketException
+                    or JsonException or InvalidOperationException or TaskCanceledException)
+                {
+                    lastError = ex;
+                    // WebView/CDP chưa sẵn sàng; chỉ retry tới deadline chung.
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(200), token);
             }
-            catch (Exception ex) when (ex is HttpRequestException or WebSocketException
-                or JsonException or InvalidOperationException or TaskCanceledException)
-            {
-                // WebView/CDP chưa sẵn sàng; chỉ retry tới deadline chung.
-            }
-            await Task.Delay(TimeSpan.FromMilliseconds(200), token);
+        }
+        catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Dashboard was not ready within {timeout}. Last error: {lastError?.Message}. Last body: {lastBody}",
+                lastError);
         }
     }
 

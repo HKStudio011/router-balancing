@@ -72,6 +72,18 @@ public sealed class WebViewReadinessProbeTests
         Assert.Equal("Dashboard\nStatus\nRunning", result.BodyText);
     }
 
+    [Fact]
+    public async Task WaitForDashboardAsync_TimeoutIncludesLastBody()
+    {
+        using var server = new FakeCdpServer("Dashboard\nStatus\nStopped");
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+            WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
+                TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken));
+
+        Assert.Contains("Dashboard\nStatus\nStopped", error.Message);
+    }
+
     private static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
