@@ -8,7 +8,7 @@
 
 - [X] T001 Tạo branch `feat/component-aware-update` và ghi approved `spec.md`/`plan.md`/`tasks.md` làm nguồn sự thật.
 - [X] T002 [P] Tạo isolated component-update fixture trong `router balancing test/Update/`: temporary install/state/AppData, exact PID cleanup, released-binary resolver và evidence artifacts; cấm production paths/quota. Focused 4/4; full suite 1834/0/20.
-- [ ] T003 [P] Tạo interactive UI-readiness harness chứng minh được App vượt loading và fake request hoàn tất trên Windows desktop/VM; không thay bằng process health.
+- [X] T003 [P] Tạo interactive UI-readiness harness chứng minh được App vượt loading và fake request hoàn tất trên Windows desktop/VM; không thay bằng process health. CDP/WebSocket + localized DOM oracle 7/7; full suite 1841/0/20.
 - [ ] T004 [P] Tạo fake HTTP provider/HTTP client fixture có prompt/response markers, method/path/count capture và dataset readers để assert đúng nội dung một lần.
 
 ## Phase 2: Baseline RED và foundational contracts
@@ -53,30 +53,32 @@
 
 **Checkpoint:** App-only, Keeper-only, Owner-only và combined success/failure matrix đều có artifacts.
 
-## Phase 6: User Story 3 — Migration từ released `v1.12.4`
+## Phase 6: User Story 3 — Package updater và migration từ released `v1.12.4`
 
 - [ ] T027 [US3] Implement previous-release precheck trước App cũ thoát; thiếu previous ZIP/signature thì không update.
-- [ ] T028 [US3] Implement migration guard success path trong `src/RouterBalancing.LegacyMigrationBootstrap/`: start/check App mới và chỉ commit sau readiness.
-- [ ] T029 [US3] Implement pre-copy failure path: start lại App hiện tại, không tải previous package khi chưa thay đổi install root.
-- [ ] T030 [US3] Implement post-copy/startup rollback: tải previous-tag, verify, xóa failed manifest, restore `v1.12.4` và chứng minh UI/request/settings/dataset.
-- [ ] T031 [US3] Implement guard cleanup theo T010; chứng minh next start không chạy lại migration loop và không còn guard/staging state ngoài contract.
-- [ ] T032 [US3] Verify offline/missing-previous/invalid-signature luôn trả `RecoveryRequired`, không giả `RolledBack` và không xóa evidence.
+- [ ] T028 [US3] Implement package updater supervisor: verify signature/manifest/hash trước khi extract, chạy included updater từ staging và không dùng installed/shadow updater cho các update từ runtime mới.
+- [ ] T029 [US3] Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced included-updater crash được supervisor phát hiện và gọi previous-release recovery.
+- [ ] T030 [US3] Implement migration guard success path trong `src/RouterBalancing.LegacyMigrationBootstrap/`: start/check App mới và chỉ commit sau readiness.
+- [ ] T031 [US3] Implement pre-copy failure path: start lại App hiện tại, không tải previous package khi chưa thay đổi install root.
+- [ ] T032 [US3] Implement post-copy/startup rollback: tải previous-tag, verify, xóa failed manifest, restore `v1.12.4` và chứng minh UI/request/settings/dataset.
+- [ ] T033 [US3] Implement guard cleanup theo T010; chứng minh next start không chạy lại migration loop và không còn guard/staging state ngoài contract.
+- [ ] T034 [US3] Verify offline/missing-previous/invalid-signature luôn trả `RecoveryRequired`, không giả `RolledBack` và không xóa evidence.
 
-**Checkpoint:** Migration success và rollback thật đều đạt trên released binaries.
+**Checkpoint:** Migration success, rollback thật và updater self-update đều đạt trên released binaries.
 
 ## Phase 7: User Story 5 — Progress và cleanup hoàn chỉnh
 
-- [ ] T033 [US5] Nối progress reporter vào mọi updater/guard phase; App cũ thoát vẫn thấy download/drain/component updates/startup/readiness/rollback và terminal outcome.
-- [ ] T034 [US5] Chứng minh cleanup sau success/failure/rollback: xóa staging/candidate/shadow/failed manifest, giữ DB/settings/dataset và không còn candidate process.
-- [ ] T035 [US5] Audit logs/outcomes không chứa API key, capability, private signing material hoặc prompt/response body; thêm redaction tests cho diagnostics mới.
+- [ ] T035 [US5] Nối progress reporter vào mọi updater/guard/supervisor phase; App cũ thoát vẫn thấy download/drain/component updates/startup/readiness/rollback và terminal outcome.
+- [ ] T036 [US5] Chứng minh cleanup sau success/failure/rollback: xóa staging/candidate/shadow/failed manifest, giữ DB/settings/dataset và không còn candidate process.
+- [ ] T037 [US5] Audit logs/outcomes không chứa API key, capability, private signing material hoặc prompt/response body; thêm redaction tests cho diagnostics mới.
 
 ## Phase 8: Full verification, review và convergence
 
-- [ ] T036 Chạy full acceptance trên clean runner/Windows VM bằng standard user: fresh, App-only, Keeper-only, Owner-only, combined, migration và forced failures; mọi scenario `failed: 0`, `skipped: 0` và đủ artifacts.
-- [ ] T037 Chạy full .NET serial suite và Windows Release build; ghi counts/warnings/FileVersion/package size vào `specs/003-component-aware-update/verification.md`.
-- [ ] T038 Chạy OCR Delegate review cho manifest/updater/guard/recovery/process cleanup; sửa Critical/Important bằng TDD và rerun affected acceptance.
-- [ ] T039 Đánh giá phạm vi `security-audit` cho previous-release download, signature/path/process handling; chỉ chạy full workflow nếu yêu cầu bảo mật biện minh và sửa findings bằng TDD.
-- [ ] T040 Chạy `/speckit.analyze` và `/speckit.converge`; cập nhật verification/limitations và chỉ sau đó xin quyết định release riêng, không tự promote latest.
+- [ ] T038 Chạy full acceptance trên clean runner/Windows VM bằng standard user: fresh, App-only, Keeper-only, Owner-only, combined, migration, updater self-update và forced failures; mọi scenario `failed: 0`, `skipped: 0` và đủ artifacts.
+- [ ] T039 Chạy full .NET serial suite và Windows Release build; ghi counts/warnings/FileVersion/package size vào `specs/003-component-aware-update/verification.md`.
+- [ ] T040 Chạy OCR Delegate review cho manifest/updater/supervisor/guard/recovery/process cleanup; sửa Critical/Important bằng TDD và rerun affected acceptance.
+- [ ] T041 Đánh giá phạm vi `security-audit` cho previous-release download, signature/path/process handling; chỉ chạy full workflow nếu yêu cầu bảo mật biện minh và sửa findings bằng TDD.
+- [ ] T042 Chạy `/speckit.analyze` và `/speckit.converge`; cập nhật verification/limitations và chỉ sau đó xin quyết định release riêng, không tự promote latest.
 
 ## Dependencies & Execution Order
 
@@ -84,8 +86,8 @@
 2. T018–T020 compatibility phải đạt trước component update mở rộng.
 3. T021/T022 có thể theo App/Keeper tracks nhưng phải hội tụ T024–T026 trước combined acceptance.
 4. Owner T023 phải đạt trước combined T024 và migration matrix cuối.
-5. Guard cleanup spike T010 là blocker cho T028–T031; nếu thất bại, dừng implementation và quay lại quyết định thiết kế.
-6. T036–T040 chỉ sau khi mọi story checkpoint có evidence; release là quyết định riêng của người dùng.
+5. Guard cleanup spike T010 là blocker cho T030–T033; package updater T028–T029 cũng phải chứng minh supervisor trước khi bỏ installed/shadow updater.
+6. T038–T042 chỉ sau khi mọi story checkpoint có evidence; release là quyết định riêng của người dùng.
 
 ## Parallel Opportunities
 

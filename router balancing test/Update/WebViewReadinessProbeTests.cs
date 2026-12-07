@@ -1,0 +1,144 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+
+namespace router_balancing_test.Update;
+
+public sealed class WebViewReadinessProbeTests
+{
+    [Theory]
+    [InlineData("Dashboard\nStatus\nRunning\nhttp://127.0.0.1:5280/v1")]
+    [InlineData("Bảng điều khiển\nTrạng thái\nĐang chạy\nhttp://127.0.0.1:5280/v1")]
+    public void IsDashboardReady_AcceptsReadyLocalizedDashboard(string bodyText)
+    {
+        Assert.True(WebViewReadinessProbe.IsDashboardReady(bodyText));
+    }
+
+    [Theory]
+    [InlineData("Loading...")]
+    [InlineData("Dashboard\nStatus\nStopped")]
+    [InlineData("Bảng điều khiển\nTrạng thái\nĐã dừng")]
+    public void IsDashboardReady_RejectsLoadingOrStoppedDashboard(string bodyText)
+    {
+        Assert.False(WebViewReadinessProbe.IsDashboardReady(bodyText));
+    }
+
+    [Fact]
+    public void ConfigureForProcessStart_PreservesExistingWebViewArguments()
+    {
+        var start = new System.Diagnostics.ProcessStartInfo();
+        start.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-features=msSmartScreen";
+
+        WebViewReadinessProbe.ConfigureForProcessStart(start, 54321);
+
+        Assert.Equal("--disable-features=msSmartScreen --remote-debugging-port=54321",
+            start.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]);
+    }
+
+    [Fact]
+    public async Task WaitForDashboardAsync_ReadsDomThroughDevToolsProtocol()
+    {
+        using var server = new FakeCdpServer("Dashboard\nStatus\nRunning");
+
+        var result = await WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal("Dashboard\nStatus\nRunning", result.BodyText);
+        Assert.Equal(server.WebSocketDebuggerUrl, result.PageWebSocketUrl);
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private sealed class FakeCdpServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly string _bodyText;
+        private readonly Task _serveTask;
+
+        public FakeCdpServer(string bodyText)
+        {
+            _bodyText = bodyText;
+            Port = FreePort();
+            WebSocketDebuggerUrl = $"ws://127.0.0.1:{Port}/devtools/page/1";
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            _listener.Start();
+            _serveTask = Task.Run(ServeAsync);
+        }
+
+        public int Port { get; }
+        public string WebSocketDebuggerUrl { get; }
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (_listener.IsListening)
+                {
+                    var context = await _listener.GetContextAsync();
+                    if (context.Request.Url?.AbsolutePath == "/json/list")
+                    {
+                        var payload = JsonSerializer.SerializeToUtf8Bytes(new[]
+                        {
+                            new { type = "page", webSocketDebuggerUrl = WebSocketDebuggerUrl },
+                        });
+                        context.Response.ContentType = "application/json";
+                        await context.Response.OutputStream.WriteAsync(payload);
+                        context.Response.Close();
+                        continue;
+                    }
+                    if (context.Request.IsWebSocketRequest)
+                    {
+                        var webSocket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+                        var request = await ReceiveTextAsync(webSocket);
+                        var id = JsonDocument.Parse(request).RootElement.GetProperty("id").GetInt32();
+                        var response = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            id,
+                            result = new
+                            {
+                                result = new { type = "string", value = _bodyText },
+                            },
+                        });
+                        await webSocket.SendAsync(response, WebSocketMessageType.Text, true, CancellationToken.None);
+                        await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
+            {
+                // Test server stopped by Dispose after the probe completed.
+            }
+        }
+
+        private static async Task<string> ReceiveTextAsync(WebSocket webSocket)
+        {
+            using var content = new MemoryStream();
+            var buffer = new byte[4096];
+            while (true)
+            {
+                var result = await webSocket.ReceiveAsync(buffer, CancellationToken.None);
+                content.Write(buffer, 0, result.Count);
+                if (result.EndOfMessage) break;
+            }
+            return Encoding.UTF8.GetString(content.ToArray());
+        }
+
+        public void Dispose()
+        {
+            _ = _serveTask.Wait(TimeSpan.FromSeconds(1));
+            _listener.Stop();
+            _listener.Close();
+            try { _serveTask.GetAwaiter().GetResult(); }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { }
+        }
+    }
+}
