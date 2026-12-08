@@ -1,0 +1,138 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$TestDll,
+    [Parameter(Mandatory)][string]$Filter,
+    [Parameter(Mandatory)][string]$EvidenceRoot,
+    [Parameter(Mandatory)][pscredential]$Credential,
+    [Parameter(Mandatory)][string]$WorkingDirectory,
+    [Parameter(Mandatory)][string]$Scenario
+)
+
+$ErrorActionPreference = "Stop"
+$stage = "Initialize"
+$username = $Credential.UserName
+$fullUsername = "${env:COMPUTERNAME}\$username"
+$password = $Credential.GetNetworkCredential().Password
+if ([string]::IsNullOrWhiteSpace($password)) { throw "An interactive credential is required." }
+$taskName = "RB-Acceptance-$Scenario-" + [Guid]::NewGuid().ToString("N")
+$rdpFile = Join-Path $env:RUNNER_TEMP ($taskName + ".rdp")
+$destination = Join-Path $EvidenceRoot $Scenario
+New-Item -ItemType Directory -Path $destination -Force | Out-Null
+$diagnostics = Join-Path $destination "interactive-session.log"
+$terminalServerKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
+$previousDeny = (Get-ItemProperty -Path $terminalServerKey -Name fDenyTSConnections).fDenyTSConnections
+$groupChanged = $false
+$taskCreated = $false
+$credentialCreated = $false
+$rdpProcess = $null
+$sessionId = $null
+$exitCode = 1
+$firewallRules = @()
+$acceptedScenario = $Scenario -match '^[A-Za-z0-9._-]+$'
+if (-not $acceptedScenario) { throw "Invalid acceptance scenario." }
+
+function Get-AcceptanceSession {
+    $lines = & qwinsta 2>$null
+    foreach ($line in $lines) {
+        if ($line -notmatch [regex]::Escape($username) -or $line -notmatch 'Active') { continue }
+        $parts = ($line -replace '>', '').Trim() -split '\s+'
+        $id = $parts | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1
+        if ($id) { return [pscustomobject]@{ Id = [int]$id; Line = $line } }
+    }
+    return $null
+}
+
+try {
+    $stage = "RemoteDesktopUsers"
+    $members = @(Get-LocalGroupMember -Group "Remote Desktop Users" -ErrorAction SilentlyContinue)
+    if ($members.Name -notcontains $fullUsername) {
+        Add-LocalGroupMember -Group "Remote Desktop Users" -Member $fullUsername
+        $groupChanged = $true
+    }
+
+    $stage = "EnableRdp"
+    Set-ItemProperty -Path $terminalServerKey -Name fDenyTSConnections -Value 0
+    $firewallRules = @(Get-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue |
+        Where-Object { -not $_.Enabled })
+    if ($firewallRules.Count -gt 0) { $firewallRules | Enable-NetFirewallRule }
+
+    $stage = "CreateRdpCredential"
+    & cmdkey /generic:TERMSRV/localhost /user:$fullUsername /pass:$password | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "cmdkey failed." }
+    $credentialCreated = $true
+    @'
+screen mode id:i:1
+desktopwidth:i:1024
+desktopheight:i:768
+authentication level:i:0
+prompt for credentials:i:0
+negotiate security layer:i:1
+enablecredsspsupport:i:1
+'@ | Set-Content -LiteralPath $rdpFile -Encoding ascii
+
+    $stage = "StartRdpSession"
+    $rdpProcess = Start-Process -FilePath "mstsc.exe" -ArgumentList @("`"$rdpFile`"") -PassThru
+    $sessionDeadline = [DateTime]::UtcNow.AddSeconds(90)
+    $session = $null
+    while ([DateTime]::UtcNow -lt $sessionDeadline) {
+        $session = Get-AcceptanceSession
+        if ($session) { break }
+        if ($rdpProcess.HasExited) { throw "mstsc exited with code $($rdpProcess.ExitCode)." }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $session) {
+        & qwinsta 2>$null | Out-File -LiteralPath $diagnostics -Encoding utf8
+        throw "No interactive session appeared within 90 seconds."
+    }
+    $sessionId = $session.Id
+    $session.Line | Out-File -LiteralPath $diagnostics -Encoding utf8
+
+    $stage = "CreateInteractiveTask"
+    $script = Join-Path $WorkingDirectory "scripts/Invoke-UnelevatedAcceptance.ps1"
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -TestDll `"$TestDll`" " +
+        "-Filter `"$Filter`" -EvidenceRoot `"$EvidenceRoot`" " +
+        "-WorkingDirectory `"$WorkingDirectory`" -Scenario `"$Scenario`" -Interactive"
+    $action = "pwsh.exe $arguments"
+    & schtasks /Create /TN $taskName /TR $action /SC ONCE /ST 00:00 `
+        /RU $fullUsername /RP $password /IT /RL LIMITED /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Interactive task registration failed." }
+    $taskCreated = $true
+    & schtasks /Run /TN $taskName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Interactive task start failed." }
+
+    $stage = "RunInteractiveTask"
+    $taskDeadline = [DateTime]::UtcNow.AddMinutes(30)
+    do {
+        $task = Get-ScheduledTask -TaskName $taskName
+        if ($task.State -eq "Ready") { break }
+        Start-Sleep -Seconds 5
+    } while ([DateTime]::UtcNow -lt $taskDeadline)
+    if ($task.State -ne "Ready") { throw "Interactive task did not finish within 30 minutes." }
+    $result = Get-ScheduledTaskInfo -TaskName $taskName
+    $exitCode = $result.LastTaskResult
+}
+catch {
+    "Stage=$stage`n$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+    Write-Error "Interactive acceptance failed at $stage. See $diagnostics"
+}
+finally {
+    if ($taskCreated) { & schtasks /Delete /TN $taskName /F | Out-Null }
+    if ($sessionId) { & logoff $sessionId 2>$null }
+    if ($rdpProcess) {
+        try {
+            if (-not $rdpProcess.HasExited) { $rdpProcess.Kill() }
+            $rdpProcess.WaitForExit(10000)
+        }
+        catch { }
+        $rdpProcess.Dispose()
+    }
+    if ($credentialCreated) { & cmdkey /delete:TERMSRV/localhost | Out-Null }
+    if (Test-Path -LiteralPath $rdpFile) { Remove-Item -LiteralPath $rdpFile -Force -ErrorAction SilentlyContinue }
+    Set-ItemProperty -Path $terminalServerKey -Name fDenyTSConnections -Value $previousDeny
+    if ($firewallRules.Count -gt 0) { $firewallRules | Disable-NetFirewallRule }
+    if ($groupChanged) {
+        Remove-LocalGroupMember -Group "Remote Desktop Users" -Member $fullUsername -ErrorAction SilentlyContinue
+    }
+}
+
+exit $exitCode

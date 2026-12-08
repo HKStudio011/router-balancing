@@ -147,7 +147,7 @@ jobs:
               -Filter "*V113_SimulatedUpdateThenFakeClient_CompletesHttpRoundTrip" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "simulated-update-request"
             if ($LASTEXITCODE -ne 0) { throw "Simulated update request acceptance failed." }
-            & scripts/Invoke-UnelevatedAcceptance.ps1 `
+            & scripts/Invoke-InteractiveSessionAcceptance.ps1 `
               -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
               -Filter "*FreshExtract_RootEntry_StartsAllAndServesRequest" `
               -EvidenceRoot $evidence -Credential $credential -WorkingDirectory $PWD.Path -Scenario "fresh-install"
