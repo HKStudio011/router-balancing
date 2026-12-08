@@ -44,6 +44,23 @@ function Get-AcceptanceSession([switch]$AnyState) {
     return $null
 }
 
+function Save-InteractiveScreenshot {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+        $path = Join-Path $destination "interactive-session.png"
+        $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
+    catch {
+        "ScreenshotError=$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+    }
+}
+
 try {
     $stage = "RemoteDesktopUsers"
     $members = @(Get-LocalGroupMember -Group "Remote Desktop Users" -ErrorAction SilentlyContinue)
@@ -146,6 +163,7 @@ enablecredsspsupport:i:1
     $exitCode = $result.LastTaskResult
 }
 catch {
+    Save-InteractiveScreenshot
     "Stage=$stage`n$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
     Write-Error "Interactive acceptance failed at $stage. See $diagnostics"
 }
