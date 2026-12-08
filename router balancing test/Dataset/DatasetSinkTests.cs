@@ -1218,6 +1218,51 @@ public class DatasetSinkTests : IDisposable
     }
 
     [Fact]
+    public async Task DisposeAsync_WriterStuck_LogsTimeoutWithoutReportingDrain()
+    {
+        Directory.CreateDirectory(_dir);
+        var normalFile = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        Directory.CreateDirectory(normalFile);
+        var log = new CapturingLog();
+        using var closeEntered = new ManualResetEventSlim();
+        using var allowClose = new ManualResetEventSlim();
+        DatasetSink? sink = null;
+        log.OnError = message =>
+        {
+            if (message.Contains("open daily file", StringComparison.Ordinal))
+            {
+                SetThrowingWriter(sink!);
+            }
+            else if (message.Contains("close file", StringComparison.Ordinal))
+            {
+                closeEntered.Set();
+                allowClose.Wait();
+            }
+        };
+        sink = CreateSink(log);
+        Task? writerTask = null;
+        try
+        {
+            sink.Capture(ChatCapture("req-stuck-writer"));
+            WaitUntil(() => closeEntered.IsSet);
+            writerTask = WriterTask(sink);
+            Assert.NotNull(writerTask);
+
+            await sink.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.False(writerTask.IsCompleted);
+            Assert.Contains(log.Errors, message => message.Contains("dispose", StringComparison.Ordinal));
+            Assert.Equal(0, sink.Stats.RecordsWritten);
+        }
+        finally
+        {
+            allowClose.Set();
+            if (writerTask is not null) await writerTask.WaitAsync(TimeSpan.FromSeconds(10));
+            await sink.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Capture_DisposedSink_CapturesAreNoOps()
     {
         var sink = CreateSink();
@@ -1601,6 +1646,11 @@ public class DatasetSinkTests : IDisposable
         public string? FirstError
         {
             get { lock (_gate) return _errors.Count > 0 ? _errors[0] : null; }
+        }
+
+        public IReadOnlyList<string> Errors
+        {
+            get { lock (_gate) return _errors.ToArray(); }
         }
 
         /// <summary>Rendezvous các race ở đúng boundary log, không thêm API test-only vào production.</summary>

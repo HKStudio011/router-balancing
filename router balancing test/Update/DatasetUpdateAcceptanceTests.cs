@@ -56,11 +56,11 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.Equal("Committed", committed.State);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
+            await StopProcessAsync(committed.AppProcessId!.Value);
             await WaitForHealthAsync(publicPort);
             var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE", clientKey);
 
-            await StopProcessAsync(committed.AppProcessId!.Value);
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
             stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = updatePublicKey;
             stableStart.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
@@ -72,6 +72,9 @@ public sealed class DatasetUpdateAcceptanceTests
             var stableOutcome = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", stableOutcome.State);
             Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
+            Assert.True(stableOutcome.AppProcessId > 0);
+            TrackRootProcesses(fixture.Released);
+            await StopProcessAsync(stableOutcome.AppProcessId!.Value);
             await WaitForHealthAsync(publicPort);
             var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART", clientKey);
@@ -88,6 +91,7 @@ public sealed class DatasetUpdateAcceptanceTests
                 ["restartedRequestId"] = restarted.RequestId,
                 ["datasetRecordCount"] = DatasetEvidenceReader.CountRecords(datasetDirectory),
                 ["migrationState"] = committed.State,
+                ["requestsWithAppUiClosed"] = true,
             });
         }
         catch (Exception ex)
