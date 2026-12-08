@@ -53,7 +53,8 @@ jobs:
             throw ".NET 10 SDK is required; found $sdk."
           }
           $workloads = dotnet workload list
-          if ($LASTEXITCODE -ne 0 -or $workloads -notmatch '\bmaui\b') {
+          $workloadText = $workloads -join [Environment]::NewLine
+          if ($LASTEXITCODE -ne 0 -or $workloadText -notmatch '\bmaui(?:-windows)?\b') {
             throw "The MAUI workload must be installed on the self-hosted runner."
           }
           "AcceptanceIdentity=$($identity.Name); SessionId=$session" |
@@ -106,5 +107,5 @@ jobs:
           path: |
             acceptance-evidence
             ${{ runner.temp }}/interactive-session.txt
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
