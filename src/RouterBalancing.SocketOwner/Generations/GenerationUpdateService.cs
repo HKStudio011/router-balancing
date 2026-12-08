@@ -89,7 +89,7 @@ public sealed class GenerationUpdateService(
     /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
     public async Task StopListenerAsync()
     {
-        await processes.RetireAllAsync();
+        await processes.RetireAllAsync(TimeSpan.FromSeconds(30));
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
     }
 
@@ -115,7 +115,7 @@ public sealed class GenerationUpdateService(
             }
             if (handoff.State != HandoffLifecycleState.Committed)
                 throw new InvalidOperationException("Handoff did not reach a committed state.");
-            await processes.RetireAsync(oldId);
+            await processes.RetireAsync(oldId, TimeSpan.FromSeconds(30));
         }
         catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
