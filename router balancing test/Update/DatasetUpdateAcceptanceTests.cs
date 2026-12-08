@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using RouterBalancing.Core.Update;
 using RouterBalancing.LegacyMigrationBootstrap;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
@@ -15,6 +14,8 @@ public sealed class DatasetUpdateAcceptanceTests
             throw new PlatformNotSupportedException("Dataset update acceptance requires Windows.");
         var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_COMPONENT_LEGACY_PACKAGE")
             ?? throw new InvalidOperationException("A legacy update package is required."));
+        var updatePublicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY")
+            ?? throw new InvalidOperationException("The ephemeral update public key is required.");
         using var fixture = new ComponentUpdateFixture();
         var datasetDirectory = Path.Combine(fixture.Root, "dataset");
         // Released v1.12.4 không hỗ trợ data-directory override; persistent DB phải giữ nguyên chỗ này qua update.
@@ -48,7 +49,7 @@ public sealed class DatasetUpdateAcceptanceTests
             await StopProcessAsync(seededLegacy.Id);
 
             var publicPort = FreePort();
-            var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, PackageSignatureVerifier.ReleasePublicKeyBase64,
+            var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, updatePublicKey,
                 legacyBinaries, package, publicPort, copyLegacyToInstall: false);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
@@ -61,7 +62,7 @@ public sealed class DatasetUpdateAcceptanceTests
 
             await StopProcessAsync(committed.AppProcessId!.Value);
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
-            stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
+            stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = updatePublicKey;
             stableStart.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
             using var stable = Process.Start(stableStart)
                 ?? throw new InvalidOperationException("Cannot start stable bootstrapper.");
