@@ -22,7 +22,7 @@ Fresh acceptance phải chứng minh UI thật vượt loading và fake request 
 
 ## Thiết kế
 
-1. Workflow admin tạo standard user như hiện tại. `Invoke-InteractiveSessionAcceptance.ps1` thêm user vào Remote Desktop Users, ghi nhớ và khôi phục `fDenyTSConnections` cùng task/session state.
+1. Workflow admin tạo standard user như hiện tại. `Invoke-InteractiveSessionAcceptance.ps1` cài `RDS-RD-Server` nếu runner chưa có role (không auto-reboot; nếu Windows bắt buộc restart thì FAIL và chuyển Windows VM), thêm user vào Remote Desktop Users, ghi nhớ và khôi phục `fDenyTSConnections` cùng task/session state.
 2. `cmdkey /generic:TERMSRV/localhost` giữ credential chỉ trong runner. Một `.rdp` file không chứa password dùng `authentication level:i:0`, CredSSP và kích thước desktop tối thiểu. `mstsc` được start theo exact PID; RDP session phải xuất hiện trong `qwinsta` trong deadline.
 3. Scheduled task `/IT`, `/RL LIMITED` chạy `Invoke-UnelevatedAcceptance.ps1 -Interactive` trong session vừa tạo. Chế độ này chạy test trực tiếp trong current interactive user, không lồng thêm credential process start.
 4. Test hiện tại giữ nguyên Owner `/health`, real WebView CDP/DOM readiness và fake request. Không tăng timeout để che lỗi.

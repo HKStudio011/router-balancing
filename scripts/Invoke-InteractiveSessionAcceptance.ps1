@@ -92,6 +92,15 @@ function Write-InteractiveEventDiagnostics {
 }
 
 try {
+    $stage = "InstallRdpSessionHost"
+    $sessionHost = Get-WindowsFeature -Name RDS-RD-Server
+    if (-not $sessionHost.Installed) {
+        $installation = Install-WindowsFeature -Name RDS-RD-Server -IncludeManagementTools
+        if ($installation.RestartNeeded) {
+            throw "RD Session Host installation requires a restart; use an interactive Windows VM instead."
+        }
+    }
+
     $stage = "RemoteDesktopUsers"
     $members = @(Get-LocalGroupMember -Group "Remote Desktop Users" -ErrorAction SilentlyContinue)
     if ($members.Name -notcontains $fullUsername) {
