@@ -61,6 +61,36 @@ function Save-InteractiveScreenshot {
     }
 }
 
+function Write-InteractiveEventDiagnostics {
+    if ($rdpProcess) {
+        "MstscExited=$($rdpProcess.HasExited)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+        if ($rdpProcess.HasExited) { "MstscExitCode=$($rdpProcess.ExitCode)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8 }
+    }
+    $channels = @(
+        "Microsoft-Windows-TerminalServices-RDPClient/Operational",
+        "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational",
+        "Microsoft-Windows-RemoteDesktopServices-RdpCoreTS/Operational")
+    foreach ($channel in $channels) {
+        try {
+            "Channel=$channel" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+            Get-WinEvent -LogName $channel -MaxEvents 15 -ErrorAction Stop |
+                Select-Object TimeCreated,Id,LevelDisplayName,Message |
+                Format-List | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+        }
+        catch {
+            "ChannelError=$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+        }
+    }
+    try {
+        Get-WinEvent -FilterHashtable @{ LogName = "Security"; Id = 4625; StartTime = [DateTime]::Now.AddMinutes(-10) } -ErrorAction Stop |
+            Select-Object -First 10 TimeCreated,Id,Message |
+            Format-List | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+    }
+    catch {
+        "SecurityLogError=$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
+    }
+}
+
 try {
     $stage = "RemoteDesktopUsers"
     $members = @(Get-LocalGroupMember -Group "Remote Desktop Users" -ErrorAction SilentlyContinue)
@@ -164,6 +194,7 @@ enablecredsspsupport:i:1
 }
 catch {
     Save-InteractiveScreenshot
+    Write-InteractiveEventDiagnostics
     "Stage=$stage`n$($_.Exception.Message)" | Out-File -LiteralPath $diagnostics -Append -Encoding utf8
     Write-Error "Interactive acceptance failed at $stage. See $diagnostics"
 }
