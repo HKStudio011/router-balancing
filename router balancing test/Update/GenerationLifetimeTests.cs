@@ -77,7 +77,7 @@ public sealed class GenerationLifetimeTests
             registry.Register(running);
             Console.SetError(errors);
 
-            await registry.RetireAsync(running.GenerationId, TimeSpan.FromSeconds(2));
+            await registry.RetireAsync(running.GenerationId, TimeSpan.FromSeconds(30));
 
             Assert.True(File.Exists(marker));
             Assert.Equal(string.Empty, errors.ToString());

@@ -148,15 +148,17 @@ static async Task<int> RunLegacyMigration(string[] args)
         await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
         {
             var ownerExe = Required("--owner-exe");
-            owner = Process.Start(new ProcessStartInfo
+            var ownerStart = new ProcessStartInfo
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
-                Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
-            });
+            };
+            LegacyMigrationProcessEnvironment.Configure(ownerStart, stateDirectory,
+                Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"));
+            owner = Process.Start(ownerStart);
             if (owner is null) throw new InvalidOperationException("Socket Owner could not be started.");
             ownerOutput = new OwnerOutputBuffer(owner);
             var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
@@ -209,13 +211,18 @@ static async Task<int> RunLegacyMigration(string[] args)
                             LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
                         }
                     },
-                    () => Process.Start(new ProcessStartInfo
+                    () =>
                     {
-                        FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
-                        WorkingDirectory = legacyDirectory,
-                        UseShellExecute = false,
-                        Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
-                    }));
+                        var legacyStart = new ProcessStartInfo
+                        {
+                            FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
+                            WorkingDirectory = legacyDirectory,
+                            UseShellExecute = false,
+                        };
+                        LegacyMigrationProcessEnvironment.Configure(legacyStart, stateDirectory,
+                            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"));
+                        Process.Start(legacyStart);
+                    });
             }
             catch (Exception ex)
             {
