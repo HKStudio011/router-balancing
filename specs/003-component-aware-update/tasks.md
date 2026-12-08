@@ -30,7 +30,7 @@
 - [X] T014 [US1] Implement `scripts/publish-component-package.ps1`: một package, đủ root/dependency entry points, không outer+nested+LegacyBackup; thêm package smoke tests. RED missing script → GREEN 2/2; full suite 1862/0/23.
 - [X] T015 [US1] Implement start/attach dependency resolver trong `router-balancing/Services/OwnerControlClientFactory.cs` và Owner/Keeper launch path; fresh state không cần `owner-launch.json`. Current payload inspector/root resolver focused xanh; legacy-hop regression xanh; full suite 1869/0/23.
 - [X] T016 [US1] Tách persistent data và runtime role/epoch/named-pipe state; invalid runtime không chặn khởi động, persistent failure có actionable error thay vì loading vô hạn. Runtime override, malformed role recovery và legacy compatibility focused xanh; full suite 1869/0/23.
-- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset.
+- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset. Interactive harness theo `interactive-acceptance.md`: RDP loopback + scheduled task `/IT`, `/RL LIMITED`, logoff/khôi phục settings; không fallback credential-only.
 
 **Checkpoint:** Chưa đạt T017 thì dừng, không làm selective updater.
 

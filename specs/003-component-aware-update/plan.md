@@ -105,7 +105,7 @@ router balancing test/
 
 - Tạo isolated acceptance fixture với fake provider, real prompt/response assertions và process/file evidence.
 - Viết RED cho fresh-extract startup, App-only backend lifetime, dataset sau update/restart, Start with Windows và forced startup failure.
-- Chứng minh interactive UI readiness trên môi trường acceptance; nếu runner không có desktop, dùng Windows VM tương tác thay vì hạ tiêu chí xuống process health.
+- Chứng minh interactive UI readiness trên môi trường acceptance; trên ephemeral runner dùng RDP loopback theo `interactive-acceptance.md` để tạo standard-user session và scheduled task `/IT`, `/RL LIMITED`, hoặc dùng Windows VM tương tác. Không hạ tiêu chí xuống process health hoặc chấp nhận credential-only process cho CDP/DOM evidence.
 - Layout spike cho component manifest, extracted package updater/supervisor và migration guard cleanup: root entry point, App payload, Owner/Keeper paths, cách chạy updater từ staging và cách gỡ guard mà không phá apphost/startup.
 - **Gate:** không implement production change nếu chưa reproduce hoặc chưa có cleanup strategy khả thi.
 

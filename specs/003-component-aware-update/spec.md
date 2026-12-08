@@ -135,7 +135,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-015**: Cleanup phải giới hạn theo manifest/PID; xóa staging/candidate/shadow khi an toàn, không xóa dữ liệu người dùng hoặc broad-kill theo tên process.
 - **FR-016**: Update phải chặn request mới và chờ queued/in-flight về 0 trước khi restart component tương ứng; nếu hủy/timeout thì tiếp tục version cũ, không xóa request.
 - **FR-017**: Logs/outcomes không được chứa API key, capability, private signing material hoặc prompt/response body.
-- **FR-018**: Acceptance phải dùng temporary install/state/AppData, standard Windows user và fake provider; không dùng production AppData hoặc real provider quota.
+- **FR-018**: Acceptance phải dùng temporary install/state/AppData, standard Windows user và fake provider; không dùng production AppData hoặc real provider quota. UI scenarios phải chạy trong interactive Windows session thật (RDP loopback `/IT` trên ephemeral runner hoặc Windows VM), không chấp nhận credential-only process làm UI evidence.
 - **FR-019**: Mọi production behavior change phải có failing test trước implementation và passing evidence sau implementation.
 - **FR-020**: Không được release/promote nếu bất kỳ required acceptance nào bị skip, thiếu artifact hoặc chỉ chứng minh process health/fake response.
 - **FR-021**: Package updater phải có supervisor độc lập theo dõi process exit/readiness và gọi recovery khi updater crash; updater không được tự chứng nhận thành công hoặc tự khôi phục chính mình khi không còn chạy được.
