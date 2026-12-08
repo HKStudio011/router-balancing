@@ -37,7 +37,7 @@
 ## Phase 4: User Story 4 — Dataset Export và Start with Windows
 
 - [X] T018 [US4] Implement bounded Dataset writer drain trước Keeper shutdown/retire trong `DatasetSink.cs`/lifecycle; timeout phải log và không giả drain thành công. Dataset writer timeout test chứng minh writer chưa complete khi log `dispose`; GenerationLifetime 4/4; full suite 1878/0/23.
-- [ ] T019 [US4] Chạy Dataset update/restart acceptance: request khi UI đóng, append không overwrite, không duplicate/mất record và giữ enabled/custom path.
+- [X] T019 [US4] Chạy Dataset update/restart acceptance: request khi UI đóng, append không overwrite, không duplicate/mất record và giữ enabled/custom path. Acceptance 48034117551 PASS: ba request ID khác nhau, ba records, `requestsWithAppUiClosed=true`, migration `Committed`.
 - [ ] T020 [US4] Sửa startup entry/registry contract trong `StartupRegistration.cs`/package launcher và chứng minh Windows logon mở App + fake request.
 
 **Checkpoint:** Dataset và Windows-logon phải đạt độc lập trước khi mở rộng component updater.
