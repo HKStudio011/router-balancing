@@ -21,7 +21,9 @@ $appData = Join-Path $profileRoot "appdata"
 $localAppData = Join-Path $profileRoot "localappdata"
 foreach ($directory in @($profileRoot, $tempRoot, $appData, $localAppData)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    & icacls $directory /grant "${env:COMPUTERNAME}\$($Credential.UserName):(OI)(CI)F" /T | Out-Null
+    if (-not $Interactive) {
+        & icacls $directory /grant "${env:COMPUTERNAME}\$($Credential.UserName):(OI)(CI)F" /T | Out-Null
+    }
 }
 $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = (Get-Command dotnet -CommandType Application).Source

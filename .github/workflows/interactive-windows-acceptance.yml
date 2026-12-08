@@ -1,0 +1,108 @@
+name: Interactive Windows Acceptance
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA to test
+        required: true
+        default: feat/component-aware-update
+        type: string
+
+concurrency:
+  group: interactive-windows-acceptance-${{ inputs.ref }}
+  cancel-in-progress: false
+
+env:
+  TEST_PROJECT: router balancing test/router balancing test.csproj
+  TEST_DLL: router balancing test/bin/Debug/net10.0/router balancing test.dll
+  ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
+  ROUTER_BALANCING_ACCEPTANCE_APP_VERSION: '1.13.5.0'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  fresh-interactive-ui:
+    # Manual dispatch only: never execute untrusted fork code on this desktop runner.
+    runs-on: [self-hosted, interactive-ui]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Verify interactive desktop and .NET prerequisites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = Get-Process -Name explorer -ErrorAction SilentlyContinue
+          if ($session -eq 0 -or -not $explorer) {
+            throw "An active interactive desktop is required; SessionId=$session."
+          }
+          quser
+          if ($LASTEXITCODE -ne 0) { throw "Cannot enumerate interactive Windows sessions." }
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -notlike '10.*') {
+            throw ".NET 10 SDK is required; found $sdk."
+          }
+          $workloads = dotnet workload list
+          if ($LASTEXITCODE -ne 0 -or $workloads -notmatch '\bmaui\b') {
+            throw "The MAUI workload must be installed on the self-hosted runner."
+          }
+          "AcceptanceIdentity=$($identity.Name); SessionId=$session" |
+            Out-File -FilePath (Join-Path $env:RUNNER_TEMP "interactive-session.txt") -Encoding utf8
+
+      - name: Publish the fresh component package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outputRoot = Join-Path $PWD "acceptance-package"
+          $published = @(& scripts/publish-generation.ps1 `
+            -ReleaseId "1.13.5-request-acceptance" `
+            -OutputRoot $outputRoot `
+            -Configuration Debug)
+          if ($LASTEXITCODE -ne 0) { throw "Generation publish failed." }
+          $generation = [string]$published[-1]
+          $componentBootstrapper = Join-Path $PWD "acceptance-component-bootstrapper"
+          & dotnet publish "src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj" `
+            -c Debug -r win-x64 --self-contained true -p:SelfContained=true -o $componentBootstrapper
+          if ($LASTEXITCODE -ne 0) { throw "Component launcher publish failed." }
+          $component = & scripts/publish-component-package.ps1 `
+            -ReleaseId "1.13.5-request-acceptance" -OutputRoot (Join-Path $PWD "acceptance-component") `
+            -AppSource (Join-Path $generation "App") -KeeperSource (Join-Path $generation "Keeper") `
+            -OwnerSource (Join-Path $generation "Owner") -BootstrapperSource $componentBootstrapper
+          if ($LASTEXITCODE -ne 0) { throw "Component package publish failed." }
+          $componentPackage = Join-Path $outputRoot "component-package.zip"
+          Compress-Archive -Path "$component/*" -DestinationPath $componentPackage
+          "ROUTER_BALANCING_COMPONENT_PACKAGE=$componentPackage" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build acceptance tests
+        run: dotnet build "${{ env.TEST_PROJECT }}" --nologo
+
+      - name: Run fresh UI acceptance in the active desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $evidence = Join-Path $PWD "acceptance-evidence"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          & scripts/Invoke-UnelevatedAcceptance.ps1 `
+            -TestDll (Join-Path $PWD "${{ env.TEST_DLL }}") `
+            -Filter "*FreshExtract_RootEntry_StartsAllAndServesRequest" `
+            -EvidenceRoot $evidence -WorkingDirectory $PWD.Path -Scenario "fresh-install" -Interactive
+          if ($LASTEXITCODE -ne 0) { throw "Fresh interactive acceptance failed." }
+
+      - name: Upload interactive evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: interactive-windows-acceptance-${{ github.run_id }}
+          path: |
+            acceptance-evidence
+            ${{ runner.temp }}/interactive-session.txt
+          if-no-files-found: error
+          retention-days: 14
