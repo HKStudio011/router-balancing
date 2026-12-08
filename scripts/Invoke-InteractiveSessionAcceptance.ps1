@@ -25,16 +25,18 @@ $groupChanged = $false
 $taskCreated = $false
 $credentialCreated = $false
 $rdpProcess = $null
+$sessionProcess = $null
 $sessionId = $null
 $exitCode = 1
 $firewallRules = @()
 $acceptedScenario = $Scenario -match '^[A-Za-z0-9._-]+$'
 if (-not $acceptedScenario) { throw "Invalid acceptance scenario." }
 
-function Get-AcceptanceSession {
+function Get-AcceptanceSession([switch]$AnyState) {
     $lines = & qwinsta 2>$null
     foreach ($line in $lines) {
-        if ($line -notmatch [regex]::Escape($username) -or $line -notmatch 'Active') { continue }
+        if ($line -notmatch [regex]::Escape($username)) { continue }
+        if (-not $AnyState -and $line -notmatch 'Active') { continue }
         $parts = ($line -replace '>', '').Trim() -split '\s+'
         $id = $parts | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1
         if ($id) { return [pscustomobject]@{ Id = [int]$id; Line = $line } }
@@ -77,12 +79,44 @@ enablecredsspsupport:i:1
     while ([DateTime]::UtcNow -lt $sessionDeadline) {
         $session = Get-AcceptanceSession
         if ($session) { break }
-        if ($rdpProcess.HasExited) { throw "mstsc exited with code $($rdpProcess.ExitCode)." }
+        if ($rdpProcess.HasExited) { break }
         Start-Sleep -Seconds 2
     }
     if (-not $session) {
+        $stage = "AttachConsoleSession"
+        $sessionStart = [Diagnostics.ProcessStartInfo]::new()
+        $sessionStart.FileName = "pwsh.exe"
+        $sessionStart.UseShellExecute = $false
+        $sessionStart.UserName = $username
+        $sessionStart.Password = $Credential.Password
+        $sessionStart.Domain = $env:COMPUTERNAME
+        $sessionStart.LoadUserProfile = $true
+        $sessionStart.ArgumentList.Add("-NoProfile")
+        $sessionStart.ArgumentList.Add("-Command")
+        $sessionStart.ArgumentList.Add("Start-Sleep -Seconds 1800")
+        $sessionProcess = [Diagnostics.Process]::Start($sessionStart)
+        $sessionDeadline = [DateTime]::UtcNow.AddSeconds(45)
+        while ([DateTime]::UtcNow -lt $sessionDeadline) {
+            $session = Get-AcceptanceSession -AnyState
+            if ($session) { break }
+            if ($sessionProcess.HasExited) { throw "Console session helper exited with code $($sessionProcess.ExitCode)." }
+            Start-Sleep -Seconds 2
+        }
+        if ($session) {
+            & tscon $session.Id /dest:console
+            if ($LASTEXITCODE -ne 0) { throw "tscon failed with exit code $LASTEXITCODE." }
+            $session = $null
+            $sessionDeadline = [DateTime]::UtcNow.AddSeconds(30)
+            while ([DateTime]::UtcNow -lt $sessionDeadline) {
+                $session = Get-AcceptanceSession
+                if ($session) { break }
+                Start-Sleep -Seconds 1
+            }
+        }
+    }
+    if (-not $session) {
         & qwinsta 2>$null | Out-File -LiteralPath $diagnostics -Encoding utf8
-        throw "No interactive session appeared within 90 seconds."
+        throw "No interactive session appeared after RDP and console attach."
     }
     $sessionId = $session.Id
     $session.Line | Out-File -LiteralPath $diagnostics -Encoding utf8
@@ -118,6 +152,14 @@ catch {
 finally {
     if ($taskCreated) { & schtasks /Delete /TN $taskName /F | Out-Null }
     if ($sessionId) { & logoff $sessionId 2>$null }
+    if ($sessionProcess) {
+        try {
+            if (-not $sessionProcess.HasExited) { $sessionProcess.Kill() }
+            $sessionProcess.WaitForExit(10000)
+        }
+        catch { }
+        $sessionProcess.Dispose()
+    }
     if ($rdpProcess) {
         try {
             if (-not $rdpProcess.HasExited) { $rdpProcess.Kill() }
