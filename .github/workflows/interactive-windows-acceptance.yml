@@ -4,6 +4,8 @@ permissions:
   contents: read
 
 on:
+  push:
+    branches: [ feat/component-aware-update ]
   workflow_dispatch:
     inputs:
       ref:
@@ -26,7 +28,7 @@ env:
 
 jobs:
   fresh-interactive-ui:
-    # Manual dispatch only: never execute untrusted fork code on this desktop runner.
+    # Only this repository's dedicated branch or manual dispatch: never run fork code on this desktop.
     runs-on: [self-hosted, interactive-ui]
     timeout-minutes: 60
     steps:
