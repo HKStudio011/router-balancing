@@ -572,7 +572,13 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         AddArguments(start, "--zip", zip, "--pid", "99999999", "--app-dir", fixture.InstallRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start legacy updater.");
         fixture.Track(process);
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        var output = await stdout;
+        var error = await stderr;
+        File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-direct.log"),
+            $"ExitCode={process.ExitCode}\nSTDOUT\n{output}\nSTDERR\n{error}");
         return process.ExitCode;
     }
 
