@@ -190,6 +190,8 @@ public sealed class GenerationalRequestAcceptanceTests
         {
             Assert.True(PackageSignatureVerifier.Verify(package, package + ".sig", publicKey),
                 "The simulated update package signature is invalid.");
+            var packageLength = new FileInfo(package).Length;
+            var packageSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package))).ToLowerInvariant();
             var port = FreePort();
             var legacy = await LegacyReleasedFixture.EnsureReleasedV1124Async();
             var updaterExit = await RunLegacyUpdaterAsync(fixture, publicKey, legacy, package, port);
@@ -244,8 +246,8 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["upstreamPath"] = request.UpstreamPath,
                 ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
                 ["upstreamModel"] = request.UpstreamModel,
-                ["packageLength"] = new FileInfo(package).Length,
-                ["packageSha256"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package))).ToLowerInvariant(),
+                ["packageLength"] = packageLength,
+                ["packageSha256"] = packageSha256,
             });
         }
         catch (Exception ex)
