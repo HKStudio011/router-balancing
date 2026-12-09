@@ -36,3 +36,11 @@ Fresh acceptance phải chứng minh UI thật vượt loading và fake request 
 - Evidence cần đủ để phân biệt RDP handshake failure, task start failure và UI failure mà không lộ password.
 
 Sau khi thiết kế này được duyệt, implementation sẽ cập nhật `spec.md`/`plan.md`/`tasks.md` hiện có, không tạo plan song song.
+
+## Evidence 2026-12-08 — one-time self-hosted desktop
+
+- Người dùng cho phép đăng ký `DESKTOP-MSI` làm self-hosted runner **chỉ một lần**, không service/auto-start và không mở firewall/RDP. Runner chạy trong Console session 1 với interactive Explorer; production `v1.12.4` không bị đóng hay thay đổi.
+- Run `48052823208` vượt prerequisite, publish/build, khởi động thành công root App/Owner/Keeper và mở được WebView CDP. UI vẫn `Loading...` sau 60 giây tại `WaitingForUiReadiness`, nên T017 **không đạt**; chưa tới fake request.
+- Artifact `interactive-windows-acceptance-48052823208` chứng minh `appRunning=true`, migration `Committed`, CDP page target tồn tại và `last body=Loading...`. Artifact chưa thu console exception/network failure nên chưa đủ căn cứ để sửa production.
+- Sau run, runner process đã dừng, registration trên GitHub đã xóa (`total_count=0`), thư mục runner local đã xóa và workflow self-hosted đã gỡ khỏi branch. Không có runner persistent hoặc inbound access mới.
+- Finding `autostart` của full-project review đã bị rút là false positive: `git show 6120789...` xác nhận attribute này có từ initial MAUI template và không có custom `Blazor.start()` là startup pattern hiện có. Root cause `Loading...` vẫn chưa được chứng minh. Finding 02 về sync-over-async là defect thật và là candidate cần kiểm chứng, không phải kết luận root cause. Chi tiết bản corrected: `.superpowers/review/full-project-2026-12-09/01-ui.md`. Lần acceptance tiếp theo vẫn cần được người dùng cho phép riêng, phải chứng minh Dashboard/request thật và thu console/network/component errors; không tăng timeout hoặc hạ oracle.

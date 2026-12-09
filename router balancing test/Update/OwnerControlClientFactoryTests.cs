@@ -1,5 +1,9 @@
 using System.ComponentModel;
+using System.Reflection;
 using System.Text.Json;
+using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.SocketOwner.ControlPlane;
 using router_balancing.Services;
 
 namespace router_balancing_test.Update;
@@ -74,6 +78,78 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
         using var factory = new OwnerControlClientFactory(_recordPath);
 
         await Assert.ThrowsAsync<InvalidDataException>(() => factory.GetStatusAsync());
+    }
+
+    [Fact]
+    public async Task CancelAsync_WhenCancelled_StopsUnderlyingOperation()
+    {
+        var control = new BlockingControl();
+        using var factory = new OwnerControlClientFactory(_recordPath);
+        typeof(OwnerControlClientFactory).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(factory, control);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            factory.CancelAsync("request-1", cancellation.Token));
+    }
+
+    [Fact]
+    public async Task Reset_WhenOperationInFlight_WaitsBeforeDisposingClient()
+    {
+        var control = new BlockingControl();
+        using var factory = new OwnerControlClientFactory(_recordPath);
+        typeof(OwnerControlClientFactory).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(factory, control);
+
+        var operation = factory.CancelAsync("request-1");
+        await control.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reset = Task.Run(factory.Reset);
+        await Task.Delay(50);
+
+        Assert.NotNull(typeof(OwnerControlClientFactory).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(factory));
+        control.Release();
+        await operation.WaitAsync(TimeSpan.FromSeconds(5));
+        await reset.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(typeof(OwnerControlClientFactory).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(factory));
+    }
+
+    private sealed class BlockingControl : IOwnerControlClient
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Disposed { get; private set; }
+
+        public void Release() => _release.TrySetResult();
+        public void Dispose() => Disposed = true;
+        public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new GenerationStatus());
+        public Task<HandoffSnapshot> GetHandoffAsync() => Task.FromResult(new HandoffSnapshot());
+        public Task RegisterAsync(Guid generationId, string pipeName) => Task.CompletedTask;
+        public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new QueuedList());
+        public Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new QueuedReply());
+        public async Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+            return new CancelResponse { Result = CancelResponse.Types.Result.Cancelled };
+        }
+        public Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority,
+            CancellationToken cancellationToken = default) => Task.FromResult(new SetPriorityResponse());
+        public Task<bool> InvalidateConfigurationAsync(ulong revision, IReadOnlyCollection<string> changedAreas) =>
+            Task.FromResult(true);
+        public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+            IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<KeeperEvent>>([]);
+        public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new Acknowledgement());
+        public Task<Acknowledgement> ShutdownAsync() => Task.FromResult(new Acknowledgement());
+        public Task<Acknowledgement> PrepareHandoffAsync(PrepareHandoffRequest request) =>
+            Task.FromResult(new Acknowledgement());
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);

@@ -26,6 +26,10 @@ public interface IProxyHost : IAsyncDisposable
     /// <summary>Snapshot id+model request còn trong queue — UI bù node trắng khi feed chưa có (spec trace §5.3).</summary>
     IReadOnlyList<QueuedTraceItem> QueuedSnapshot();
 
+    /// <summary>Đọc queue mà không chặn Blazor dispatcher; legacy host có thể dùng implementation sync mặc định.</summary>
+    Task<IReadOnlyList<QueuedTraceItem>> QueuedSnapshotAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(QueuedSnapshot());
+
     /// <summary>
     /// Huỷ request đang chờ trong queue — cùng nguồn sự thật với HTTP cancel endpoint
     /// (spec §5.1). Nút Huỷ trong RequestDetailModal gọi qua bridge này.
@@ -33,6 +37,10 @@ public interface IProxyHost : IAsyncDisposable
     /// <param name="id">Mã request cần huỷ.</param>
     /// <returns>Kết quả; <see cref="RequestCancelResult.NotRunning"/> khi host chưa chạy.</returns>
     RequestCancelResult CancelRequest(string id);
+
+    /// <summary>Huỷ request qua async boundary để UI không phải sync-over-async.</summary>
+    Task<RequestCancelResult> CancelRequestAsync(string id, CancellationToken cancellationToken = default) =>
+        Task.FromResult(CancelRequest(id));
 
     /// <summary>
     /// Đọc info request còn trong queue (model + priority hiện tại) — nguồn sự thật
@@ -44,6 +52,10 @@ public interface IProxyHost : IAsyncDisposable
     /// <returns>Info nếu còn trong queue; ngược lại <see langword="null"/>.</returns>
     QueuedRequestInfo? TryGetQueued(string id);
 
+    /// <summary>Đọc một queued request qua async boundary.</summary>
+    Task<QueuedRequestInfo?> TryGetQueuedAsync(string id, CancellationToken cancellationToken = default) =>
+        Task.FromResult(TryGetQueued(id));
+
     /// <summary>
     /// Đổi priority request đang chờ — bridge qua <c>app.Services</c> cùng pattern
     /// <see cref="CancelRequest"/>; nguồn sự thật là <see cref="IRequestPriorityService"/>.
@@ -53,12 +65,20 @@ public interface IProxyHost : IAsyncDisposable
     /// <returns>Kết quả; <see cref="RequestPriorityResult.NotRunning"/> khi host chưa chạy.</returns>
     RequestPriorityResult SetRequestPriority(string id, RequestPriority priority);
 
+    /// <summary>Đổi priority qua async boundary.</summary>
+    Task<RequestPriorityResult> SetRequestPriorityAsync(string id, RequestPriority priority,
+        CancellationToken cancellationToken = default) => Task.FromResult(SetRequestPriority(id, priority));
+
     /// <summary>
     /// Tổng request đang phục vụ — luồng update hiển thị "còn N request" và poll tới
     /// khi drain xong trước khi ghi snapshot (spec §8).
     /// </summary>
     /// <returns>Số request in-flight; 0 khi host chưa chạy.</returns>
     int GetTotalInFlight();
+
+    /// <summary>Đọc tổng in-flight qua async boundary.</summary>
+    Task<int> GetTotalInFlightAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(GetTotalInFlight());
 
     /// <summary>
     /// Ghi snapshot request chưa dispatch xuống <c>queue-snapshot.json</c> — cầu nối để

@@ -32,6 +32,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
     private readonly IDatasetSink _dataset;
     private readonly DrainGate _drain;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly string _snapshotPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WebApplication? _app;
     private bool _disposed;
@@ -45,7 +46,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
     public ProxyHost(IAppSettingsService settings, ILogService log, IDbContextFactory<RouterBalancingDbContext> db,
         ISecretProtector protector, IClientKeyService clientKeys, IProxyPool pool, ITraceFeed trace,
         IApiMonitorStore monitor, IDatasetSink dataset, IRequestJournalWriter journalWriter, DrainGate drainGate,
-        IProviderQuotaGate quotaGate)
+        IProviderQuotaGate quotaGate, string? snapshotPath = null)
     {
         _settings = settings;
         _log = log;
@@ -58,6 +59,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
         _dataset = dataset;
         _drain = drainGate;
         _quotaGate = quotaGate;
+        _snapshotPath = snapshotPath ?? StoragePathProvider.GetQueueSnapshotPath();
         // eager-create singleton (mirror ITraceFeed) — writer tự subscribe feed trong ctor,
         // không endpoint nào inject IRequestJournalWriter nên resolve tại đây
         _ = journalWriter;
@@ -117,7 +119,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
             // nên không tranh Take; RestoreAsync tự xoá file đã thấy (spec §8). Lỗi đọc file
             // đã được nuốt trong restorer — chỉ lỗi hiếm (đĩa đầy…) mới nổ ra ngoài.
             await app.Services.GetRequiredService<QueueSnapshotRestorer>()
-                .RestoreAsync(StoragePathProvider.GetQueueSnapshotPath(), cancellationToken);
+                .RestoreAsync(_snapshotPath, cancellationToken);
 
             // StartAsync có thể thất bại thật (port bị đánh cắp giữa FindAvailable và
             // Listen, hoặc ct hủy) — nếu không dispose thì service provider/socket rò rỉ
@@ -258,8 +260,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
         try
         {
             var queue = app.Services.GetRequiredService<IRequestQueue>();
-            await QueueSnapshotStore.SaveAsync(queue.Snapshot(),
-                StoragePathProvider.GetQueueSnapshotPath());
+            await QueueSnapshotStore.SaveAsync(queue.Snapshot(), _snapshotPath);
             return true;
         }
         catch (Exception ex)

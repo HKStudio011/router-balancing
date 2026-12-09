@@ -211,7 +211,7 @@
                Không viết `detail is not null &&` ở đây: false-edge của phép test null làm
                Roslyn nghĩ detail MaybeNull ở các dòng sau (CS8602) — detail đã non-null
                trong nhánh else này. *@
-            @if (Proxy.TryGetQueued(detail.Id) is { } queued)
+            @if (_queued is not null)
             {
                 <div class="trace-detail-queue-actions">
                     <span class="trace-detail-priority-label">@L["trace.detail.priority"]</span>
@@ -220,8 +220,8 @@
                         {
                             var p = level;
                             <button type="button"
-                                    class="trace-detail-priority @(p == queued.Priority ? "trace-detail-priority--active" : "")"
-                                    disabled="@(p == queued.Priority)"
+                                    class="trace-detail-priority @(p == _queued.Priority ? "trace-detail-priority--active" : "")"
+                                    disabled="@(p == _queued.Priority)"
                                     @onclick="() => RequestPriorityChange(p)">
                                 @PriorityLabel(p)
                             </button>
@@ -366,6 +366,7 @@
     // guard cho lookup bên dưới.
     private string? _clientLabel;
     private (string RequestId, long KeyId)? _clientResolved;
+    private QueuedRequestInfo? _queued;
 
     /// <summary>
     /// Tra tên client key cho request đang xem (record monitor chỉ lưu id, popup hiển thị tên).
@@ -376,6 +377,7 @@
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {
+        _queued = RequestId is { } queuedId ? await Proxy.TryGetQueuedAsync(queuedId) : null;
         if (RequestId is { } requestId && Store.Find(requestId)?.ClientKeyId is { } keyId)
         {
             // Panel (API Monitor / Live Trace) re-render theo MỖI trace event trong lúc popup
@@ -395,9 +397,9 @@
     }
 
     /// <summary>Mở hộp xác nhận đổi ưu tiên — From lấy từ TryGetQueued tại lúc bấm.</summary>
-    private void RequestPriorityChange(RequestPriority to)
+    private async Task RequestPriorityChange(RequestPriority to)
     {
-        if (RequestId is not { } id || Proxy.TryGetQueued(id) is not { } queued)
+        if (RequestId is not { } id || await Proxy.TryGetQueuedAsync(id) is not { } queued)
             return;
         _confirmPriorityFrom = queued.Priority;
         _confirmPriorityTo = to;
@@ -408,7 +410,7 @@
     /// (đã rời queue giữa lúc mở dialog và lúc xác nhận → toast, bỏ qua),
     /// sau đó gọi bridge <see cref="IProxyHost.SetRequestPriority"/>.
     /// </summary>
-    private void ConfirmPriorityAsync()
+    private async Task ConfirmPriorityAsync()
     {
         var to = _confirmPriorityTo;
         _confirmPriorityFrom = null;
@@ -417,13 +419,13 @@
             return;
 
         // Re-check: request có thể bị dispatch/huỷ bởi nơi khác trong lúc dialog đang mở
-        if (Proxy.TryGetQueued(id) is null)
+        if (await Proxy.TryGetQueuedAsync(id) is null)
         {
             Toast.Show(L["trace.detail.priorityGone"], ToastSeverity.Info);
             return;
         }
 
-        switch (Proxy.SetRequestPriority(id, target))
+        switch (await Proxy.SetRequestPriorityAsync(id, target))
         {
             case RequestPriorityResult.Updated:
                 // Badge Live Trace đổi theo event priority-update G3 — không force render
@@ -448,13 +450,13 @@
     /// đang phục vụ). Map từng kết quả sang toast (spec §5.1). Không force refresh:
     /// endpoint gốc publish H4 Canceled → panel re-render theo feed và nút tự biến.
     /// </summary>
-    private void ConfirmCancelAsync()
+    private async Task ConfirmCancelAsync()
     {
         _confirmCancel = false;
         if (RequestId is not { } id)
             return;
 
-        var result = Proxy.CancelRequest(id);
+        var result = await Proxy.CancelRequestAsync(id);
         switch (result)
         {
             case RequestCancelResult.Cancelled:

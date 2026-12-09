@@ -44,57 +44,63 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             : directory.FullName;
     }
 
-    private async Task<IOwnerControlClient> GetClientAsync()
+    private async Task<IOwnerControlClient> GetClientCoreAsync()
     {
         if (_client is not null) return _client;
-        await _sync.WaitAsync();
+        var settings = File.Exists(_launchSettingsPath)
+            ? ParseLaunchSettings(await File.ReadAllTextAsync(_launchSettingsPath))
+            : null;
+        var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
+            StoragePathProvider.GetRuntimeDirectory(), "runtime");
+        var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
         try
         {
-            if (_client is not null) return _client;
-            var settings = File.Exists(_launchSettingsPath)
-                ? ParseLaunchSettings(await File.ReadAllTextAsync(_launchSettingsPath))
-                : null;
-            var roleDirectory = settings?.RoleDirectory ?? Path.Combine(
-                StoragePathProvider.GetRuntimeDirectory(), "runtime");
-            var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
-            try
+            var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
+            var rejectedEpoch = existing.OwnerEpoch;
+            if (_expectNewEpoch && rejectedEpoch == _lastEpoch)
+                await Task.Delay(500);
+            else
             {
-                var existing = await roleBootstrap.ReadCurrentAsync(OwnerRole.Ui);
-                var rejectedEpoch = existing.OwnerEpoch;
-                if (_expectNewEpoch && rejectedEpoch == _lastEpoch)
-                    await Task.Delay(500);
-                else
+                var client = new OwnerControlGrpcClient(existing);
+                try
                 {
-                    var client = new OwnerControlGrpcClient(existing);
-                    try
-                    {
-                        await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(2));
-                        _client = client;
-                        _expectNewEpoch = false;
-                        _lastEpoch = rejectedEpoch;
-                        return _client;
+                    await client.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                    _client = client;
+                    _expectNewEpoch = false;
+                    _lastEpoch = rejectedEpoch;
+                    return _client;
                 }
-                    catch (Exception ex) when (ex is RpcException or TimeoutException)
-                    {
-                        _lastEpoch = rejectedEpoch;
-                        _expectNewEpoch = true;
-                        client.Dispose();
-                    }
+                catch (Exception ex) when (ex is RpcException or TimeoutException)
+                {
+                    _lastEpoch = rejectedEpoch;
+                    _expectNewEpoch = true;
+                    client.Dispose();
                 }
             }
-            catch (InvalidDataException)
-            {
-                // Chưa có role record; launch record sẽ quyết định initial Owner payload.
-            }
-            if (settings is null) StartCurrentOwner(roleDirectory);
-            else StartOwner(settings);
-            var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromMinutes(2),
-                _expectNewEpoch ? _lastEpoch : null);
-            var verified = await VerifyClientAsync(connection, TimeSpan.FromMinutes(2));
-            _client = verified;
-            _expectNewEpoch = false;
-            _lastEpoch = connection.OwnerEpoch;
-            return _client;
+        }
+        catch (InvalidDataException)
+        {
+            // Chưa có role record; launch record sẽ quyết định initial Owner payload.
+        }
+        if (settings is null) StartCurrentOwner(roleDirectory);
+        else StartOwner(settings);
+        var connection = await WaitForRoleAsync(roleBootstrap, TimeSpan.FromMinutes(2),
+            _expectNewEpoch ? _lastEpoch : null);
+        var verified = await VerifyClientAsync(connection, TimeSpan.FromMinutes(2));
+        _client = verified;
+        _expectNewEpoch = false;
+        _lastEpoch = connection.OwnerEpoch;
+        return _client;
+    }
+
+    private async Task<T> WithClientAsync<T>(Func<IOwnerControlClient, Task<T>> operation,
+        CancellationToken cancellationToken = default)
+    {
+        await _sync.WaitAsync(cancellationToken);
+        try
+        {
+            var client = await GetClientCoreAsync();
+            return await operation(client);
         }
         finally
         {
@@ -255,32 +261,54 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         throw new TimeoutException("Owner role client could not be verified.");
     }
 
-    public async Task<GenerationStatus> GetStatusAsync() => await (await GetClientAsync()).GetStatusAsync();
-    public async Task<QueuedList> ListQueuedAsync() => await (await GetClientAsync()).ListQueuedAsync();
-    public async Task<QueuedReply> GetQueuedAsync(string requestId) => await (await GetClientAsync()).GetQueuedAsync(requestId);
-    public async Task<CancelResponse> CancelAsync(string requestId) => await (await GetClientAsync()).CancelAsync(requestId);
-    public async Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority) =>
-        await (await GetClientAsync()).SetPriorityAsync(requestId, priority);
-    public async Task<bool> InvalidateConfigurationAsync(ulong revision,
+    public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.GetStatusAsync(cancellationToken), cancellationToken);
+    public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.ListQueuedAsync(cancellationToken), cancellationToken);
+    public Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.GetQueuedAsync(requestId, cancellationToken), cancellationToken);
+    public Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.CancelAsync(requestId, cancellationToken), cancellationToken);
+    public Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority,
+        CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.SetPriorityAsync(requestId, priority, cancellationToken), cancellationToken);
+    public Task<bool> InvalidateConfigurationAsync(ulong revision,
         IReadOnlyCollection<string> changedAreas) =>
-        await (await GetClientAsync()).InvalidateConfigurationAsync(revision, changedAreas);
-    public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas) =>
-        await (await GetClientAsync()).WatchEventsAsync(afterEventId, areas);
-    public async Task<Acknowledgement> StopListenerAsync() => await (await GetClientAsync()).StopListenerAsync();
+        WithClientAsync(client => client.InvalidateConfigurationAsync(revision, changedAreas));
+    public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.WatchEventsAsync(afterEventId, areas, cancellationToken), cancellationToken);
+    public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.StopListenerAsync(cancellationToken), cancellationToken);
 
     /// <summary>Reset channel để restart dùng settings/LAN/port mới.</summary>
     public void Reset()
     {
-        if (_client is OwnerControlGrpcClient remote) remote.Dispose();
-        _expectNewEpoch = true;
-        _client = null;
+        _sync.Wait();
+        try
+        {
+            if (_client is OwnerControlGrpcClient remote) remote.Dispose();
+            _expectNewEpoch = true;
+            _client = null;
+        }
+        finally
+        {
+            _sync.Release();
+        }
     }
 
     /// <summary>Đóng client channel nhưng không kill Owner/Keeper.</summary>
     public void Dispose()
     {
-        if (_client is OwnerControlGrpcClient remote) remote.Dispose();
+        _sync.Wait();
+        try
+        {
+            if (_client is OwnerControlGrpcClient remote) remote.Dispose();
+        }
+        finally
+        {
+            _sync.Release();
+        }
         _sync.Dispose();
     }
 

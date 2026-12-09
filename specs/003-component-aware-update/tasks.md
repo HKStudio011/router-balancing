@@ -30,14 +30,24 @@
 - [X] T014 [US1] Implement `scripts/publish-component-package.ps1`: một package, đủ root/dependency entry points, không outer+nested+LegacyBackup; thêm package smoke tests. RED missing script → GREEN 2/2; full suite 1862/0/23.
 - [X] T015 [US1] Implement start/attach dependency resolver trong `router-balancing/Services/OwnerControlClientFactory.cs` và Owner/Keeper launch path; fresh state không cần `owner-launch.json`. Current payload inspector/root resolver focused xanh; legacy-hop regression xanh; full suite 1869/0/23.
 - [X] T016 [US1] Tách persistent data và runtime role/epoch/named-pipe state; invalid runtime không chặn khởi động, persistent failure có actionable error thay vì loading vô hạn. Runtime override, malformed role recovery và legacy compatibility focused xanh; full suite 1869/0/23.
-- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset. Interactive harness theo `interactive-acceptance.md`: RDP loopback + scheduled task `/IT`, `/RL LIMITED`, logoff/khôi phục settings; không fallback credential-only.
+- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset. Interactive harness theo `interactive-acceptance.md`: RDP loopback + scheduled task `/IT`, `/RL LIMITED`, logoff/khôi phục settings; không fallback credential-only. One-time desktop run 48052823208 đã mở WebView/CDP nhưng kẹt `Loading...`; nguyên nhân vẫn chưa được chứng minh. Claim `autostart` đã bị rút vì attribute có từ initial MAUI template; cần runtime console/network/component evidence. Chưa PASS, runner đã được gỡ sau khi thu evidence.
 
 **Checkpoint:** Chưa đạt T017 thì dừng, không làm selective updater.
 
+## Phase 3A: Full-project remediation trước khi mở rộng updater
+
+- [ ] T043 Cô lập test paths khỏi real AppData/shared staging; chuyển Owner queue/status khỏi sync-over-async, serialize restart/channel lifetime và thêm bounded waits cho generational update. Không thay đổi `autostart` hoặc thêm `Blazor.start()`; root cause `Loading...` cần runtime evidence.
+- [ ] T044 Sửa updater/rollback safety theo review: destructive cleanup, atomic update/recovery, controlled-rollback quiescence/withdrawn/atomic withdrawal và terminal outcome chỉ sau readiness thật.
+- [ ] T045 Sửa Dataset writer ownership giữa Keepers, `Capture`/dispose race, settings recovery/restart/path change và parser disposal; hoàn thành lại T018/T019 bằng in-flight/two-process/exactly-once evidence.
+- [ ] T046 Sửa request/auth/update identity và sidecar: bounded non-2xx body+watchdog, Responses terminal enforcement, auth generation, queue identity, update fencing, proxy signaling và transport/process lifetime.
+- [ ] T047 Xử lý remaining UI/provider/test-oracle defects có production impact; ưu tiên safety/correctness trước coverage cosmetics. Chỉ mở rộng non-Windows work nếu các TFM được xác nhận supported.
+
+**Checkpoint:** Mỗi task phải có RED → focused GREEN và affected acceptance trước khi chuyển batch; T043 là điều kiện để chạy lại full suite trên máy có dữ liệu thật.
+
 ## Phase 4: User Story 4 — Dataset Export và Start with Windows
 
-- [X] T018 [US4] Implement bounded Dataset writer drain trước Keeper shutdown/retire trong `DatasetSink.cs`/lifecycle; timeout phải log và không giả drain thành công. Dataset writer timeout test chứng minh writer chưa complete khi log `dispose`; GenerationLifetime 4/4; full suite 1878/0/23.
-- [X] T019 [US4] Chạy Dataset update/restart acceptance: request khi UI đóng, append không overwrite, không duplicate/mất record và giữ enabled/custom path. Acceptance 48034117551 PASS: ba request ID khác nhau, ba records, `requestsWithAppUiClosed=true`, migration `Committed`.
+- [ ] T018 [US4] Implement bounded Dataset writer drain trước Keeper shutdown/retire trong `DatasetSink.cs`/lifecycle; timeout phải log và không giả drain thành công. Dataset writer timeout test chứng minh writer chưa complete khi log `dispose`; GenerationLifetime 4/4; full suite 1878/0/23. **Reopened by full-project review D05-01/D05-02:** handoff giữa hai Keepers có thể tranh file JSONL và race `Capture`/`DisposeAsync` có thể bỏ record đã enqueue.
+- [ ] T019 [US4] Chạy Dataset update/restart acceptance: request khi UI đóng, append không overwrite, không duplicate/mất record và giữ enabled/custom path. Acceptance 48034117551 PASS scoped cho ba request sau update/restart với `requestsWithAppUiClosed=true`, nhưng **reopened by review 07A-02/D05:** chưa có request in-flight trong lúc update, chưa chứng minh drain trước Keeper retire và final oracle chưa đọc lại từng record đúng một lần.
 - [ ] T020 [US4] Sửa startup entry/registry contract trong `StartupRegistration.cs`/package launcher và chứng minh Windows logon mở App + fake request.
 
 **Checkpoint:** Dataset và Windows-logon phải đạt độc lập trước khi mở rộng component updater.
@@ -82,8 +92,8 @@
 
 ## Dependencies & Execution Order
 
-1. T001–T004 setup → T005–T012 baseline/contracts → T013–T017 fresh startup.
-2. T018–T020 compatibility phải đạt trước component update mở rộng.
+1. T043–T047 full-project remediation theo approved direction; T043 hoàn tất trước khi chạy full suite trên máy có dữ liệu thật.
+2. T001–T004 setup → T005–T012 baseline/contracts → T013–T017 fresh startup; T018–T020 compatibility phải đạt trước component update mở rộng.
 3. T021/T022 có thể theo App/Keeper tracks nhưng phải hội tụ T024–T026 trước combined acceptance.
 4. Owner T023 phải đạt trước combined T024 và migration matrix cuối.
 5. Guard cleanup spike T010 là blocker cho T030–T033; package updater T028–T029 cũng phải chứng minh supervisor trước khi bỏ installed/shadow updater.

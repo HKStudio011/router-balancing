@@ -278,6 +278,7 @@ public sealed class LegacyRecoveryTests : IDisposable
         start.ArgumentList.Add(project);
         start.ArgumentList.Add("--output");
         start.ArgumentList.Add(backup);
+        start.ArgumentList.Add("-p:BaseIntermediateOutputPath=" + Path.Combine(backup, "obj") + Path.DirectorySeparatorChar);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot build legacy health fixture.");
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
         Assert.True(process.ExitCode == 0, $"Legacy health fixture build exited with {process.ExitCode}.");

@@ -32,7 +32,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using (var stageProcess = Process.Start(stage)
             ?? throw new InvalidOperationException("Generation staging could not be started."))
         {
-            await stageProcess.WaitForExitAsync();
+            await WaitForProcessExitAsync(stageProcess, TimeSpan.FromMinutes(2));
             if (stageProcess.ExitCode != 0) return false;
         }
         var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
@@ -57,7 +57,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add(StoragePathProvider.GetRuntimeDirectory());
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
-        await process.WaitForExitAsync();
+        await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
         if (process.ExitCode != 0) return false;
         StartApplicationAfterCurrentExit(generationDirectory);
         return true;
@@ -79,18 +79,33 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         });
     }
 
-    private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
-        OwnerControlGrpcClient owner)
+    internal static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
+        IOwnerHandoffClient owner, TimeSpan? timeout = null)
     {
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromMinutes(2));
         while (true)
         {
             var snapshot = await owner.GetHandoffAsync();
             if (snapshot.State == "Committed") return snapshot;
             if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
                 throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Handoff did not commit before the deadline.");
             await Task.Delay(100);
         }
-        throw new TimeoutException("Handoff did not commit.");
+    }
+
+    internal static async Task WaitForProcessExitAsync(Process process, TimeSpan timeout)
+    {
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            throw new TimeoutException($"Updater process {process.Id} did not exit within {timeout}.");
+        }
     }
 
     private readonly string _launchSettingsPath = Path.Combine(
@@ -124,7 +139,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add(settings.RoleDirectory);
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Generation updater could not be started.");
-        await process.WaitForExitAsync();
+        await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
         if (process.ExitCode != 0) return false;
         var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
         using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));

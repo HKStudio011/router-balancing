@@ -28,7 +28,7 @@ public sealed class OwnerControlService : IOwnerControlClient
     public Task RegisterAsync(Guid generationId, string pipeName) => registry.RegisterAsync(generationId, pipeName);
 
     /// <summary>Đọc work counters tổng hợp từ mọi generation chưa retire.</summary>
-    public async Task<GenerationStatus> GetStatusAsync()
+    public async Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
         GenerationStatus? aggregate = null;
         var generations = registry.Snapshot();
@@ -37,7 +37,7 @@ public sealed class OwnerControlService : IOwnerControlClient
             var status = await generation.Control.GetStatusAsync(new StatusRequest
             {
                 GenerationId = generation.Id.ToString(),
-            });
+            }, cancellationToken: cancellationToken);
             if (aggregate is null) aggregate = status.Clone();
             else
             {
@@ -55,7 +55,7 @@ public sealed class OwnerControlService : IOwnerControlClient
     }
 
     /// <summary>Đọc toàn bộ request còn trong queue của cả old và new.</summary>
-    public async Task<QueuedList> ListQueuedAsync()
+    public async Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default)
     {
         var result = new QueuedList();
         foreach (var generation in registry.Snapshot())
@@ -63,31 +63,32 @@ public sealed class OwnerControlService : IOwnerControlClient
             var queued = await generation.Control.ListQueuedAsync(new StatusRequest
             {
                 GenerationId = generation.Id.ToString(),
-            });
+            }, cancellationToken: cancellationToken);
             result.Requests.AddRange(queued.Requests);
         }
         return result;
     }
 
     /// <summary>Đọc một request trên generation đang sở hữu nó.</summary>
-    public async Task<QueuedReply> GetQueuedAsync(string requestId)
+    public async Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default)
     {
         foreach (var generation in registry.Snapshot())
         {
             var queued = await generation.Control.GetQueuedAsync(
-                new QueuedLookup { RequestId = requestId });
+                new QueuedLookup { RequestId = requestId }, cancellationToken: cancellationToken);
             if (queued.Found) return queued;
         }
         return new QueuedReply { Found = false };
     }
 
     /// <summary>Hủy request theo ownership registry.</summary>
-    public Task<CancelResponse> CancelAsync(string requestId) =>
-        new RequestControlRouter(registry).CancelAsync(requestId);
+    public Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default) =>
+        new RequestControlRouter(registry).CancelAsync(requestId, cancellationToken);
 
     /// <summary>Đổi priority theo ownership registry.</summary>
-    public Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority) =>
-        new RequestControlRouter(registry).SetPriorityAsync(requestId, priority);
+    public Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority,
+        CancellationToken cancellationToken = default) =>
+        new RequestControlRouter(registry).SetPriorityAsync(requestId, priority, cancellationToken);
 
     /// <summary>Broadcast configuration revision tới mọi live Keeper.</summary>
     public async Task<bool> InvalidateConfigurationAsync(ulong revision, IReadOnlyCollection<string> changedAreas)
@@ -108,7 +109,7 @@ public sealed class OwnerControlService : IOwnerControlClient
 
     /// <summary>Relay và giữ generation tag của trace/monitor/dataset/log/config events.</summary>
     public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas)
+        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default)
     {
         var result = new List<KeeperEvent>();
         foreach (var generation in registry.Snapshot())
@@ -120,15 +121,18 @@ public sealed class OwnerControlService : IOwnerControlClient
             };
             request.EventAreas.AddRange(areas);
             using var call = generation.Control.WatchEvents(request);
-            while (await call.ResponseStream.MoveNext(CancellationToken.None))
+            while (await call.ResponseStream.MoveNext(cancellationToken))
                 result.Add(call.ResponseStream.Current);
         }
         return result;
     }
 
     /// <summary>Stop listener theo operator action; local test host tương đương Shutdown.</summary>
-    public Task<Acknowledgement> StopListenerAsync() =>
-        Task.FromResult(new Acknowledgement { Accepted = true });
+    public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new Acknowledgement { Accepted = true });
+    }
 
     /// <summary>Yêu cầu generation hiện tại dừng sau khi được phép retire.</summary>
     public Task<Acknowledgement> ShutdownAsync() =>

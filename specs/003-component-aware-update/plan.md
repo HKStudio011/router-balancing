@@ -162,3 +162,31 @@ router balancing test/
 - Owner update có planned disconnect; không thêm Owner handoff zero-downtime trong scope này.
 - Component-only packages giảm payload nhưng vẫn phải chứa đủ dependency theo compatibility manifest.
 - Guard là cách duy nhất để bù health-check mà released `v1.12.4` updater không có; nếu cleanup spike thất bại thì dừng thiết kế thay vì tích lũy thêm workaround.
+
+## Full-project remediation design — approved direction 2026-12-09
+
+### Intent và phạm vi
+
+Xử lý findings của `.superpowers/review/full-project-2026-12-09/README.md` trước khi tiếp tục các task mở rộng updater, để không xây tính năng mới trên các đường mất dữ liệu/install/rollback đã biết. Sau remediation phải review lại bằng OCR Delegate và hoàn tất acceptance matrix; vẫn không tự promote release.
+
+### Approaches đã cân nhắc
+
+1. **Làm toàn bộ findings rồi review một lần:** bị loại vì regression chồng lấn, khó quy trách nhiệm và không có evidence theo từng thay đổi.
+2. **Theo nhóm blocker, TDD và review sau từng nhóm — được chọn:** mỗi nhóm có failing test trước implementation, focused GREEN và acceptance tương ứng; cuối cùng chạy full suite và OCR Delegate lại.
+
+### Các batch và dependency
+
+- **T043 — Test/data safety và UI lifecycle:** cô lập `ProxyHostTests`/`UpdateStagerTests` khỏi real AppData/shared staging; chuyển Owner queue/status APIs khỏi sync-over-async, serialize restart/channel lifetime và thêm bounded waits cho generational update. Không chạy full suite trước khi hai shared paths được cô lập.
+- **T044 — Updater/rollback safety:** chặn destructive cleanup ngoài shadow root, làm update/copy/recovery atomic theo component, sửa controlled-rollback quiescence/withdrawn/atomic withdrawal và chỉ ghi outcome sau readiness thật.
+- **T045 — Dataset lifecycle:** serialize writer ownership giữa Keepers, đóng race `Capture`/dispose, khôi phục settings reload/restart/path change, dispose parser resources; hoàn thành T018/T019 bằng in-flight/two-process/exactly-once evidence.
+- **T046 — Request/auth/update identity và sidecar:** non-2xx bounded body+watchdog, Responses terminal enforcement, auth snapshot generation, queue identity, update fencing, sidecar proxy signaling và transport/process lifetime.
+- **T047 — Remaining UI/provider/test oracles:** các findings độc lập còn lại trong UI/providers/Stats và unsafe/weak tests, ưu tiên lỗi có production impact trước coverage cosmetics. Các TFM non-Windows chỉ là scope nếu được tuyên bố supported.
+
+Sau T043–T047 mới tiếp tục T018–T042 theo dependencies hiện có. T043 không yêu cầu thay đổi `autostart` hoặc thêm `Blazor.start()`; Finding 01 đã bị rút. Root cause `Loading...` chỉ được đóng khi có runtime evidence.
+
+### Quality gates mỗi batch
+
+- Failing test/reproduction trước production change; implementation tối thiểu, focused GREEN, rồi affected acceptance.
+- Không gom nhiều production changes không liên quan hoặc sửa theo phỏng đoán khi thiếu evidence.
+- Không báo hoàn thành bằng process health, fake response hoặc unit test không đi qua production orchestration thật.
+- Sau toàn bộ batches: full serial suite, Windows Release build, required acceptance matrix và OCR Delegate review lần nữa; mọi Critical/High mới phải quay lại TDD trước khi xin release decision.

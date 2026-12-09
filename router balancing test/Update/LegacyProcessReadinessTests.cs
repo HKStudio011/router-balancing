@@ -24,6 +24,7 @@ public sealed class LegacyProcessReadinessTests
         build.ArgumentList.Add(project);
         build.ArgumentList.Add("--output");
         build.ArgumentList.Add(root);
+        build.ArgumentList.Add("-p:BaseIntermediateOutputPath=" + Path.Combine(root, "obj") + Path.DirectorySeparatorChar);
         using (var buildProcess = Process.Start(build) ?? throw new InvalidOperationException("Cannot build health fixture."))
         {
             await buildProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));

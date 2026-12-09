@@ -61,14 +61,14 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         var second = Execute("second", admissionOrder: 2);
         Assert.True(await second.ResponseStream.MoveNext());
 
-        Assert.Equal(1, host.GetTotalInFlight());
-        var queued = Assert.Single(host.QueuedSnapshot());
+        Assert.Equal(1, await host.GetTotalInFlightAsync());
+        var queued = Assert.Single(await host.QueuedSnapshotAsync());
         Assert.Equal("second", queued.Id);
         Assert.Equal(RequestPriorityResult.Updated,
-            host.SetRequestPriority("second", CoreEngine.RequestPriority.High));
-        Assert.Equal(CoreEngine.RequestPriority.High, host.TryGetQueued("second")!.Priority);
-        Assert.Equal(RequestCancelResult.Cancelled, host.CancelRequest("second"));
-        Assert.Empty(host.QueuedSnapshot());
+            await host.SetRequestPriorityAsync("second", CoreEngine.RequestPriority.High));
+        Assert.Equal(CoreEngine.RequestPriority.High, (await host.TryGetQueuedAsync("second"))!.Priority);
+        Assert.Equal(RequestCancelResult.Cancelled, await host.CancelRequestAsync("second"));
+        Assert.Empty(await host.QueuedSnapshotAsync());
 
         upstream.Release();
         await foreach (var _ in first.ResponseStream.ReadAllAsync()) { }
