@@ -82,15 +82,22 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     internal static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
         IOwnerHandoffClient owner, TimeSpan? timeout = null)
     {
-        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromMinutes(2));
-        while (true)
+        using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(2));
+        try
         {
-            var snapshot = await owner.GetHandoffAsync();
-            if (snapshot.State == "Committed") return snapshot;
-            if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
-                throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
-            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Handoff did not commit before the deadline.");
-            await Task.Delay(100);
+            while (true)
+            {
+                // WaitAsync giữ deadline ngay cả khi transport/fake không tôn trọng cancellation token.
+                var snapshot = await owner.GetHandoffAsync(deadline.Token).WaitAsync(deadline.Token);
+                if (snapshot.State == "Committed") return snapshot;
+                if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
+                    throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
+                await Task.Delay(100, deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Handoff did not commit before the deadline.");
         }
     }
 

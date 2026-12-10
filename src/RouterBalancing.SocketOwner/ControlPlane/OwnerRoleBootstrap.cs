@@ -60,14 +60,15 @@ public sealed class OwnerRoleBootstrap
     }
 
     /// <summary>Đọc role record và từ chối role/epoch cũ mà không lộ capability trong error.</summary>
-    public async Task<OwnerRoleConnection> ReadAsync(OwnerRole role, Guid expectedEpoch)
+    public async Task<OwnerRoleConnection> ReadAsync(OwnerRole role, Guid expectedEpoch,
+        CancellationToken cancellationToken = default)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("DPAPI role records are supported only on Windows.");
-        await _sync.WaitAsync();
+        await _sync.WaitAsync(cancellationToken);
         try
         {
-            var record = await ReadStoredAsync(role);
+            var record = await ReadStoredAsync(role, cancellationToken);
             if (record.OwnerEpoch != expectedEpoch)
                 throw new InvalidDataException("Role connection is invalid or stale.");
             var plaintext = ProtectedData.Unprotect(Convert.FromBase64String(record.ProtectedCapability),
@@ -75,7 +76,7 @@ public sealed class OwnerRoleBootstrap
             return new OwnerRoleConnection(role, record.PipeName, record.OwnerEpoch,
                 Encoding.UTF8.GetString(plaintext));
         }
-        catch (Exception ex) when (ex is not InvalidDataException)
+        catch (Exception ex) when (ex is not InvalidDataException and not OperationCanceledException)
         {
             throw new InvalidDataException("Role connection is invalid or stale.", ex);
         }
@@ -86,11 +87,13 @@ public sealed class OwnerRoleBootstrap
     }
 
     /// <summary>Đọc owner epoch hiện tại rồi role record tương ứng.</summary>
-    public async Task<OwnerRoleConnection> ReadCurrentAsync(OwnerRole role)
+    public async Task<OwnerRoleConnection> ReadCurrentAsync(OwnerRole role,
+        CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(EpochPath) || !Guid.TryParse(await File.ReadAllTextAsync(EpochPath), out var epoch))
+        if (!File.Exists(EpochPath) || !Guid.TryParse(
+                await File.ReadAllTextAsync(EpochPath, cancellationToken), out var epoch))
             throw new InvalidDataException("Owner epoch is unavailable.");
-        return await ReadAsync(role, epoch);
+        return await ReadAsync(role, epoch, cancellationToken);
     }
 
     /// <summary>Rotate epoch và cấp capability mới cho các role đã đăng ký.</summary>
@@ -137,11 +140,13 @@ public sealed class OwnerRoleBootstrap
         return created;
     }
 
-    private async Task<StoredRecord> ReadStoredAsync(OwnerRole role)
+    private async Task<StoredRecord> ReadStoredAsync(OwnerRole role,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var record = JsonSerializer.Deserialize<StoredRecord>(await File.ReadAllTextAsync(RolePath(role)));
+            var record = JsonSerializer.Deserialize<StoredRecord>(
+                await File.ReadAllTextAsync(RolePath(role), cancellationToken));
             if (record is null || string.IsNullOrEmpty(record.PipeName) || record.OwnerEpoch == Guid.Empty
                 || string.IsNullOrEmpty(record.ProtectedCapability))
             {
@@ -149,7 +154,7 @@ public sealed class OwnerRoleBootstrap
             }
             return record;
         }
-        catch (Exception ex) when (ex is not InvalidDataException)
+        catch (Exception ex) when (ex is not InvalidDataException and not OperationCanceledException)
         {
             throw new InvalidDataException("Role connection is invalid or stale.", ex);
         }

@@ -969,12 +969,13 @@
             // (mở app giữa chừng / ring eviction) — spec trace §5.3. Proxy dừng giữa chừng
             // có thể ném khi đọc queue → coi như không có gì để bù.
             var now = DateTimeOffset.UtcNow;
-            foreach (var q in await Proxy.QueuedSnapshotAsync())
+            foreach (var q in await Proxy.QueuedSnapshotAsync(_cts.Token))
             {
                 if (!Nodes.ContainsKey(q.Id))
                     Nodes[q.Id] = new TraceNodeState { Id = q.Id, Model = q.Model, ReceivedAt = now };
             }
         }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
             Log.Error("RequestTrace: đọc QueuedSnapshot thất bại.", ex);

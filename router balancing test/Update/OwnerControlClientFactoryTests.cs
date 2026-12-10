@@ -3,6 +3,8 @@ using System.Reflection;
 using System.Text.Json;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.SocketOwner.ControlPlane;
 using router_balancing.Services;
 
@@ -81,6 +83,30 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
     }
 
     [Fact]
+    public async Task GetStatusAsync_WhenColdClientVerificationIsBlocked_CancelsAcquisition()
+    {
+        var roleDirectory = Path.Combine(_root, "runtime");
+        var bootstrap = new OwnerRoleBootstrap(roleDirectory);
+        var existing = await bootstrap.IssueAsync(OwnerRole.Ui, Guid.NewGuid().ToString("N"));
+        var missingOwner = Path.Combine(_root, "missing-owner.exe");
+        await File.WriteAllTextAsync(_recordPath, JsonSerializer.Serialize(new
+        {
+            ownerExecutablePath = missingOwner,
+            generationDirectory = _root,
+            packagePath = Path.Combine(_root, "package.zip"),
+            signaturePath = Path.Combine(_root, "package.zip.sig"),
+            publicKeyBase64 = "public-key",
+            port = 5280,
+            roleDirectory,
+        }));
+        using var factory = new OwnerControlClientFactory(_recordPath);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            factory.GetStatusAsync(cancellation.Token));
+    }
+
+    [Fact]
     public async Task CancelAsync_WhenCancelled_StopsUnderlyingOperation()
     {
         var control = new BlockingControl();
@@ -91,6 +117,36 @@ public sealed class OwnerControlClientFactoryTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             factory.CancelAsync("request-1", cancellation.Token));
+    }
+
+    [Fact]
+    public async Task RestartAsync_WhenOperationInFlight_CancelsWithoutBlockingDispatcher()
+    {
+        var control = new BlockingControl();
+        using var db = new TestDb();
+        DbInitializer.Initialize(db.CreateFactory());
+        using var settings = new AppSettingsService(db.CreateFactory());
+        using var factory = new OwnerControlClientFactory(_recordPath);
+        typeof(OwnerControlClientFactory).GetField("_client", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(factory, control);
+        await using var host = new SocketOwnerProxyHost(factory, settings);
+        var operation = factory.CancelAsync("request-1");
+        await control.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        var restart = Task.Run(() => host.RestartAsync(cancellation.Token));
+        try
+        {
+            var completed = await Task.WhenAny(restart, Task.Delay(TimeSpan.FromSeconds(2)));
+            Assert.Same(restart, completed);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => restart);
+        }
+        finally
+        {
+            control.Release();
+            await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            try { await restart.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+        }
     }
 
     [Fact]

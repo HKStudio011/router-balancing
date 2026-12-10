@@ -5,6 +5,7 @@
 @inject LocalizationService L
 @inject IProxyHost Proxy
 @inject ToastService Toast
+@implements IAsyncDisposable
 
 <style>
     /* CSS modal chi tiết — tách từ style block của RequestTrace.razor khi thành component
@@ -367,6 +368,7 @@
     private string? _clientLabel;
     private (string RequestId, long KeyId)? _clientResolved;
     private QueuedRequestInfo? _queued;
+    private readonly CancellationTokenSource _cts = new();
 
     /// <summary>
     /// Tra tên client key cho request đang xem (record monitor chỉ lưu id, popup hiển thị tên).
@@ -377,32 +379,43 @@
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {
-        _queued = RequestId is { } queuedId ? await Proxy.TryGetQueuedAsync(queuedId) : null;
-        if (RequestId is { } requestId && Store.Find(requestId)?.ClientKeyId is { } keyId)
+        try
         {
-            // Panel (API Monitor / Live Trace) re-render theo MỖI trace event trong lúc popup
-            // mở, và SetParametersAsync chạy lại mỗi lần cha render → guard theo (request, id)
-            // giữ đúng 1 query SQLite cho mỗi request (spec §2.6: đọc 1 lần, không cache).
-            if (_clientResolved == (requestId, keyId))
+            _queued = RequestId is { } queuedId
+                ? await Proxy.TryGetQueuedAsync(queuedId, _cts.Token)
+                : null;
+            if (RequestId is { } requestId && Store.Find(requestId)?.ClientKeyId is { } keyId)
+            {
+                // Panel (API Monitor / Live Trace) re-render theo MỖI trace event trong lúc popup
+                // mở, và SetParametersAsync chạy lại mỗi lần cha render → guard theo (request, id)
+                // giữ đúng 1 query SQLite cho mỗi request (spec §2.6: đọc 1 lần, không cache).
+                if (_clientResolved == (requestId, keyId))
+                    return;
+
+                _clientLabel = await ClientKeys.GetNameAsync(keyId) ?? $"#{keyId}";
+                _clientResolved = (requestId, keyId);
                 return;
+            }
 
-            _clientLabel = await ClientKeys.GetNameAsync(keyId) ?? $"#{keyId}";
-            _clientResolved = (requestId, keyId);
-            return;
+            // Đóng popup / request chưa có record (hoặc đã ra ring 50) → xóa nhãn của request trước
+            _clientLabel = null;
+            _clientResolved = null;
         }
-
-        // Đóng popup / request chưa có record (hoặc đã ra ring 50) → xóa nhãn của request trước
-        _clientLabel = null;
-        _clientResolved = null;
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
     }
 
     /// <summary>Mở hộp xác nhận đổi ưu tiên — From lấy từ TryGetQueued tại lúc bấm.</summary>
     private async Task RequestPriorityChange(RequestPriority to)
     {
-        if (RequestId is not { } id || await Proxy.TryGetQueuedAsync(id) is not { } queued)
-            return;
-        _confirmPriorityFrom = queued.Priority;
-        _confirmPriorityTo = to;
+        try
+        {
+            if (RequestId is not { } id
+                || await Proxy.TryGetQueuedAsync(id, _cts.Token) is not { } queued)
+                return;
+            _confirmPriorityFrom = queued.Priority;
+            _confirmPriorityTo = to;
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
     }
 
     /// <summary>
@@ -412,35 +425,39 @@
     /// </summary>
     private async Task ConfirmPriorityAsync()
     {
-        var to = _confirmPriorityTo;
-        _confirmPriorityFrom = null;
-        _confirmPriorityTo = null;
-        if (RequestId is not { } id || to is not { } target)
-            return;
-
-        // Re-check: request có thể bị dispatch/huỷ bởi nơi khác trong lúc dialog đang mở
-        if (await Proxy.TryGetQueuedAsync(id) is null)
+        try
         {
-            Toast.Show(L["trace.detail.priorityGone"], ToastSeverity.Info);
-            return;
-        }
+            var to = _confirmPriorityTo;
+            _confirmPriorityFrom = null;
+            _confirmPriorityTo = null;
+            if (RequestId is not { } id || to is not { } target)
+                return;
 
-        switch (await Proxy.SetRequestPriorityAsync(id, target))
-        {
-            case RequestPriorityResult.Updated:
-                // Badge Live Trace đổi theo event priority-update G3 — không force render
-                Toast.Show(L["trace.detail.priorityDone"], ToastSeverity.Success);
-                break;
-            case RequestPriorityResult.NotUpdatable:
-                Toast.Show(L["trace.detail.priorityNotUpdatable"], ToastSeverity.Error);
-                break;
-            case RequestPriorityResult.NotFound:
+            // Re-check: request có thể bị dispatch/huỷ bởi nơi khác trong lúc dialog đang mở
+            if (await Proxy.TryGetQueuedAsync(id, _cts.Token) is null)
+            {
                 Toast.Show(L["trace.detail.priorityGone"], ToastSeverity.Info);
-                break;
-            default:
-                Toast.Show(L["trace.detail.priorityNotRunning"], ToastSeverity.Error);
-                break;
+                return;
+            }
+
+            switch (await Proxy.SetRequestPriorityAsync(id, target, _cts.Token))
+            {
+                case RequestPriorityResult.Updated:
+                    // Badge Live Trace đổi theo event priority-update G3 — không force render
+                    Toast.Show(L["trace.detail.priorityDone"], ToastSeverity.Success);
+                    break;
+                case RequestPriorityResult.NotUpdatable:
+                    Toast.Show(L["trace.detail.priorityNotUpdatable"], ToastSeverity.Error);
+                    break;
+                case RequestPriorityResult.NotFound:
+                    Toast.Show(L["trace.detail.priorityGone"], ToastSeverity.Info);
+                    break;
+                default:
+                    Toast.Show(L["trace.detail.priorityNotRunning"], ToastSeverity.Error);
+                    break;
+            }
         }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
     }
 
     /// <summary>
@@ -452,28 +469,40 @@
     /// </summary>
     private async Task ConfirmCancelAsync()
     {
-        _confirmCancel = false;
-        if (RequestId is not { } id)
-            return;
-
-        var result = await Proxy.CancelRequestAsync(id);
-        switch (result)
+        try
         {
-            case RequestCancelResult.Cancelled:
-                Toast.Show(L["trace.detail.cancelDone"], ToastSeverity.Success);
-                break;
-            case RequestCancelResult.NotCancellable:
-                Toast.Show(L["trace.detail.cancelBusy"], ToastSeverity.Error);
-                break;
-            // NotFound = request đã xong/bị xoá giữa lúc mở popup — trạng thái trung tính
-            // (không phải lỗi thao tác) nên dùng Info, khác 2 nhánh lỗi thật (Error).
-            case RequestCancelResult.NotFound:
-                Toast.Show(L["trace.detail.cancelNotFound"], ToastSeverity.Info);
-                break;
-            default:
-                Toast.Show(L["trace.detail.cancelNotRunning"], ToastSeverity.Error);
-                break;
+            _confirmCancel = false;
+            if (RequestId is not { } id)
+                return;
+
+            var result = await Proxy.CancelRequestAsync(id, _cts.Token);
+            switch (result)
+            {
+                case RequestCancelResult.Cancelled:
+                    Toast.Show(L["trace.detail.cancelDone"], ToastSeverity.Success);
+                    break;
+                case RequestCancelResult.NotCancellable:
+                    Toast.Show(L["trace.detail.cancelBusy"], ToastSeverity.Error);
+                    break;
+                // NotFound = request đã xong/bị xoá giữa lúc mở popup — trạng thái trung tính
+                // (không phải lỗi thao tác) nên dùng Info, khác 2 nhánh lỗi thật (Error).
+                case RequestCancelResult.NotFound:
+                    Toast.Show(L["trace.detail.cancelNotFound"], ToastSeverity.Info);
+                    break;
+                default:
+                    Toast.Show(L["trace.detail.cancelNotRunning"], ToastSeverity.Error);
+                    break;
+            }
         }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+    }
+
+    /// <summary>Hủy Owner calls còn chạy khi modal bị đóng/dispose.</summary>
+    public ValueTask DisposeAsync()
+    {
+        // Không Dispose CTS trong lúc các continuation có thể đang đọc trạng thái cancellation.
+        _cts.Cancel();
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>Nhãn i18n của mức priority — Normal/High/Highest (vocab API giữ nguyên 2 ngôn ngữ).</summary>

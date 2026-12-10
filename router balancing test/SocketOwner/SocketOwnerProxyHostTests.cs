@@ -77,6 +77,28 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         Assert.Null(host.Port);
     }
 
+    [Fact]
+    public async Task RestartAsync_WhenCallerCancelsDuringStop_CompletesStopBeforeUpdatingState()
+    {
+        var control = new BlockingStopControl();
+        await using var host = new SocketOwnerProxyHost(control, _settings);
+        await host.StartAsync();
+        using var cancellation = new CancellationTokenSource();
+        var restart = host.RestartAsync(cancellation.Token);
+        await control.StopEntered.WaitAsync(TimeSpan.FromSeconds(2));
+        await cancellation.CancelAsync();
+        var beforeRelease = await Task.WhenAny(restart, Task.Delay(TimeSpan.FromMilliseconds(100)));
+        var completedBeforeStop = beforeRelease == restart;
+        control.ReleaseStop();
+        try { await restart; }
+        catch (OperationCanceledException) { }
+
+        Assert.False(completedBeforeStop);
+        Assert.True(control.ServerStopped);
+        Assert.False(host.IsRunning);
+        Assert.Null(host.Port);
+    }
+
     private async Task StartAsync(IUpstreamClient upstream)
     {
         using var db = _db.CreateFactory().CreateDbContext();
@@ -130,6 +152,47 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         exchange.StartInternalAttempt();
         _registry.Exchanges.Register(exchange);
         return _registry.Current.Requests.Execute(envelope);
+    }
+
+    private sealed class BlockingStopControl : IOwnerControlClient
+    {
+        private readonly TaskCompletionSource _stopEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Task StopEntered => _stopEntered.Task;
+        internal bool ServerStopped { get; private set; }
+        internal void ReleaseStop() => _releaseStop.TrySetResult();
+
+        public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new GenerationStatus());
+        }
+        public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new QueuedList());
+        public Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new QueuedReply());
+        public Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new CancelResponse());
+        public Task<SetPriorityResponse> SetPriorityAsync(string requestId,
+            RouterBalancing.Contracts.Keeper.V1.RequestPriority priority,
+            CancellationToken cancellationToken = default) => Task.FromResult(new SetPriorityResponse());
+        public Task<bool> InvalidateConfigurationAsync(ulong revision,
+            IReadOnlyCollection<string> changedAreas) => Task.FromResult(true);
+        public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+            IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<KeeperEvent>>([]);
+        public async Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default)
+        {
+            _stopEntered.TrySetResult();
+            var serverStop = Task.Run(async () =>
+            {
+                await _releaseStop.Task;
+                ServerStopped = true;
+            });
+            await serverStop.WaitAsync(cancellationToken);
+            return new Acknowledgement { Accepted = true };
+        }
     }
 
     public void Dispose()

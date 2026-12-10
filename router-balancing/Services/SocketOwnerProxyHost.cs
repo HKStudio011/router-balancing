@@ -77,7 +77,10 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     private async Task StopCoreAsync(CancellationToken cancellationToken = default)
     {
         if (!_isRunning) return;
-        await _control.StopListenerAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Shutdown là operator action không hủy giữa chừng: sau dispatch phải chờ ACK để
+        // host state khớp backend. Caller vẫn hủy được restart ngay sau bước stop này.
+        await _control.StopListenerAsync(CancellationToken.None);
         _isRunning = false;
         Port = null;
         StateChanged?.Invoke();
@@ -107,7 +110,7 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         try
         {
             await StopCoreAsync(cancellationToken);
-            if (_control is OwnerControlClientFactory factory) factory.Reset();
+            if (_control is OwnerControlClientFactory factory) await factory.ResetAsync(cancellationToken);
             await StartCoreAsync(cancellationToken);
         }
         finally

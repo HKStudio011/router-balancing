@@ -18,6 +18,17 @@ public sealed class GenerationalUpdateLauncherTests
     }
 
     [Fact]
+    public async Task WaitForCommitAsync_WhenHandoffRpcHangs_ThrowsTimeout()
+    {
+        var owner = new PendingOwner(hangHandoff: true);
+
+        var wait = GenerationalUpdateLauncher.WaitForCommitAsync(owner, TimeSpan.FromMilliseconds(50));
+        var completed = await Task.WhenAny(wait, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(wait, completed);
+        await Assert.ThrowsAsync<TimeoutException>(() => wait);
+    }
+
+    [Fact]
     public async Task WaitForProcessExitAsync_Timeout_StopsExactProcessAndThrows()
     {
         var start = new ProcessStartInfo
@@ -35,11 +46,13 @@ public sealed class GenerationalUpdateLauncherTests
         Assert.True(process.HasExited);
     }
 
-    private sealed class PendingOwner : IOwnerHandoffClient
+    private sealed class PendingOwner(bool hangHandoff = false) : IOwnerHandoffClient
     {
         public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new GenerationStatus());
-        public Task<HandoffSnapshot> GetHandoffAsync() => Task.FromResult(new HandoffSnapshot { State = "Preparing" });
+        public Task<HandoffSnapshot> GetHandoffAsync(CancellationToken cancellationToken = default) => hangHandoff
+            ? new TaskCompletionSource<HandoffSnapshot>().Task
+            : Task.FromResult(new HandoffSnapshot { State = "Preparing" });
         public Task RegisterAsync(Guid generationId, string pipeName) => Task.CompletedTask;
         public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new QueuedList());

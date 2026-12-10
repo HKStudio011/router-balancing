@@ -14,7 +14,7 @@ public sealed class OwnerControlGrpcService(
     private long _configurationRevision;
     private readonly SemaphoreSlim _configurationSync = new(1, 1);
     public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
-        control.GetStatusAsync();
+        control.GetStatusAsync(context.CancellationToken);
 
     public override async Task<HandoffSnapshot> GetHandoff(StatusRequest request, ServerCallContext context)
     {
@@ -32,16 +32,16 @@ public sealed class OwnerControlGrpcService(
     }
 
     public override Task<QueuedList> ListQueued(StatusRequest request, ServerCallContext context) =>
-        control.ListQueuedAsync();
+        control.ListQueuedAsync(context.CancellationToken);
 
     public override Task<QueuedReply> GetQueued(QueuedLookup request, ServerCallContext context) =>
-        control.GetQueuedAsync(request.RequestId);
+        control.GetQueuedAsync(request.RequestId, context.CancellationToken);
 
     public override Task<CancelResponse> Cancel(CancelRequest request, ServerCallContext context) =>
-        control.CancelAsync(request.RequestId);
+        control.CancelAsync(request.RequestId, context.CancellationToken);
 
     public override Task<SetPriorityResponse> SetPriority(SetPriorityRequest request, ServerCallContext context) =>
-        control.SetPriorityAsync(request.RequestId, request.Priority);
+        control.SetPriorityAsync(request.RequestId, request.Priority, context.CancellationToken);
 
     public override async Task<Acknowledgement> InvalidateConfiguration(ConfigurationRevision request,
         ServerCallContext context)
@@ -67,8 +67,8 @@ public sealed class OwnerControlGrpcService(
         IServerStreamWriter<KeeperEvent> responseStream, ServerCallContext context)
     {
         foreach (var item in await control.WatchEventsAsync(request.AfterEventId,
-                     request.EventAreas.ToArray()))
-            await responseStream.WriteAsync(item);
+                     request.EventAreas.ToArray(), context.CancellationToken))
+            await responseStream.WriteAsync(item, context.CancellationToken);
     }
 
     /// <summary>Operator stop: retire registered processes rồi dừng Owner listener.</summary>

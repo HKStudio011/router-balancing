@@ -20,5 +20,6 @@ public interface IOwnerControlClient
 /// <summary>Handoff status query dành cho remote Owner client.</summary>
 public interface IOwnerHandoffClient
 {
-    Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> GetHandoffAsync();
+    Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> GetHandoffAsync(
+        CancellationToken cancellationToken = default);
 }
