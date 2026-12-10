@@ -127,12 +127,25 @@ public sealed class GenerationUpdateService(
         catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
+            List<Exception> rollbackFailures = [];
             try { await coordinator.RollbackAsync(); }
             catch (Exception rollbackError)
             {
+                rollbackFailures.Add(rollbackError);
                 Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Controlled rollback failed; recovery is required.");
             }
-            await RetireAbortedAsync(newId);
+            try { await RetireAbortedAsync(newId); }
+            catch (Exception cleanupError)
+            {
+                rollbackFailures.Add(cleanupError);
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Candidate cleanup could not be confirmed; recovery is required.");
+            }
+            if (rollbackFailures.Count > 0)
+                throw new InvalidOperationException("Handoff rollback failed; recovery is required.",
+                    new AggregateException(rollbackFailures));
         }
         catch (Exception ex)
         {

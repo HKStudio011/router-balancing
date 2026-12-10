@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using Grpc.Core;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Keeper.Generations;
 using RouterBalancing.Keeper.Requests;
@@ -323,6 +325,26 @@ public sealed class HandoffRollbackTests
         }
 
         Assert.True(process.HasExited);
+    }
+
+    [Fact]
+    public async Task RunHandoff_WhenRollbackRpcFails_RequiresRecoveryAndFaultsCompletion()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream(), failNewActivationAck: true);
+        await fixture.StartAsync();
+        using var processes = new GenerationProcessRegistry();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes);
+        fixture.Registry.Get(fixture.OldGenerationId).Channel.Dispose();
+        var handoff = fixture.Coordinator.Current!;
+        var run = (Task)typeof(GenerationUpdateService).GetMethod("RunHandoffAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(updates,
+            [fixture.OldGenerationId, fixture.NewGenerationId, handoff,
+                new PrepareHandoffRequest(), CancellationToken.None])!;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+        Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+        Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
     }
 
     [Fact]
