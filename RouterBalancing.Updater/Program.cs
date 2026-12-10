@@ -98,7 +98,8 @@ try
     try { File.Delete(zipPath); } catch { }
     try { Directory.Delete(stagingDir, recursive: true); } catch { }
 
-    CleanupSelfTempDir();
+    if (!UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine))
+        Console.Error.WriteLine("Updater self-cleanup skipped: not running from an isolated shadow directory.");
 
     return 0;
 }
@@ -324,35 +325,6 @@ static async Task<int> RunGeneration(string[] args)
             try { Directory.Delete(staging, recursive: true); } catch { }
         }
     }
-}
-
-/// <summary>
-/// Dọn shadow copy temp của chính mình (InstallUpdateAsync đã copy trước): dll/deps
-/// xóa được, exe đang chạy chỉ move được sang .old — System temp dọn nốt phần còn lại.
-/// </summary>
-static void CleanupSelfTempDir()
-{
-    var selfDir = AppContext.BaseDirectory;
-    try
-    {
-        foreach (var file in Directory.EnumerateFiles(selfDir))
-        {
-            try
-            {
-                if (string.Equals(Path.GetFileName(file), Path.GetFileName(Environment.ProcessPath),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Move(file, file + ".old", overwrite: true);
-                }
-                else
-                {
-                    File.Delete(file);
-                }
-            }
-            catch { }
-        }
-    }
-    catch { }
 }
 
 error:
