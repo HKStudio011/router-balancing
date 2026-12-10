@@ -92,14 +92,24 @@ internal static class UpdateStager
     }
 
     /// <summary>Trích vào unique staging directory để hai updater/test runs không xóa hoặc ghi đè lẫn nhau.</summary>
-    internal static string ExtractToStaging(string zipPath)
+    internal static string ExtractToStaging(string zipPath) => ExtractToStaging(zipPath,
+        Path.Combine(Path.GetTempPath(), "RouterBalancing_Update"));
+
+    internal static string ExtractToStaging(string zipPath, string stagingParent)
     {
-        var staging = Path.Combine(Path.GetTempPath(), "RouterBalancing_Update",
+        var staging = Path.Combine(Path.GetFullPath(stagingParent),
             "staging-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
-
-        ZipFile.ExtractToDirectory(zipPath, staging, overwriteFiles: true);
-        return staging;
+        try
+        {
+            ZipFile.ExtractToDirectory(zipPath, staging, overwriteFiles: true);
+            return staging;
+        }
+        catch
+        {
+            Directory.Delete(staging, recursive: true);
+            throw;
+        }
     }
 
     /// <summary>

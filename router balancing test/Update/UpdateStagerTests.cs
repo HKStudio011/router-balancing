@@ -92,6 +92,20 @@ public class UpdateStagerTests : IDisposable
     }
 
     [Fact]
+    public void ExtractToStaging_WhenZipBroken_RemovesUniqueStagingDirectory()
+    {
+        Directory.CreateDirectory(_root);
+        var zip = Path.Combine(_root, "bad.zip");
+        File.WriteAllText(zip, "not a zip");
+        var stagingParent = Path.Combine(_root, "flat-staging");
+
+        Assert.ThrowsAny<InvalidDataException>(() => UpdateStager.ExtractToStaging(zip, stagingParent));
+
+        Assert.False(Directory.Exists(stagingParent)
+            && Directory.EnumerateDirectories(stagingParent).Any());
+    }
+
+    [Fact]
     public void WaitUntilWritable_WhenAllUnlocked_ReturnsEmptyLockedList()
     {
         CreateDirs();
