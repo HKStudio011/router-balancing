@@ -226,6 +226,9 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         if (newStatus.State == GenerationStatus.Types.State.HoldingIngress)
         {
+            // Accepted có thể đã tới Owner nhưng chưa được consume xong; chờ submission lease
+            // chuyển exchange sang Pending trước khi Keeper validate/rút toàn bộ batch.
+            await registry.WaitForSubmissionsAsync(session.NewGenerationId);
             var command = Command(session, session.NewGenerationId.ToString());
             var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
             var rollback = new HandoffRollbackService(registry.Exchanges);
@@ -240,6 +243,9 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             throw new InvalidOperationException(session.FailureReason);
         _abortedCleanup = RetireAbortedAsync(session, newGeneration, newStatus.State);
     }
+
+    /// <summary>Chờ public writers đã detach khỏi candidate trước khi process registry được retire.</summary>
+    internal Task WaitForAbortedCleanupAsync() => _abortedCleanup ?? Task.CompletedTask;
 
     private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration,
         GenerationStatus.Types.State? newState)

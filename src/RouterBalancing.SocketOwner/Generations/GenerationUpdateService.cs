@@ -93,6 +93,13 @@ public sealed class GenerationUpdateService(
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
     }
 
+    /// <summary>Chờ withdrawn detach khỏi public streams rồi mới dừng đúng candidate process.</summary>
+    public async Task RetireAbortedAsync(Guid generationId)
+    {
+        await coordinator.WaitForAbortedCleanupAsync();
+        await processes.RetireAsync(generationId);
+    }
+
     private async Task RunHandoffAsync(Guid oldId, Guid newId, HandoffSession handoff,
         PrepareHandoffRequest launchRequest,
         CancellationToken cancellationToken)
@@ -125,7 +132,7 @@ public sealed class GenerationUpdateService(
             {
                 Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
             }
-            await processes.RetireAsync(newId);
+            await RetireAbortedAsync(newId);
         }
         catch (Exception ex)
         {
