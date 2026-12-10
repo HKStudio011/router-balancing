@@ -36,7 +36,7 @@
 
 ## Phase 3A: Full-project remediation trước khi mở rộng updater
 
-- [ ] T043 Cô lập test paths khỏi real AppData/shared staging; chuyển Owner queue/status khỏi sync-over-async, serialize restart/channel lifetime và thêm bounded waits cho generational update. Không thay đổi `autostart` hoặc thêm `Blazor.start()`; root cause `Loading...` cần runtime evidence.
+- [X] T043 Cô lập test paths khỏi real AppData/shared staging; chuyển Owner queue/status khỏi sync-over-async, serialize restart/channel lifetime và thêm bounded waits cho generational update. Không thay đổi `autostart` hoặc thêm `Blazor.start()`; root cause `Loading...` cần runtime evidence. Commits `3c7ad58`, `0d04bbf`, `68e5295`, `2bdda52`; independent re-review Ready Yes; CI 48439627265 PASS 1909 total/1886 passed/0 failed/23 skipped. Acceptance 48439627272: request/simulated-update/Dataset PASS (3 request IDs/records, UI closed); overall workflow chỉ còn chặn tại RDP fresh-UI cần restart/Windows VM, T017/T020 vẫn mở. Legacy sync compatibility surface/Dispose là documented Minor, không claim đã loại bỏ.
 - [ ] T044 Sửa updater/rollback safety theo review: destructive cleanup, atomic update/recovery, controlled-rollback quiescence/withdrawn/atomic withdrawal và terminal outcome chỉ sau readiness thật.
 - [ ] T045 Sửa Dataset writer ownership giữa Keepers, `Capture`/dispose race, settings recovery/restart/path change và parser disposal; hoàn thành lại T018/T019 bằng in-flight/two-process/exactly-once evidence.
 - [ ] T046 Sửa request/auth/update identity và sidecar: bounded non-2xx body+watchdog, Responses terminal enforcement, auth generation, queue identity, update fencing, proxy signaling và transport/process lifetime.
