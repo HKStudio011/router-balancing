@@ -5,5 +5,11 @@
     <AssemblyName>router-balancing</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- BaseIntermediateOutputPath chuyển ra temp không được làm obj cũ trong source
+         trở thành compile input; fixture chỉ có một entry source. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+  </ItemGroup>
 </Project>
