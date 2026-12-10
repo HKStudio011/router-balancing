@@ -65,9 +65,7 @@ public sealed class GenerationUpdateService(
 
     private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest)
     {
-        var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
-            ? Path.GetFullPath(overrideDirectory)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        var stateDirectory = ResolveRuntimeStateDirectory();
         Directory.CreateDirectory(stateDirectory);
         var record = new
         {
@@ -84,6 +82,16 @@ public sealed class GenerationUpdateService(
         File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(record));
         File.Move(temporary, path, overwrite: true);
         return Task.CompletedTask;
+    }
+
+    private static string ResolveRuntimeStateDirectory()
+    {
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime)
+            return Path.GetFullPath(runtime);
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } data)
+            return Path.GetFullPath(data);
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "router-balancing");
     }
 
     /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
