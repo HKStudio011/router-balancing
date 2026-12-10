@@ -43,6 +43,7 @@ catch (ArgumentException) { }
 // Staging được tạo trong try và luôn dọn trong finally — kể cả khi abort trước
 // khi đụng appDir, không để lại thư mục trích dở dưới %TEMP%.
 string? stagingDir = null;
+var applicationStarted = false;
 try
 {
     // 1. Trích zip sang staging — appDir chưa bị ghi gì, trích fail không để lại hỗn độn.
@@ -77,24 +78,41 @@ try
         goto error;
     }
 
-    // router-balancing.exe là target exe của app chính; backup best-effort —
-    // file bị thiếu quyền không được chặn luồng cập nhật.
     var exePath = Path.Combine(appDir, "router-balancing.exe");
-    var backupPath = exePath + ".bak";
-    try { File.Copy(exePath, backupPath, overwrite: true); } catch { }
-
-    // 3. Ghi staging → appDir (đã verify ghi được ở bước 2).
-    UpdateStager.CopyDirectory(stagingDir, appDir);
-
-    Process.Start(new ProcessStartInfo
+    var swap = FlatUpdateSwap.Apply(stagingDir, appDir);
+    try
     {
-        FileName = exePath,
-        UseShellExecute = true,
-        WorkingDirectory = appDir
-    });
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = exePath,
+            UseShellExecute = true,
+            WorkingDirectory = appDir
+        });
+        applicationStarted = true;
+    }
+    catch (Exception startError)
+    {
+        try
+        {
+            swap.Rollback();
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = true,
+                WorkingDirectory = appDir
+            });
+            applicationStarted = true;
+        }
+        catch (Exception rollbackError)
+        {
+            throw new InvalidOperationException("Application start failed and rollback/restart also failed.",
+                new AggregateException(startError, rollbackError));
+        }
+        throw;
+    }
 
-    // Dọn dẹp best-effort — file rác còn sót không ảnh hưởng functional của update.
-    try { File.Delete(backupPath); } catch { }
+    // Commit cleanup không được làm mất candidate nếu journal/backup không xóa hết.
+    swap.Commit();
     try { File.Delete(zipPath); } catch { }
     try { Directory.Delete(stagingDir, recursive: true); } catch { }
 
@@ -106,6 +124,22 @@ try
 catch (Exception ex)
 {
     Console.Error.WriteLine($"Update failed: {ex.Message}");
+    if (!applicationStarted)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(appDir, "router-balancing.exe"),
+                UseShellExecute = true,
+                WorkingDirectory = appDir
+            });
+        }
+        catch (Exception restartError)
+        {
+            Console.Error.WriteLine($"Could not restart the current application: {restartError.Message}");
+        }
+    }
     goto error;
 }
 finally
