@@ -37,7 +37,7 @@ install-root/
 
 - Trước khi install root bị đổi: start lại App cũ, không tải previous package.
 - Sau copy/startup failure: guard tải previous-tag từ GitHub, verify, xóa failed manifest và start `v1.12.4`.
-- `RolledBack` chỉ sau khi App cũ sẵn sàng + fake request. Nếu previous download/verify/readiness fail thì `RecoveryRequired`, không giả success.
+- `RolledBack` sau verified restore + clean runtime + normal start + owned `/health`; fake request/UI acceptance được kiểm riêng, không dùng CDP cho previous stable. Nếu previous download/verify/readiness fail thì `RecoveryRequired`, không giả success.
 
 ## Vì sao không chọn các cách khác
 

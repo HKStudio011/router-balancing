@@ -92,7 +92,7 @@ public sealed class LegacyRecoveryTests : IDisposable
     [Theory]
     [InlineData("Loading...")]
     [InlineData("Dashboard\nStatus\nStopped\nLive Trace\nrunning")]
-    public async Task RecoveryScript_WhenDashboardIsNotReady_ReturnsRecoveryRequiredWithoutRolledBack(
+    public async Task RecoveryScript_WhenDashboardIsNotReady_StillRollsBackAfterOwnedHealth(
         string dashboardBody)
     {
         await WriteHealthyBackupManifestAsync();
@@ -101,9 +101,9 @@ public sealed class LegacyRecoveryTests : IDisposable
         {
             var result = await RunRecovery(launch: true, dashboardBody: dashboardBody);
 
-            Assert.Equal(1, result.ExitCode);
+            Assert.Equal(0, result.ExitCode);
             var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json")));
-            Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+            Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
             if (outcome.RootElement.TryGetProperty("legacyProcessId", out var pid)
                 && pid.ValueKind == JsonValueKind.Number)
                 legacyPid = pid.GetInt32();
@@ -124,7 +124,7 @@ public sealed class LegacyRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task RecoveryScript_WhenDevToolsDoesNotRespond_ReturnsRecoveryRequiredWithinDeadline()
+    public async Task RecoveryScript_WhenDevToolsNotUsed_RollsBackAfterOwnedHealth()
     {
         await WriteHealthyBackupManifestAsync();
         int? legacyPid = null;
@@ -132,13 +132,12 @@ public sealed class LegacyRecoveryTests : IDisposable
         {
             var result = await RunRecovery(launch: true, dashboardHang: true);
 
-            Assert.Equal(1, result.ExitCode);
+            Assert.Equal(0, result.ExitCode);
             var outcomeText = File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json"));
             var outcome = JsonDocument.Parse(outcomeText);
-            Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
-            Assert.Contains("Dashboard was not ready before the readiness deadline",
-                outcome.RootElement.GetProperty("error").GetString());
-            Assert.True(File.Exists(Path.Combine(_state, "legacy-cdp-hang.entered")), outcomeText);
+            Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
+            Assert.False(File.Exists(Path.Combine(_state, "legacy-cdp-hang.entered")));
+            Assert.Equal(string.Empty, File.ReadAllText(Path.Combine(_state, "legacy-webview-arguments.txt")));
             if (outcome.RootElement.TryGetProperty("legacyProcessId", out var pid)
                 && pid.ValueKind == JsonValueKind.Number)
                 legacyPid = pid.GetInt32();

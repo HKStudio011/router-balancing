@@ -58,7 +58,7 @@
 - [ ] T022 [US2] Tích hợp Keeper-only plan với `GenerationUpdateService`: candidate handoff, drain, Dataset drain, pre-commit candidate rollback và retire đúng PID.
 - [ ] T023 [US2] Implement Owner-only planned disconnect: chặn ingress, drain, stop/start Owner, reconnect Keeper, restore public listener hoặc `RecoveryRequired`.
 - [ ] T024 [US2] Implement combined ordering theo compatibility: backend sẵn sàng trước, App cuối cùng, không thay component ngoài manifest.
-- [X] T025 [US2] Implement `PreviousReleaseRecovery`: previous-tag download/signature verify, chỉ restore component bị lỗi và chỉ ghi `RolledBack` sau UI/request thật. Focused 3/3; full suite 1856/0/22.
+- [X] T025 [US2] Implement `PreviousReleaseRecovery`: previous-tag download/signature verify, chỉ restore component bị lỗi và chỉ ghi `RolledBack` sau clean runtime + normal start + owned health. Fake request/UI acceptance được kiểm riêng, không dùng CDP cho previous stable. Focused 3/3; full suite 1856/0/22.
 - [ ] T026 [US2] Implement component-scoped file/process cleanup và queued/in-flight gate; hủy/timeout tiếp tục version cũ, không xóa request hoặc broad-kill.
 
 **Checkpoint:** App-only, Keeper-only, Owner-only và combined success/failure matrix đều có artifacts.
@@ -70,7 +70,7 @@
 - [ ] T029 [US3] Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced included-updater crash được supervisor phát hiện và gọi previous-release recovery.
 - [ ] T030 [US3] Implement migration guard success path trong `src/RouterBalancing.LegacyMigrationBootstrap/`: start/check App mới và chỉ commit sau readiness.
 - [ ] T031 [US3] Implement pre-copy failure path: start lại App hiện tại, không tải previous package khi chưa thay đổi install root.
-- [ ] T032 [US3] Implement post-copy/startup rollback: tải previous-tag, verify, xóa failed manifest, restore `v1.12.4` và chứng minh UI/request/settings/dataset.
+- [ ] T032 [US3] Implement post-copy/startup rollback: tải previous-tag, verify, xóa failed manifest, restore `v1.12.4` và chứng minh owned health/request/settings/dataset. Không yêu cầu UI/CDP evidence cho previous stable.
 - [ ] T033 [US3] Implement guard cleanup theo T010; chứng minh next start không chạy lại migration loop và không còn guard/staging state ngoài contract.
 - [ ] T034 [US3] Verify offline/missing-previous/invalid-signature luôn trả `RecoveryRequired`, không giả `RolledBack` và không xóa evidence.
 

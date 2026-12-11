@@ -144,7 +144,7 @@ router balancing test/
 - Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced updater crash được supervisor phát hiện và gọi recovery.
 - Precheck previous-tag/release/signature trước khi App cũ thoát.
 - Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.
-- Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify UI/request/settings/dataset.
+- Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify owned health/request/settings/dataset. Previous stable không cần UI/CDP evidence; interactive UI acceptance vẫn riêng.
 - Hoàn thiện cleanup guard theo spike; không giữ migration loop/staging sau success.
 - **Gate:** migration success + rollback thật đạt; offline/missing previous release báo `RecoveryRequired`.
 
@@ -199,7 +199,7 @@ Sau T043–T047 mới tiếp tục T018–T042 theo dependencies hiện có. T04
 
 **Thiết kế App mới:** launcher tạo pipe name và nonce ngẫu nhiên riêng cho lần start, truyền qua environment. Chỉ khi có cấu hình này, sau `Dashboard.OnAfterRender` đầu tiên có `Proxy.IsRunning`, App mở named-pipe server current-user-only, chờ có timeout, gửi một record không nhạy cảm gồm `PID + processStartedUtcTicks + nonce + Running` rồi đóng server. Launcher là client; nó retry có deadline, kiểm exact PID/start-time/nonce và kiểm process còn sống trước khi ghi terminal outcome. Wrong nonce, wrong process, disconnect, timeout hoặc Dashboard không render đều fail closed. Normal App start không có biến môi trường thì không tạo pipe. Không dùng raw DOM trong production exception/log/outcome.
 
-**Legacy `v1.12.4`:** binary đã ký không thể phát named-pipe ACK mới. Trước khi thay recovery path, làm throwaway spike không sửa production cho Windows UI Automation rồi `--remote-debugging-pipe` nếu cần. Spike chỉ kết luận feasibility; không được giữ CDP TCP, restart hai lần hoặc hạ readiness xuống health mà chưa quay lại xin quyết định. T044 không hoàn thành khi legacy readiness chưa có phương án đạt cùng contract.
+**Legacy `v1.12.4` — approved simplified contract 2026-12-11:** previous stable không cần UI/CDP evidence. Rollback chỉ cần tải đúng previous GitHub release, verify chữ ký/hash, restore component, clean runtime tạm, giữ persistent data, start bằng entry point bình thường và xác nhận owned `/health`; thiếu evidence thì `RecoveryRequired`. Không dùng CDP, UIA, UAC hoặc restart hai lần cho legacy. Fake-provider request và interactive UI acceptance vẫn là gate riêng, không phải production rollback probe.
 
 **Acceptance:** CDP/DOM chỉ nằm trong test project. Dashboard có dedicated status element; probe đọc exact trimmed status thay vì tìm `Running` trong toàn DOM. Test vectors phải gồm `Stopped` với trace legend `running`, localized Running/Stopped và prompt/response trong expanded modal để chứng minh không scan/log nhầm.
 

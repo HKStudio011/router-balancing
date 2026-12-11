@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
@@ -122,14 +120,11 @@ try
                 UseShellExecute = false,
                 WorkingDirectory = appDir
             };
-            // Released v1.12.4 không có named-pipe ACK; đây là compatibility path tạm thời,
-            // tách khỏi candidate mới và vẫn chờ legacy-readiness spike trước T044 completion.
-            var restoredDebugPort = FreePort();
-            LegacyAppReadiness.ConfigureForProcessStart(restoredStart, restoredDebugPort);
+            // Previous stable chỉ cần normal start + owned health; không bật CDP cho rollback.
             restored = Process.Start(restoredStart)
                 ?? throw new InvalidOperationException("Previous application could not be restarted.");
             applicationStarted = true;
-            await LegacyAppReadiness.WaitForDashboardAsync(restoredDebugPort, TimeSpan.FromSeconds(60));
+            await LegacyProcessReadiness.WaitAsync(restored, TimeSpan.FromSeconds(60), CancellationToken.None);
             swap.CompleteRollback();
         }
         catch (Exception rollbackError)
@@ -200,15 +195,6 @@ finally
     {
         try { Directory.Delete(stagingDir, recursive: true); } catch { }
     }
-}
-
-static int FreePort()
-{
-    var listener = new TcpListener(IPAddress.Loopback, 0);
-    listener.Start();
-    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-    listener.Stop();
-    return port;
 }
 
 static async Task<int> RunLegacyMigration(string[] args)

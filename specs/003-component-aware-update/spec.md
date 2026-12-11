@@ -126,7 +126,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-006**: Combined update phải hoàn tất backend tương thích trước và App entry point sau cùng.
 - **FR-007**: Trước update phải xác định previous-tag và xác nhận previous package/signature còn khả dụng trên GitHub; thiếu rollback source thì không bắt đầu update.
 - **FR-008**: Rollback phải tải và verify previous package từ GitHub, chỉ restore component bị lỗi và không nhét previous binaries vào update ZIP.
-- **FR-009**: `RolledBack` chỉ được ghi khi component cũ sẵn sàng và request thật thành công; lỗi khôi phục phải là `RecoveryRequired`.
+- **FR-009**: `RolledBack` chỉ được ghi khi previous package đã được tải/verify từ GitHub, restore đúng component, runtime tạm được dọn sạch và process cũ start với owned `/health`; không yêu cầu UI/CDP evidence cho previous stable. Fake-provider request và interactive UI acceptance được kiểm riêng; lỗi khôi phục phải là `RecoveryRequired`.
 - **FR-010**: Mọi update từ runtime mới phải chạy updater từ package vừa tải sau khi signature và manifest/hash được verify, không dùng installed/shadow updater làm source of truth; điều này cho phép updater tự update giữa các release. Riêng hop đầu từ released `v1.12.4` được phép delegate một lần tới included migration guard vì released updater chỉ copy/start.
 - **FR-011**: DB/settings/providers/client keys/dataset phải được giữ; runtime role/epoch/named-pipe state phải được tạo mới khi cần và không được chặn khởi động.
 - **FR-012**: Dataset Export phải lưu prompt/response đúng một lần cho request trước/trong/sau update và drain trước Keeper retire hoặc báo lỗi timeout rõ ràng.

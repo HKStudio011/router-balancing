@@ -65,8 +65,10 @@ public sealed class LegacyProcessReadinessTests
         }
     }
 
-    [Fact]
-    public async Task StartAppAndWaitAsync_WithoutUiOwnedHealthListener_ReturnsAfterNamedPipeAck()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAndWaitAsync_Branches_DoNotEnableRemoteDebugging(bool namedPipeReadiness)
     {
         var root = Directory.CreateTempSubdirectory("rb-readiness-pipe-").FullName;
         var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
@@ -97,14 +99,18 @@ public sealed class LegacyProcessReadinessTests
             UseShellExecute = false,
         };
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = state;
-        start.Environment["ROUTER_BALANCING_TEST_READINESS_ONLY"] = "true";
+        if (namedPipeReadiness) start.Environment["ROUTER_BALANCING_TEST_READINESS_ONLY"] = "true";
         int? processId = null;
         try
         {
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            processId = await new SystemMigrationProcessRunner().StartAppAndWaitAsync(start, cancellation.Token);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var runner = new SystemMigrationProcessRunner();
+            processId = namedPipeReadiness
+                ? await runner.StartAppAndWaitAsync(start, cancellation.Token)
+                : await runner.StartLegacyAndWaitAsync(start, cancellation.Token);
             using var process = Process.GetProcessById(processId.Value);
             Assert.False(process.HasExited);
+            Assert.Equal(string.Empty, File.ReadAllText(Path.Combine(state, "legacy-webview-arguments.txt")));
         }
         finally
         {

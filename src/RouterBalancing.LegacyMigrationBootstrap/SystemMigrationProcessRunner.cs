@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text;
 using RouterBalancing.Contracts.Readiness;
@@ -88,18 +86,10 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
         TraceStart(startInfo, "LegacyValidateStarted");
         ValidateWindowsExecutable(startInfo.FileName);
         AppReadinessLaunch? readiness = null;
-        var debugPort = 0;
         if (namedPipeReadiness)
         {
             readiness = AppReadinessLaunch.Create();
             AppReadinessPipe.ConfigureForProcessStart(startInfo, readiness);
-        }
-        else
-        {
-            // Released v1.12.4 không có named-pipe ACK; compatibility path này vẫn mở
-            // cho tới khi legacy-readiness spike kết luận phương án không TCP.
-            debugPort = FreePort();
-            LegacyAppReadiness.ConfigureForProcessStart(startInfo, debugPort);
         }
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Legacy App process could not be started.");
@@ -114,9 +104,8 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             }
             else
             {
-                await Task.WhenAll(
-                    LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken),
-                    LegacyAppReadiness.WaitForDashboardAsync(debugPort, TimeSpan.FromSeconds(60), cancellationToken));
+                // Previous stable chỉ cần owned health; không bật CDP/UI probe cho rollback.
+                await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
             }
             TraceStart(startInfo, $"LegacyHealthy={process.Id}");
             return process.Id;
@@ -131,15 +120,6 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             }
             throw;
         }
-    }
-
-    private static int FreePort()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
     }
 
     private static string? RuntimeDirectory(ProcessStartInfo startInfo) =>

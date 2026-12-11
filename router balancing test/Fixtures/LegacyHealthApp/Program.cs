@@ -14,6 +14,8 @@ var state = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"
     ?? throw new InvalidOperationException("State directory was not propagated.");
 Directory.CreateDirectory(state);
 File.WriteAllText(Path.Combine(state, "legacy-state-directory.txt"), Path.GetFullPath(state));
+var debugArguments = Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") ?? string.Empty;
+File.WriteAllText(Path.Combine(state, "legacy-webview-arguments.txt"), debugArguments);
 if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_TEST_READINESS_ONLY") == "true")
 {
     await Task.Delay(200);
@@ -22,7 +24,6 @@ if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_TEST_READINESS_ONLY") =
 }
 await Task.Delay(2000);
 
-var debugArguments = Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") ?? string.Empty;
 var debugPortMatch = Regex.Match(debugArguments, @"--remote-debugging-port=(\d+)");
 var requestedPort = debugPortMatch.Success ? int.Parse(debugPortMatch.Groups[1].Value) : 0;
 var builder = WebApplication.CreateSlimBuilder();
