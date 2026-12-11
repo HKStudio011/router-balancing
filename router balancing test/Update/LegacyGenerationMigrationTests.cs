@@ -223,6 +223,14 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        for (var attempt = 0; attempt < 20 && Directory.Exists(_root); attempt++)
+        {
+            try { Directory.Delete(_root, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 19) throw;
+                Thread.Sleep(250);
+            }
+        }
     }
 }
