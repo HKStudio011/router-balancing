@@ -64,7 +64,12 @@ internal static class UpdateStager
         if (Directory.Exists(final) || File.Exists(final))
         {
             if (packagePath is not null && Directory.Exists(final) && SignedManifestMatches(packagePath, final))
+            {
+                // bundle.json khớp chỉ chứng minh signed metadata; executable/DLL trên disk vẫn phải
+                // được revalidate trước khi retry coi existing generation là staged thành công.
+                GenerationPackageValidator.Validate(final, releaseId, "win-x64");
                 return final;
+            }
             throw new InvalidDataException("Generation release already exists and is immutable.");
         }
         GenerationPackageValidator.Validate(staging, releaseId, "win-x64");

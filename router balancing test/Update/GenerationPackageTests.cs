@@ -73,6 +73,22 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void ExistingGeneration_WithSameManifestButTamperedPayload_IsRejected()
+    {
+        var source = CreateGeneration("release-a");
+        var zip = Path.Combine(_root, "release.zip");
+        ZipFile.CreateFromDirectory(source, zip);
+        var first = UpdateStager.ExtractToUniqueStaging(zip, Path.Combine(_root, "work"));
+        var second = UpdateStager.ExtractToUniqueStaging(zip, Path.Combine(_root, "work"));
+        var generations = Path.Combine(_root, "Generations");
+        var final = UpdateStager.CommitGeneration(first, generations, "release-a");
+        File.AppendAllText(Path.Combine(final, "App", "router-balancing.exe"), "tampered");
+
+        Assert.Throws<InvalidDataException>(() =>
+            UpdateStager.CommitGeneration(second, generations, "release-a", zip));
+    }
+
+    [Fact]
     public void OwnerInspector_RevalidatesSignatureHashAndFinalPath()
     {
         using var key = new TestSigningKey();
