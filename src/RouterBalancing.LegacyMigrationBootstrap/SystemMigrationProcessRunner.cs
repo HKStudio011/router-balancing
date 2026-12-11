@@ -36,6 +36,9 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             process.BeginErrorReadLine();
         }
         while (!process.HasExited) await Task.Delay(50, cancellationToken);
+        // HasExited không đảm bảo OutputDataReceived/ErrorDataReceived đã flush xong.
+        // WaitForExit đồng bộ sau exit là flush boundary của .NET cho async output events.
+        process.WaitForExit();
 
         string output = string.Empty;
         string error = string.Empty;
