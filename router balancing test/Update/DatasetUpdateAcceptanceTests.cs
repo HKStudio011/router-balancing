@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.LegacyMigrationBootstrap;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
@@ -35,7 +34,7 @@ public sealed class DatasetUpdateAcceptanceTests
             await LegacyProcessReadiness.WaitAsync(legacy, TimeSpan.FromSeconds(30),
                 TestContext.Current.CancellationToken);
             var clientKey = await ComponentRequestProbe.SeedAsync(persistentDataDirectory, datasetDirectory, provider,
-                TestContext.Current.CancellationToken);
+                TestContext.Current.CancellationToken, closeToTray: false);
             await StopProcessAsync(legacy.Id);
 
             // v1.12.4 cache AppSettings lúc startup; restart sau seed mới phản ánh Dataset Export thật của user.
@@ -58,18 +57,19 @@ public sealed class DatasetUpdateAcceptanceTests
                 TestContext.Current.CancellationToken);
             var publicPort = FreePort();
             var updaterTask = RunLegacyUpdaterAsync(fixture.Released, updatePublicKey,
-                legacyBinaries, package, publicPort, copyLegacyToInstall: false);
-            var migrationStateAtRelease = await WaitForLegacyOwnerBoundaryAsync(fixture.InstallRoot,
-                TestContext.Current.CancellationToken);
-            Assert.False(duringTask.IsCompleted, "The in-flight response completed before the migration boundary.");
+                legacyBinaries, package, publicPort, copyLegacyToInstall: false, parentPid: seededLegacy.Id);
+            const string updateBoundaryAtRelease = "WaitingForParentExit";
+            Assert.False(duringTask.IsCompleted, "The in-flight response completed before the updater parent wait.");
             Assert.False(seededLegacy.HasExited, "Legacy retired before the in-flight response was released.");
             Assert.False(updaterTask.IsCompleted, "Updater completed before the in-flight response was released.");
             provider.ReleaseResponses();
             var during = await duringTask;
-            var updaterExit = await updaterTask;
-            Assert.Equal(0, updaterExit);
+            Assert.True(seededLegacy.CloseMainWindow(),
+                "Legacy did not expose a main window for graceful retirement after the in-flight record drained.");
             await seededLegacy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             var oldProcessExitUtc = seededLegacy.ExitTime.ToUniversalTime();
+            var updaterExit = await updaterTask;
+            Assert.Equal(0, updaterExit);
             var datasetLastWriteUtc = File.GetLastWriteTimeUtc(
                 Path.Combine(datasetDirectory, DatasetPaths.FileName(DateOnly.FromDateTime(DateTime.UtcNow))));
             Assert.True(datasetLastWriteUtc <= oldProcessExitUtc,
@@ -122,7 +122,9 @@ public sealed class DatasetUpdateAcceptanceTests
                 ["migrationState"] = committed.State,
                 ["requestsWithAppUiClosed"] = true,
                 ["inFlightUpdateWindowObserved"] = true,
-                ["migrationStateAtRelease"] = migrationStateAtRelease,
+                ["updateBoundaryAtRelease"] = updateBoundaryAtRelease,
+                ["legacyProcessId"] = seededLegacy.Id,
+                ["legacyGracefulCloseRequested"] = true,
                 ["datasetLastWriteUtc"] = datasetLastWriteUtc,
                 ["oldProcessExitUtc"] = oldProcessExitUtc,
             });
@@ -140,33 +142,6 @@ public sealed class DatasetUpdateAcceptanceTests
         {
             TrackRootProcesses(fixture.Released);
             fixture.CopyStateEvidence("dataset-update");
-        }
-    }
-
-    private static async Task<string> WaitForLegacyOwnerBoundaryAsync(string installRoot,
-        CancellationToken cancellationToken)
-    {
-        var path = Path.Combine(installRoot, "legacy-migration.json");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
-        while (true)
-        {
-            try
-            {
-                if (File.Exists(path))
-                {
-                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
-                    using var journal = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
-                    var state = journal.RootElement.GetProperty("State").GetString();
-                    if (state is "OwnerStarted" or "Completed") return state;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or JsonException)
-            {
-                // Journal được ghi nguyên file trong lúc migration; đọc lại trong cùng deadline.
-            }
-            await Task.Delay(25, timeout.Token);
         }
     }
 }

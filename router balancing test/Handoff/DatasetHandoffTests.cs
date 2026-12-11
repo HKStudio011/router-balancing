@@ -125,7 +125,7 @@ public sealed class DatasetHandoffTests
         private readonly TaskCompletionSource<bool> _never = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _drainStarted;
         public event Action Changed { add { } remove { } }
-        public DatasetStats Stats => default;
+        public DatasetStats Stats => new(0, 0, 0, 0, 0, 0, 0, 0, null);
         public bool HasPendingWork => true;
         public void Capture(DatasetCapture capture) { }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -63,7 +63,7 @@ internal static class ComponentRequestProbe
 
     /// <summary>Seed trước khi start process có settings cache; trả client key cho request probe.</summary>
     public static async Task<string> SeedAsync(string dataDirectory, string datasetDirectory,
-        FakeLlmProvider provider, CancellationToken cancellationToken = default)
+        FakeLlmProvider provider, CancellationToken cancellationToken = default, bool closeToTray = true)
     {
         await WaitForSchemaAsync(dataDirectory, cancellationToken);
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
@@ -72,6 +72,7 @@ internal static class ComponentRequestProbe
         var dbFactory = new ProbeDbContextFactory(options);
         var settings = new AppSettingsService(dbFactory);
         settings.Set(SettingsKeys.TransientMaxRetries, 0);
+        settings.Set(SettingsKeys.CloseToTray, closeToTray);
         settings.Set(SettingsKeys.DatasetExportEnabled, true);
         settings.Set(SettingsKeys.DatasetExportPath, datasetDirectory);
         var protector = new DpapiSecretProtector();

@@ -560,7 +560,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, legacy, zip, port);
 
     internal static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, string publicKeyBase64,
-        string legacy, string zip, int port, bool copyLegacyToInstall = true)
+        string legacy, string zip, int port, bool copyLegacyToInstall = true, int? parentPid = null)
     {
         if (copyLegacyToInstall) CopyDirectory(legacy, fixture.InstallRoot);
         var shadow = Path.Combine(fixture.Root, "updater-shadow");
@@ -572,7 +572,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         start.WorkingDirectory = shadow;
         start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = publicKeyBase64;
         start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
-        AddArguments(start, "--zip", isolatedZip, "--pid", "99999999", "--app-dir", fixture.InstallRoot);
+        AddArguments(start, "--zip", isolatedZip, "--pid", parentPid?.ToString() ?? "99999999",
+            "--app-dir", fixture.InstallRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start legacy updater.");
         fixture.Track(process);
         var stdout = process.StandardOutput.ReadToEndAsync();
