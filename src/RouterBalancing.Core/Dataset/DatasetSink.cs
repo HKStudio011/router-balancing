@@ -43,7 +43,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
 
     private readonly IAppSettingsService _settings;
     private readonly ILogService _log;
-    private readonly Channel<DatasetCapture> _channel;
+    private Channel<DatasetCapture> _channel;
 
     /// <summary>Mutex bảo vệ <see cref="_writerTask"/> và linearize recovery, start, handoff, dispose.</summary>
     private readonly object _startGate = new();
@@ -74,6 +74,8 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
     private string? _currentFile;
     private string? _currentDirectory;
     private bool _storageReady;
+    private int _processing;
+    private bool _handoff;
 
     // Capture đã dequeue nhưng chưa chuẩn bị được storage/mở file phải replay sau Settings recovery.
     private DatasetCapture? _pendingCapture;
@@ -144,6 +146,10 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
         Interlocked.Read(ref _externalizedPayloadBytes));
 
     /// <inheritdoc />
+    public bool HasPendingWork => _pendingCapture is not null || Interlocked.Read(ref _pendingBytes) > 0
+        || Volatile.Read(ref _processing) != 0;
+
+    /// <inheritdoc />
     public void Capture(DatasetCapture capture)
     {
         try
@@ -154,7 +160,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
             // không enqueue và không đếm SkippedQueueFull. Hàng đợi "đầy" khi writer không rút là
             // trạng thái không có thật, đếm vào sẽ cho UI số vô nghĩa (review ruling round 1);
             // sau dispose channel complete, mọi counter phải đứng yên.
-            if (Volatile.Read(ref _disabled) || Volatile.Read(ref _disposed))
+            if (Volatile.Read(ref _disabled) || Volatile.Read(ref _disposed) || Volatile.Read(ref _handoff))
             {
                 return;
             }
@@ -209,6 +215,22 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
                 _settings.SettingsChanged -= OnSettingsChanged;
                 _channel.Writer.TryComplete();
                 writerTask = _writerTask;
+                var hasRetainedWork = _pendingCapture is not null || Interlocked.Read(ref _pendingBytes) > 0;
+                if ((writerTask is null || writerTask.IsCompleted) && hasRetainedWork)
+                {
+                    if (Volatile.Read(ref _disabled))
+                    {
+                        SafeLog("dispose", new InvalidOperationException(
+                            "DatasetSink has retained records but its writer is disabled."));
+                    }
+                    else
+                    {
+                        // Capture có thể đã enqueue ngay trước EnsureStarted. Channel đã complete nên
+                        // final writer chỉ drain rồi thoát, không mở lifetime mới sau dispose.
+                        _writerTask = Task.Run(WriterLoopAsync);
+                        writerTask = _writerTask;
+                    }
+                }
             }
 
             if (writerTask is not null)
@@ -221,10 +243,77 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
                     SafeLog("dispose", new TimeoutException($"DatasetSink writer chưa thoát sau {DisposeTimeoutMs}ms."));
                 }
             }
+            if (HasPendingWork)
+            {
+                SafeLog("dispose pending records", new InvalidOperationException(
+                    "DatasetSink dispose completed with pending records."));
+            }
         }
         catch (Exception ex)
         {
             SafeLog(nameof(DisposeAsync), ex);
+        }
+    }
+
+    /// <summary>Dừng nhận capture mới, drain rồi đóng file mà không dispose vĩnh viễn sink.</summary>
+    public async ValueTask<bool> DrainForHandoffAsync()
+    {
+        Task? writerTask;
+        lock (_startGate)
+        {
+            if (Volatile.Read(ref _disposed)) return false;
+            Volatile.Write(ref _handoff, true);
+            _channel.Writer.TryComplete();
+            writerTask = _writerTask;
+            if (writerTask is null && HasPendingWork && !Volatile.Read(ref _disabled))
+            {
+                _writerTask = Task.Run(WriterLoopAsync);
+                writerTask = _writerTask;
+            }
+        }
+
+        if (writerTask is not null)
+            _ = await Task.WhenAny(writerTask, Task.Delay(DisposeTimeoutMs));
+
+        lock (_startGate)
+        {
+            if (writerTask is not null && !writerTask.IsCompleted) return false;
+            CloseFiles();
+            return !HasPendingWork;
+        }
+    }
+
+    /// <summary>Cho old generation tiếp tục capture sau rollback mà không bỏ pending work.</summary>
+    public async ValueTask<bool> ResumeAfterHandoffAsync()
+    {
+        Task? oldWriter;
+        lock (_startGate)
+        {
+            if (Volatile.Read(ref _disposed)) return false;
+            if (!Volatile.Read(ref _handoff)) return true;
+            oldWriter = _writerTask;
+        }
+        if (oldWriter is not null)
+        {
+            var finished = await Task.WhenAny(oldWriter, Task.Delay(DisposeTimeoutMs));
+            if (finished != oldWriter) return false;
+        }
+
+        lock (_startGate)
+        {
+            if (Volatile.Read(ref _disposed)) return false;
+            var remaining = new List<DatasetCapture>();
+            while (_channel.Reader.TryRead(out var capture)) remaining.Add(capture);
+            _channel = Channel.CreateBounded<DatasetCapture>(new BoundedChannelOptions(QueueDepthLimit)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+            });
+            foreach (var capture in remaining) _channel.Writer.TryWrite(capture);
+            Volatile.Write(ref _handoff, false);
+            _storageReady = false;
+            _writerTask = null;
+            if (HasPendingWork) EnsureStarted();
+            return true;
         }
     }
 
@@ -239,7 +328,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
         {
             // Capture có thể đã qua gate trước khi failure/dispose publish; kiểm tra lại dưới lock
             // để request lỡ enqueue trong khoảng hở không tự tạo writer ngoài recovery/dispose.
-            if (Volatile.Read(ref _disposed) || Volatile.Read(ref _disabled))
+            if (Volatile.Read(ref _disposed) || Volatile.Read(ref _disabled) || Volatile.Read(ref _handoff))
             {
                 return;
             }
@@ -276,9 +365,14 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
             // Chỉ generation mới hơn failure đã publish mới recovery. Đọc/ghi dưới cùng gate với
             // PublishFailure làm transition nguyên tử: callback save cũ resume muộn không thể xoá
             // failure mới, và failure không thể chen giữa check và clear của một save hợp lệ.
+            // Path hoặc recovery state được resolve lại trên writer thread, không đóng file trên
+            // Settings caller. Nếu writer đã thoát, pending work phải tự đăng ký writer mới.
+            _storageReady = false;
             if (generation > Volatile.Read(ref _failureGeneration))
             {
                 Volatile.Write(ref _disabled, false);
+                if (_pendingCapture is not null || Interlocked.Read(ref _pendingBytes) > 0)
+                    EnsureStarted();
             }
         }
     }
@@ -293,6 +387,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
         {
             while (true)
             {
+                if (Volatile.Read(ref _handoff) && !HasPendingWork) break;
                 if (!EnsureDestinationDirectory())
                 {
                     // _disabled đã được đặt TRƯỚC khi log — Capture mới return ngay cho tới khi
@@ -347,6 +442,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
                 // Dispose/EnsureStarted để queue không bị bỏ lại và không start sau dispose.
                 _writerTask = null;
                 if (!Volatile.Read(ref _disposed)
+                    && !Volatile.Read(ref _handoff)
                     && !_channel.Reader.Completion.IsCompleted
                     && !Volatile.Read(ref _disabled))
                 {
@@ -363,6 +459,7 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
     /// </summary>
     private void Process(DatasetCapture capture)
     {
+        Interlocked.Increment(ref _processing);
         try
         {
             // Record đã rời queue — trừ byte đang chờ (cùng công thức với Capture để counter về 0).
@@ -466,6 +563,10 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
             }
 
             LogOnce(ref _recordErrorLogs, "write record", ex);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _processing);
         }
 
         InvokeChanged();

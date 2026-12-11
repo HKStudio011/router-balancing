@@ -91,6 +91,27 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             || !newStatus.ReadyForIngress || newStatus.DispatchAllowed)
             throw new InvalidOperationException("New generation is no longer ready for activation.");
         await WaitForPublicWritersAsync(session, session.OldGenerationId);
+        Acknowledgement datasetDrain;
+        try
+        {
+            datasetDrain = await oldGeneration.Control.DrainDatasetAsync(command,
+                deadline: DateTime.UtcNow.Add(_barrierTimeout));
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            RequireRecovery("Dataset drain timed out before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+        catch (Grpc.Core.RpcException ex)
+        {
+            RequireRecovery("Dataset drain failed before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+        if (!datasetDrain.Accepted)
+        {
+            RequireRecovery("Dataset writer retained pending records before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason);
+        }
         session.CommitActivation();
         journal?.Record(session);
         registry.SetDispatchOwner(session.NewGenerationId);

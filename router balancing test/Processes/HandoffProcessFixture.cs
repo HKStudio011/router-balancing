@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using RouterBalancing.Core.Domain;
+using RouterBalancing.Core.Dataset;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Security;
@@ -36,15 +37,17 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly bool _failNewActivationAck;
     private readonly bool _unknownWithdrawal;
     private readonly bool _useHttp2;
+    private readonly IDatasetSink? _datasetSink;
 
     internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
         int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
         bool failNewActivationAck = false, bool useHttp2 = false, bool unknownWithdrawal = false,
-        TimeSpan? barrierTimeout = null)
+        TimeSpan? barrierTimeout = null, IDatasetSink? datasetSink = null)
     {
         _failNewActivationAck = failNewActivationAck;
         _unknownWithdrawal = unknownWithdrawal;
         _useHttp2 = useHttp2;
+        _datasetSink = datasetSink;
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
         DbInitializer.Initialize(_db.CreateFactory());
@@ -58,6 +61,8 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
             barrierTimeout);
     }
 
+    internal AppSettingsService Settings => _settings;
+    internal LogService Log => _log;
     internal GatedUpstream OldUpstream { get; }
     internal GatedUpstream NewUpstream { get; }
     internal GenerationClientRegistry Registry { get; }
@@ -147,6 +152,7 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         builder.Services.AddSingleton<ILogService>(_log);
         builder.Services.AddSingleton<IDbContextFactory<RouterBalancingDbContext>>(_db.CreateFactory());
         builder.Services.AddSingleton<IClientKeyService>(_clientKeys);
+        if (_datasetSink is not null) builder.Services.AddSingleton<IDatasetSink>(_datasetSink);
         ProxyApp.ConfigureServices(builder, _protector, new DirectProxyPool());
         builder.Services.AddSingleton(upstream);
         var eventBus = new KeeperEventBus();

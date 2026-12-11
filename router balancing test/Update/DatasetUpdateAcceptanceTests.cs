@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json;
+using RouterBalancing.Core.Dataset;
 using RouterBalancing.LegacyMigrationBootstrap;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
@@ -46,12 +48,32 @@ public sealed class DatasetUpdateAcceptanceTests
             var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(seededLegacy.Id));
             var before = await ComponentRequestProbe.SendAsync(persistentDataDirectory, legacyPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_BEFORE_UPDATE", clientKey);
-            await StopProcessAsync(seededLegacy.Id);
 
+            // Giữ một request thật ở upstream trong lúc updater/handoff/retire chạy. Updater không
+            // được hoàn tất trước response và dataset record của request này đã drain.
+            provider.HoldResponses();
+            var duringTask = ComponentRequestProbe.SendAsync(persistentDataDirectory, legacyPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_DURING_UPDATE", clientKey);
+            await provider.WaitForRequestCountAsync(2, TimeSpan.FromSeconds(15),
+                TestContext.Current.CancellationToken);
             var publicPort = FreePort();
-            var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, updatePublicKey,
+            var updaterTask = RunLegacyUpdaterAsync(fixture.Released, updatePublicKey,
                 legacyBinaries, package, publicPort, copyLegacyToInstall: false);
+            var migrationStateAtRelease = await WaitForLegacyOwnerBoundaryAsync(fixture.InstallRoot,
+                TestContext.Current.CancellationToken);
+            Assert.False(duringTask.IsCompleted, "The in-flight response completed before the migration boundary.");
+            Assert.False(seededLegacy.HasExited, "Legacy retired before the in-flight response was released.");
+            Assert.False(updaterTask.IsCompleted, "Updater completed before the in-flight response was released.");
+            provider.ReleaseResponses();
+            var during = await duringTask;
+            var updaterExit = await updaterTask;
             Assert.Equal(0, updaterExit);
+            await seededLegacy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            var oldProcessExitUtc = seededLegacy.ExitTime.ToUniversalTime();
+            var datasetLastWriteUtc = File.GetLastWriteTimeUtc(
+                Path.Combine(datasetDirectory, DatasetPaths.FileName(DateOnly.FromDateTime(DateTime.UtcNow))));
+            Assert.True(datasetLastWriteUtc <= oldProcessExitUtc,
+                $"Dataset write must precede old-process retirement. Write={datasetLastWriteUtc:O}; Exit={oldProcessExitUtc:O}");
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
             Assert.True(committed.AppProcessId > 0);
@@ -79,19 +101,30 @@ public sealed class DatasetUpdateAcceptanceTests
             var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART", clientKey);
 
-            Assert.Equal(3, DatasetEvidenceReader.CountRecords(datasetDirectory));
-            Assert.NotEqual(before.RequestId, after.RequestId);
-            Assert.NotEqual(before.RequestId, restarted.RequestId);
-            Assert.NotEqual(after.RequestId, restarted.RequestId);
+            Assert.Equal(4, DatasetEvidenceReader.CountRecords(datasetDirectory));
+            var requestIds = new[] { before.RequestId, during.RequestId, after.RequestId, restarted.RequestId };
+            Assert.Equal(4, requestIds.Distinct(StringComparer.Ordinal).Count());
+            var expectedPrompts = new[] { "PROMPT_BEFORE_UPDATE", "PROMPT_DURING_UPDATE",
+                "PROMPT_AFTER_UPDATE", "PROMPT_AFTER_RESTART" };
+            for (var index = 0; index < requestIds.Length; index++)
+            {
+                var record = DatasetEvidenceReader.ReadSingleRecord(datasetDirectory, requestIds[index]);
+                DatasetEvidenceReader.AssertPromptAndCompletion(record, expectedPrompts[index], provider.ResponseMarker);
+            }
             fixture.WriteSummary("dataset-update", new Dictionary<string, object?>
             {
                 ["state"] = "Passed",
                 ["beforeRequestId"] = before.RequestId,
+                ["duringRequestId"] = during.RequestId,
                 ["afterRequestId"] = after.RequestId,
                 ["restartedRequestId"] = restarted.RequestId,
                 ["datasetRecordCount"] = DatasetEvidenceReader.CountRecords(datasetDirectory),
                 ["migrationState"] = committed.State,
                 ["requestsWithAppUiClosed"] = true,
+                ["inFlightUpdateWindowObserved"] = true,
+                ["migrationStateAtRelease"] = migrationStateAtRelease,
+                ["datasetLastWriteUtc"] = datasetLastWriteUtc,
+                ["oldProcessExitUtc"] = oldProcessExitUtc,
             });
         }
         catch (Exception ex)
@@ -107,6 +140,33 @@ public sealed class DatasetUpdateAcceptanceTests
         {
             TrackRootProcesses(fixture.Released);
             fixture.CopyStateEvidence("dataset-update");
+        }
+    }
+
+    private static async Task<string> WaitForLegacyOwnerBoundaryAsync(string installRoot,
+        CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(installRoot, "legacy-migration.json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        while (true)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    using var journal = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
+                    var state = journal.RootElement.GetProperty("State").GetString();
+                    if (state is "OwnerStarted" or "Completed") return state;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or JsonException)
+            {
+                // Journal được ghi nguyên file trong lúc migration; đọc lại trong cùng deadline.
+            }
+            await Task.Delay(25, timeout.Token);
         }
     }
 }

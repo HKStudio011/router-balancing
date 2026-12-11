@@ -14,6 +14,7 @@ internal sealed class FakeLlmProvider : IAsyncDisposable
     private readonly List<FakeProviderRequest> _requests = [];
     private readonly object _gate = new();
     private WebApplication? _app;
+    private ManualResetEventSlim? _responseGate;
 
     public FakeLlmProvider(string responseMarker = "GENERATIONAL_REQUEST_OK", bool useSse = true)
     {
@@ -44,6 +45,8 @@ internal sealed class FakeLlmProvider : IAsyncDisposable
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
+            if (_responseGate is { } responseGate)
+                await Task.Run(() => responseGate.Wait(context.RequestAborted), context.RequestAborted);
             if (UseSse && HasStreamTrue(body))
             {
                 await WriteSseAsync(context);
@@ -142,9 +145,16 @@ internal sealed class FakeLlmProvider : IAsyncDisposable
         await context.Response.WriteAsync("data: [DONE]\n\n", context.RequestAborted);
     }
 
+    /// <summary>Giữ response sau khi request đã tới provider để tạo in-flight update window thật.</summary>
+    public void HoldResponses() => _responseGate = new ManualResetEventSlim(false);
+
+    /// <summary>Nhả mọi response đang giữ để drain hoàn tất.</summary>
+    public void ReleaseResponses() => _responseGate?.Set();
+
     public async ValueTask DisposeAsync()
     {
         if (_app is not null) await _app.DisposeAsync();
+        _responseGate?.Dispose();
     }
 }
 
