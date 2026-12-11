@@ -1,7 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text;
+using RouterBalancing.Contracts.Readiness;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -67,15 +70,51 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
 
     /// <inheritdoc />
     [SupportedOSPlatform("windows")]
-    public async Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    public Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        StartAndWaitAsync(startInfo, cancellationToken, namedPipeReadiness: true);
+
+    /// <inheritdoc />
+    [SupportedOSPlatform("windows")]
+    public Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        StartAndWaitAsync(startInfo, cancellationToken, namedPipeReadiness: false);
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<int> StartAndWaitAsync(ProcessStartInfo startInfo,
+        CancellationToken cancellationToken, bool namedPipeReadiness)
     {
         TraceStart(startInfo, "LegacyValidateStarted");
         ValidateWindowsExecutable(startInfo.FileName);
+        AppReadinessLaunch? readiness = null;
+        var debugPort = 0;
+        if (namedPipeReadiness)
+        {
+            readiness = AppReadinessLaunch.Create();
+            AppReadinessPipe.ConfigureForProcessStart(startInfo, readiness);
+        }
+        else
+        {
+            // Released v1.12.4 không có named-pipe ACK; compatibility path này vẫn mở
+            // cho tới khi legacy-readiness spike kết luận phương án không TCP.
+            debugPort = FreePort();
+            LegacyAppReadiness.ConfigureForProcessStart(startInfo, debugPort);
+        }
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Legacy App process could not be started.");
         try
         {
-            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
+            if (namedPipeReadiness)
+            {
+                // App mới có Owner riêng; ACK đã chứng minh UI render sau Owner-control status,
+                // không được đòi /health trên chính UI PID như legacy in-process App.
+                await AppReadinessPipe.WaitForAcknowledgementAsync(
+                    readiness!, process, TimeSpan.FromSeconds(60), cancellationToken);
+            }
+            else
+            {
+                await Task.WhenAll(
+                    LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken),
+                    LegacyAppReadiness.WaitForDashboardAsync(debugPort, TimeSpan.FromSeconds(60), cancellationToken));
+            }
             TraceStart(startInfo, $"LegacyHealthy={process.Id}");
             return process.Id;
         }
@@ -89,6 +128,15 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             }
             throw;
         }
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     private static string? RuntimeDirectory(ProcessStartInfo startInfo) =>

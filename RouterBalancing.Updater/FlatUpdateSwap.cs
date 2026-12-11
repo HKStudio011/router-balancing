@@ -9,6 +9,9 @@ internal sealed class FlatUpdateSwap
     private const string BackedUp = "BackedUp";
     private const string Swapped = "Swapped";
     private const string Committed = "Committed";
+    private const string RollingBack = "RollingBack";
+    private const string RolledBack = "RolledBack";
+    private const string RecoveryRequired = "RecoveryRequired";
 
     private readonly string _appDirectory;
     private readonly string _journalPath;
@@ -76,7 +79,36 @@ internal sealed class FlatUpdateSwap
         File.Delete(_journalPath);
     }
 
-    internal void Rollback() => Restore(_appDirectory, _journalPath);
+    /// <summary>Khôi phục old payload từ backup nhưng giữ backup/journal tới khi old App ready.</summary>
+    internal void Rollback()
+    {
+        var record = ReadJournal(_journalPath);
+        ValidateJournalPaths(_appDirectory, record);
+        if (record.State != Swapped)
+            throw new InvalidOperationException("Flat update rollback requires a swapped candidate.");
+        WriteJournal(_journalPath, new SwapJournal(BackupDirectory, CandidateDirectory, RollingBack));
+        if (Directory.Exists(_appDirectory)) Quarantine(_appDirectory);
+        Directory.CreateDirectory(CandidateDirectory);
+        UpdateStager.CopyDirectory(BackupDirectory, CandidateDirectory);
+        Directory.Move(CandidateDirectory, _appDirectory);
+    }
+
+    /// <summary>Chỉ gọi sau old-App readiness; xóa backup và journal của rollback đã xác nhận.</summary>
+    internal void CompleteRollback()
+    {
+        WriteJournal(_journalPath, new SwapJournal(BackupDirectory, CandidateDirectory, RolledBack));
+        DeleteDirectory(BackupDirectory);
+        DeleteDirectory(CandidateDirectory);
+        File.Delete(_journalPath);
+    }
+
+    /// <summary>Giữ payload và durable diagnostics khi old App không đạt readiness.</summary>
+    internal void MarkRecoveryRequired(string error)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(error);
+        WriteJournal(_journalPath, new SwapJournal(BackupDirectory, CandidateDirectory,
+            RecoveryRequired, error));
+    }
 
     internal static void RecoverIncomplete(string appDirectory)
     {
@@ -95,12 +127,19 @@ internal sealed class FlatUpdateSwap
     private static void Restore(string app, string journal)
     {
         var record = ReadJournal(journal);
-        if (record.State == Committed)
+        ValidateJournalPaths(app, record);
+        if (record.State is Committed or RolledBack)
         {
             DeleteDirectory(record.CandidateDirectory);
             DeleteDirectory(record.BackupDirectory);
             File.Delete(journal);
             return;
+        }
+        if (record.State is RollingBack or RecoveryRequired)
+        {
+            // Không update đè lên rollback chưa có readiness evidence; backup phải được giữ
+            // để operator/supervisor tiếp tục recovery thay vì tự xóa recovery metadata.
+            throw new InvalidOperationException("A previous flat update rollback requires recovery.");
         }
 
         if (record.State is not (Prepared or BackedUp or Swapped))
@@ -134,6 +173,35 @@ internal sealed class FlatUpdateSwap
         Directory.Move(full, failed);
     }
 
+    private static void ValidateJournalPaths(string app, SwapJournal record)
+    {
+        var appName = new DirectoryInfo(app).Name;
+        var parent = Directory.GetParent(app)?.FullName
+            ?? throw new InvalidDataException("Application directory must have a parent directory.");
+        var backup = Normalize(record.BackupDirectory);
+        var candidate = Normalize(record.CandidateDirectory);
+        var backupSuffix = ValidateSibling(parent, appName, backup, "backup");
+        var candidateSuffix = ValidateSibling(parent, appName, candidate, "candidate");
+        if (!string.Equals(backupSuffix, candidateSuffix, StringComparison.Ordinal))
+            throw new InvalidDataException("Flat update journal paths do not form a generated swap pair.");
+    }
+
+    private static string ValidateSibling(string parent, string appName, string path, string kind)
+    {
+        if (!string.Equals(Directory.GetParent(path)?.FullName, parent, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Flat update journal contains a non-sibling recovery path.");
+        var prefix = $".{appName}.{kind}-";
+        var name = new DirectoryInfo(path).Name;
+        if (!name.StartsWith(prefix, StringComparison.Ordinal))
+            throw new InvalidDataException("Flat update journal contains an unexpected recovery directory name.");
+        var suffix = name[prefix.Length..];
+        if (suffix.Length != 32 || suffix.Any(character => !Uri.IsHexDigit(character)))
+            throw new InvalidDataException("Flat update journal recovery suffix is invalid.");
+        if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Flat update recovery directories cannot be reparse points.");
+        return suffix;
+    }
+
     private static void WriteJournal(string path, SwapJournal record)
     {
         var temporary = path + ".tmp";
@@ -158,5 +226,6 @@ internal sealed class FlatUpdateSwap
     private static string Normalize(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    private sealed record SwapJournal(string BackupDirectory, string CandidateDirectory, string State);
+    private sealed record SwapJournal(string BackupDirectory, string CandidateDirectory, string State,
+        string? Error = null);
 }

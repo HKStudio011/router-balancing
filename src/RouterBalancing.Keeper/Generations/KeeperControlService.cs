@@ -104,7 +104,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
 
     /// <summary>Rút Pending chưa dispatch sau khi đã fence new Holding.</summary>
     public override Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand request,
-        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests);
+        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests, context.CancellationToken);
 
     /// <summary>Reactivate old khi rollback trước commit.</summary>
     public override Task<GenerationStatus> Reactivate(HandoffCommand request, ServerCallContext context) =>

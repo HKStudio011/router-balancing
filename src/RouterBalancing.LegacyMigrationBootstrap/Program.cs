@@ -16,8 +16,10 @@ if (args is ["--restore", ..])
     try
     {
         using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
+        var parentStartedUtcTicks = values.TryGetValue("--parent-started-utc-ticks", out var ticks)
+            ? long.Parse(ticks) : (long?)null;
         // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
-        return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
+        return await watcher.RunAsync(int.Parse(Required("--parent-pid")), parentStartedUtcTicks,
             values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
             CancellationToken.None);
     }

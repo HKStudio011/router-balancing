@@ -38,7 +38,7 @@ public sealed class LegacyMigrationOrchestrator(
             {
                 TraceStable("StableResolved");
                 TraceStable("AppStartRequested");
-                var appPid = await processRunner.StartAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
                 TraceStable($"AppStarted={appPid}");
                 var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
                 await outcomeStore.WriteAsync(new MigrationOutcome
@@ -115,7 +115,7 @@ public sealed class LegacyMigrationOrchestrator(
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
             await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
                 $"Starting={app}\n", cancellationToken);
-            var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);
+            var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.Committed,

@@ -6,11 +6,17 @@ param(
     } else {
         Join-Path $env:APPDATA "router-balancing"
     }),
+    [string]$RuntimeDirectory = $(if ($env:ROUTER_BALANCING_RUNTIME_DIRECTORY) {
+        $env:ROUTER_BALANCING_RUNTIME_DIRECTORY
+    } else {
+        $StateDirectory
+    }),
     [switch]$NoLaunch
 )
 
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Path $StateDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $RuntimeDirectory -Force | Out-Null
 $outcomePath = Join-Path $StateDirectory "legacy-recovery-result.json"
 
 function Write-RecoveryOutcome([string]$State, [string]$ErrorMessage, [Nullable[int]]$LegacyProcessId) {
@@ -43,6 +49,90 @@ function Wait-LegacyReadiness([Diagnostics.Process]$Process, [TimeSpan]$Timeout)
         Start-Sleep -Milliseconds 100
     }
     throw "Legacy App did not expose a healthy listener before the readiness deadline."
+}
+
+function Get-FreeTcpPort {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $listener.Stop()
+    return $port
+}
+
+function Read-DevToolsText([string]$WebSocketUrl, [string]$Expression,
+    [Threading.CancellationToken]$CancellationToken) {
+    $socket = [Net.WebSockets.ClientWebSocket]::new()
+    $content = [IO.MemoryStream]::new()
+    try {
+        [void]$socket.ConnectAsync([Uri]$WebSocketUrl, $CancellationToken).GetAwaiter().GetResult()
+        $requestObject = @{
+            id = 1
+            method = "Runtime.evaluate"
+            params = @{ expression = $Expression; returnByValue = $true }
+        }
+        $request = [Text.Encoding]::UTF8.GetBytes(($requestObject | ConvertTo-Json -Compress -Depth 4))
+        [void]$socket.SendAsync([ArraySegment[byte]]::new($request), [Net.WebSockets.WebSocketMessageType]::Text,
+            $true, $CancellationToken).GetAwaiter().GetResult()
+        $buffer = New-Object byte[] 16384
+        while ($true) {
+            $result = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer),
+                $CancellationToken).GetAwaiter().GetResult()
+            if ($result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) {
+                throw "DevTools closed before evaluation completed."
+            }
+            $content.Write($buffer, 0, $result.Count)
+            if ($content.Length -gt 1048576) { throw "DevTools evaluation response is too large." }
+            if (-not $result.EndOfMessage) { continue }
+            $document = [Text.Encoding]::UTF8.GetString($content.ToArray()) | ConvertFrom-Json
+            $content.SetLength(0)
+            if ($document.id -ne 1) { continue }
+            $text = $document.result.result.value
+            [void]$socket.CloseAsync([Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "done",
+                $CancellationToken).GetAwaiter().GetResult()
+            return $text
+        }
+    }
+    finally {
+        $content.Dispose()
+        $socket.Dispose()
+    }
+}
+
+function Test-DashboardReady([string]$BodyText) {
+    if ([string]::IsNullOrWhiteSpace($BodyText)) { return $false }
+    $status = $BodyText.Trim()
+    return [string]::Equals($status, "Running", [StringComparison]::Ordinal) `
+        -or [string]::Equals($status, "Đang chạy", [StringComparison]::Ordinal)
+}
+
+function Wait-LegacyDashboard([int]$DebugPort, [TimeSpan]$Timeout) {
+    $deadline = [DateTime]::UtcNow.Add($Timeout)
+    $lastError = $null
+    $cancellation = [Threading.CancellationTokenSource]::new()
+    $cancellation.CancelAfter($Timeout)
+    try {
+        while ([DateTime]::UtcNow -lt $deadline) {
+            try {
+                $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$DebugPort/json/list" `
+                    -TimeoutSec 1 -NoProxy
+                $page = @($targets) | Where-Object { $_.type -eq "page" } | Select-Object -First 1
+                if ($null -ne $page) {
+                    $body = Read-DevToolsText -WebSocketUrl $page.webSocketDebuggerUrl `
+                        -Expression "(() => { const dedicated = document.getElementById('dashboard-proxy-status'); if (dedicated) return dedicated.textContent.trim(); const title = Array.from(document.querySelectorAll('h1')).find(element => ['Dashboard', 'Bảng điều khiển'].includes(element.textContent.trim())); const status = title?.nextElementSibling?.querySelector('.mt-1.text-lg.font-medium'); return status?.textContent.trim() ?? ''; })()" `
+                        -CancellationToken $cancellation.Token
+                    if (Test-DashboardReady $body) { return }
+                }
+            }
+            catch {
+                $lastError = "$($_.Exception.Message) [$($_.InvocationInfo.ScriptLineNumber):$($_.InvocationInfo.OffsetInLine) $($_.InvocationInfo.Line.Trim())]"
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        throw "Dashboard was not ready before the readiness deadline. Last error: $lastError"
+    }
+    finally {
+        $cancellation.Dispose()
+    }
 }
 
 function Move-GenerationalStateToQuarantine([string]$RuntimeStateDirectory) {
@@ -101,19 +191,34 @@ try {
         if ($actual -ne $file.Hash) { throw "Restored legacy hash mismatch: $($file.Path)" }
     }
 
-    Move-GenerationalStateToQuarantine -RuntimeStateDirectory $StateDirectory
+    Move-GenerationalStateToQuarantine -RuntimeStateDirectory $RuntimeDirectory
     $legacyProcessId = $null
     $outcomeState = "FilesRestored"
     if (-not $NoLaunch) {
+        [int]$readinessSeconds = 60
+        if ($env:ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS) {
+            [void][int]::TryParse($env:ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS, [ref]$readinessSeconds)
+        }
+        $readinessTimeout = [TimeSpan]::FromSeconds($readinessSeconds)
+        $debugPort = Get-FreeTcpPort
         $startInfo = [Diagnostics.ProcessStartInfo]::new()
         $startInfo.FileName = Join-Path $root "router-balancing.exe"
         $startInfo.WorkingDirectory = $root
         $startInfo.UseShellExecute = $false
         $startInfo.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = [IO.Path]::GetFullPath($StateDirectory)
+        $startInfo.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = [IO.Path]::GetFullPath($RuntimeDirectory)
+        $debugArgument = "--remote-debugging-port=$debugPort"
+        $existingDebugArguments = $startInfo.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]
+        $startInfo.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = if ($existingDebugArguments) {
+            "$existingDebugArguments $debugArgument"
+        } else {
+            $debugArgument
+        }
         $legacyProcess = [Diagnostics.Process]::Start($startInfo)
         if ($null -eq $legacyProcess) { throw "Legacy App could not be started." }
         $legacyProcessId = $legacyProcess.Id
-        Wait-LegacyReadiness -Process $legacyProcess -Timeout ([TimeSpan]::FromSeconds(60))
+        Wait-LegacyReadiness -Process $legacyProcess -Timeout $readinessTimeout
+        Wait-LegacyDashboard -DebugPort $debugPort -Timeout $readinessTimeout
         $outcomeState = "RolledBack"
     }
     Write-RecoveryOutcome -State $outcomeState -ErrorMessage $null -LegacyProcessId $legacyProcessId

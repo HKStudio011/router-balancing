@@ -5,9 +5,10 @@ namespace RouterBalancing.SocketOwner.Handoff;
 
 /// <summary>Điều phối old/new generation qua prepare, ingress cutover, seal và activation.</summary>
 public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry,
-    HandoffJournal? journal = null)
+    HandoffJournal? journal = null, TimeSpan? barrierTimeout = null)
 {
     private readonly SemaphoreSlim _handoffGate = new(1, 1);
+    private readonly TimeSpan _barrierTimeout = barrierTimeout ?? TimeSpan.FromSeconds(30);
     private HandoffSession? _session;
     private ulong _epoch;
     private Task? _abortedCleanup;
@@ -59,7 +60,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             || !status.ReadyForIngress || status.DispatchAllowed)
             throw new InvalidOperationException("New generation is not ready for Holding ingress.");
         registry.SetIngress(session.NewGenerationId, holding: true);
-        await registry.WaitForSubmissionsAsync(session.OldGenerationId);
+        await WaitForSubmissionsAsync(session, session.OldGenerationId);
         command.GenerationId = session.OldGenerationId.ToString();
         await oldGeneration.Control.CloseIngressAsync(command);
         session.BeginIngressCutover();
@@ -89,7 +90,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         if (newStatus.State != GenerationStatus.Types.State.HoldingIngress
             || !newStatus.ReadyForIngress || newStatus.DispatchAllowed)
             throw new InvalidOperationException("New generation is no longer ready for activation.");
-        await registry.WaitForPublicWritersAsync(session.OldGenerationId);
+        await WaitForPublicWritersAsync(session, session.OldGenerationId);
         session.CommitActivation();
         journal?.Record(session);
         registry.SetDispatchOwner(session.NewGenerationId);
@@ -228,9 +229,9 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         {
             // Accepted có thể đã tới Owner nhưng chưa được consume xong; chờ submission lease
             // chuyển exchange sang Pending trước khi Keeper validate/rút toàn bộ batch.
-            await registry.WaitForSubmissionsAsync(session.NewGenerationId);
+            await WaitForSubmissionsAsync(session, session.NewGenerationId);
             var command = Command(session, session.NewGenerationId.ToString());
-            var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
+            var withdrawn = await WithdrawPendingAsync(session, newGeneration, command);
             var rollback = new HandoffRollbackService(registry.Exchanges);
             rollback.Rollback(session, withdrawn.Requests);
         }
@@ -240,7 +241,10 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             session.CompleteRollback();
         }
         if (session.State == HandoffLifecycleState.RecoveryRequired)
+        {
+            journal?.Record(session);
             throw new InvalidOperationException(session.FailureReason);
+        }
         _abortedCleanup = RetireAbortedAsync(session, newGeneration, newStatus.State);
     }
 
@@ -257,7 +261,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         try
         {
-            await registry.WaitForPublicWritersAsync(session.NewGenerationId);
+            await WaitForPublicWritersAsync(session, session.NewGenerationId);
             var command = Command(session, session.NewGenerationId.ToString());
             await newGeneration.Control.ShutdownAsync(command);
         }
@@ -265,9 +269,51 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         {
             Console.Error.WriteLine($"Aborted generation cleanup failed: {ex.Status.Detail}");
         }
-        finally
+        // Timeout từ barrier phải propagate và giữ candidate cho recovery; chỉ retire sau detach
+        // hoặc sau Shutdown RPC đã được xử lý theo nhánh cleanup hiện có.
+        registry.Retire(session.NewGenerationId);
+    }
+
+    private async Task WaitForSubmissionsAsync(HandoffSession session, Guid generationId)
+    {
+        try
         {
-            registry.Retire(session.NewGenerationId);
+            using var deadline = new CancellationTokenSource(_barrierTimeout);
+            await registry.WaitForSubmissionsAsync(generationId, deadline.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            RequireRecovery("Owner submission barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+    }
+
+    private async Task WaitForPublicWritersAsync(HandoffSession session, Guid generationId)
+    {
+        try
+        {
+            using var deadline = new CancellationTokenSource(_barrierTimeout);
+            await registry.WaitForPublicWritersAsync(generationId, deadline.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            RequireRecovery("Public writer detach barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+    }
+
+    private async Task<WithdrawPendingResponse> WithdrawPendingAsync(HandoffSession session,
+        GenerationClient newGeneration, HandoffCommand command)
+    {
+        try
+        {
+            return await newGeneration.Control.WithdrawPendingAsync(command,
+                deadline: DateTime.UtcNow.Add(_barrierTimeout));
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            RequireRecovery("Keeper withdrawal barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
         }
     }
 

@@ -34,13 +34,16 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly DpapiSecretProtector _protector = new();
     private readonly List<WebApplication> _apps = [];
     private readonly bool _failNewActivationAck;
+    private readonly bool _unknownWithdrawal;
     private readonly bool _useHttp2;
 
     internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
         int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
-        bool failNewActivationAck = false, bool useHttp2 = false)
+        bool failNewActivationAck = false, bool useHttp2 = false, bool unknownWithdrawal = false,
+        TimeSpan? barrierTimeout = null)
     {
         _failNewActivationAck = failNewActivationAck;
+        _unknownWithdrawal = unknownWithdrawal;
         _useHttp2 = useHttp2;
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
@@ -51,7 +54,8 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         _clientKeys = new ClientKeyService(factory);
         Registry = new GenerationClientRegistry(holdingRequestLimit: holdingRequestLimit);
         HandoffJournalPath = _db.DbPath + ".handoff.json";
-        Coordinator = new GenerationHandoffCoordinator(Registry, new HandoffJournal(HandoffJournalPath));
+        Coordinator = new GenerationHandoffCoordinator(Registry, new HandoffJournal(HandoffJournalPath),
+            barrierTimeout);
     }
 
     internal GatedUpstream OldUpstream { get; }
@@ -133,6 +137,11 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
             builder.Services.AddSingleton<ActivationAckFailureInterceptor>();
             builder.Services.AddGrpc(options => options.Interceptors.Add<ActivationAckFailureInterceptor>());
         }
+        if (_unknownWithdrawal && pipe == NewPipe)
+        {
+            builder.Services.AddSingleton<UnknownWithdrawalInterceptor>();
+            builder.Services.AddGrpc(options => options.Interceptors.Add<UnknownWithdrawalInterceptor>());
+        }
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IAppSettingsService>(_settings);
         builder.Services.AddSingleton<ILogService>(_log);
@@ -180,6 +189,22 @@ internal sealed class ActivationAckFailureInterceptor : Interceptor
         var response = await continuation(request, context);
         if (context.Method.EndsWith("/Activate", StringComparison.Ordinal))
             throw new RpcException(new Status(StatusCode.Unavailable, "Simulated activation ack loss."));
+        return response;
+    }
+}
+
+internal sealed class UnknownWithdrawalInterceptor : Interceptor
+{
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
+        ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        var response = await continuation(request, context);
+        if (context.Method.EndsWith("/WithdrawPending", StringComparison.Ordinal)
+            && response is RouterBalancing.Contracts.Keeper.V1.WithdrawPendingResponse withdrawn)
+            withdrawn.Requests.Add(new RouterBalancing.Contracts.Keeper.V1.RequestEnvelope
+            {
+                RequestId = "unknown-withdrawal",
+            });
         return response;
     }
 }

@@ -61,8 +61,11 @@ public sealed class LegacyRecoveryTests : IDisposable
         {
             var result = await RunRecovery(launch: true);
 
-            Assert.True(result.ExitCode == 0, result.Error);
-            var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json")));
+            var outcomeText = File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json"));
+            var statusEvidence = Path.Combine(_state, "legacy-dashboard-status.txt");
+            var status = File.Exists(statusEvidence) ? File.ReadAllText(statusEvidence) : "missing-status";
+            Assert.True(result.ExitCode == 0, $"{result.Error}\n{outcomeText}\nFixtureStatus={status}");
+            var outcome = JsonDocument.Parse(outcomeText);
             Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
             legacyPid = outcome.RootElement.GetProperty("legacyProcessId").GetInt32();
             Assert.True(File.Exists(Path.Combine(_state, "legacy-health.port")),
@@ -79,7 +82,76 @@ public sealed class LegacyRecoveryTests : IDisposable
                 {
                     using var legacy = Process.GetProcessById(legacyPid.Value);
                     if (!legacy.HasExited) legacy.Kill(entireProcessTree: true);
-                    await legacy.WaitForExitAsync();
+                    await legacy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (ArgumentException) { }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("Loading...")]
+    [InlineData("Dashboard\nStatus\nStopped\nLive Trace\nrunning")]
+    public async Task RecoveryScript_WhenDashboardIsNotReady_ReturnsRecoveryRequiredWithoutRolledBack(
+        string dashboardBody)
+    {
+        await WriteHealthyBackupManifestAsync();
+        int? legacyPid = null;
+        try
+        {
+            var result = await RunRecovery(launch: true, dashboardBody: dashboardBody);
+
+            Assert.Equal(1, result.ExitCode);
+            var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json")));
+            Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+            if (outcome.RootElement.TryGetProperty("legacyProcessId", out var pid)
+                && pid.ValueKind == JsonValueKind.Number)
+                legacyPid = pid.GetInt32();
+        }
+        finally
+        {
+            if (legacyPid is not null)
+            {
+                try
+                {
+                    using var legacy = Process.GetProcessById(legacyPid.Value);
+                    if (!legacy.HasExited) legacy.Kill(entireProcessTree: true);
+                    await legacy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (ArgumentException) { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryScript_WhenDevToolsDoesNotRespond_ReturnsRecoveryRequiredWithinDeadline()
+    {
+        await WriteHealthyBackupManifestAsync();
+        int? legacyPid = null;
+        try
+        {
+            var result = await RunRecovery(launch: true, dashboardHang: true);
+
+            Assert.Equal(1, result.ExitCode);
+            var outcomeText = File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json"));
+            var outcome = JsonDocument.Parse(outcomeText);
+            Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+            Assert.Contains("Dashboard was not ready before the readiness deadline",
+                outcome.RootElement.GetProperty("error").GetString());
+            Assert.True(File.Exists(Path.Combine(_state, "legacy-cdp-hang.entered")), outcomeText);
+            if (outcome.RootElement.TryGetProperty("legacyProcessId", out var pid)
+                && pid.ValueKind == JsonValueKind.Number)
+                legacyPid = pid.GetInt32();
+        }
+        finally
+        {
+            if (legacyPid is not null)
+            {
+                try
+                {
+                    using var legacy = Process.GetProcessById(legacyPid.Value);
+                    if (!legacy.HasExited) legacy.Kill(entireProcessTree: true);
+                    await legacy.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
                 }
                 catch (ArgumentException) { }
             }
@@ -236,7 +308,8 @@ public sealed class LegacyRecoveryTests : IDisposable
         return new PowerShellResult(process.ExitCode, await output, await error);
     }
 
-    private async Task<PowerShellResult> RunRecovery(bool launch = false)
+    private async Task<PowerShellResult> RunRecovery(bool launch = false, string? dashboardBody = null,
+        bool dashboardHang = false)
     {
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "scripts", "LegacyRecovery.ps1"));
         var start = new ProcessStartInfo
@@ -246,6 +319,12 @@ public sealed class LegacyRecoveryTests : IDisposable
             RedirectStandardOutput = !launch,
             RedirectStandardError = !launch,
         };
+        if (launch) start.Environment["ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS"] = "15";
+        if (dashboardBody is not null || dashboardHang)
+            start.Environment["ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS"] = "5";
+        if (dashboardBody is not null)
+            start.Environment["ROUTER_BALANCING_TEST_DASHBOARD_BODY"] = dashboardBody;
+        if (dashboardHang) start.Environment["ROUTER_BALANCING_TEST_CDP_HANG"] = "true";
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-File");
         start.ArgumentList.Add(script);
@@ -255,10 +334,27 @@ public sealed class LegacyRecoveryTests : IDisposable
         start.ArgumentList.Add(_state);
         if (!launch) start.ArgumentList.Add("-NoLaunch");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start pwsh.");
-        var output = launch ? Task.FromResult(string.Empty) : process.StandardOutput.ReadToEndAsync();
-        var error = launch ? Task.FromResult(string.Empty) : process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        return new PowerShellResult(process.ExitCode, await output, await error);
+        var output = new System.Text.StringBuilder();
+        var error = new System.Text.StringBuilder();
+        if (!launch)
+        {
+            process.OutputDataReceived += (_, args) => { if (args.Data is not null) output.AppendLine(args.Data); };
+            process.ErrorDataReceived += (_, args) => { if (args.Data is not null) error.AppendLine(args.Data); };
+            process.EnableRaisingEvents = true;
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        }
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(dashboardHang ? 45 : 120));
+        }
+        catch
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            throw;
+        }
+        return new PowerShellResult(process.ExitCode, output.ToString(), error.ToString());
     }
 
     private async Task WriteHealthyBackupManifestAsync()

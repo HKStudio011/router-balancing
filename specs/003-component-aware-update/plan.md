@@ -190,3 +190,19 @@ Sau T043–T047 mới tiếp tục T018–T042 theo dependencies hiện có. T04
 - Không gom nhiều production changes không liên quan hoặc sửa theo phỏng đoán khi thiếu evidence.
 - Không báo hoàn thành bằng process health, fake response hoặc unit test không đi qua production orchestration thật.
 - Sau toàn bộ batches: full serial suite, Windows Release build, required acceptance matrix và OCR Delegate review lần nữa; mọi Critical/High mới phải quay lại TDD trước khi xin release decision.
+
+### T044 named-pipe readiness follow-up — approved 2026-12-11
+
+**Intent:** xác nhận đúng App process đã render Dashboard với `Proxy.IsRunning`, không để lại unauthenticated CDP listener, không ghi raw DOM/prompt/response vào recovery artifacts và luôn fail thành `RecoveryRequired` khi thiếu evidence.
+
+**Approaches:** ACK file một lần ít code hơn nhưng để lại artifact và không giải quyết được released `v1.12.4`; CDP rồi restart tương thích legacy nhưng start hai lần và không chứng minh UI của process cuối. **Option 2 — named pipe một lần được chọn cho App mới** vì không có TCP listener, không có ACK file và có thể đóng endpoint ngay sau handshake.
+
+**Thiết kế App mới:** launcher tạo pipe name và nonce ngẫu nhiên riêng cho lần start, truyền qua environment. Chỉ khi có cấu hình này, sau `Dashboard.OnAfterRender` đầu tiên có `Proxy.IsRunning`, App mở named-pipe server current-user-only, chờ có timeout, gửi một record không nhạy cảm gồm `PID + processStartedUtcTicks + nonce + Running` rồi đóng server. Launcher là client; nó retry có deadline, kiểm exact PID/start-time/nonce và kiểm process còn sống trước khi ghi terminal outcome. Wrong nonce, wrong process, disconnect, timeout hoặc Dashboard không render đều fail closed. Normal App start không có biến môi trường thì không tạo pipe. Không dùng raw DOM trong production exception/log/outcome.
+
+**Legacy `v1.12.4`:** binary đã ký không thể phát named-pipe ACK mới. Trước khi thay recovery path, làm throwaway spike không sửa production cho Windows UI Automation rồi `--remote-debugging-pipe` nếu cần. Spike chỉ kết luận feasibility; không được giữ CDP TCP, restart hai lần hoặc hạ readiness xuống health mà chưa quay lại xin quyết định. T044 không hoàn thành khi legacy readiness chưa có phương án đạt cùng contract.
+
+**Acceptance:** CDP/DOM chỉ nằm trong test project. Dashboard có dedicated status element; probe đọc exact trimmed status thay vì tìm `Running` trong toàn DOM. Test vectors phải gồm `Stopped` với trace legend `running`, localized Running/Stopped và prompt/response trong expanded modal để chứng minh không scan/log nhầm.
+
+**Các fix cùng review pass:** giữ swap journal/backup tới khi old App ready hoặc ghi durable `RecoveryRequired`; persist existing RecoveryRequired trước mọi rollback throw; validate journal paths là exact generated direct siblings trước move/delete; thêm bounded cancellation cho submission/public-writer waits và hoàn tất waiter an toàn khi timeout. Caller cancellation phải giữ `OperationCanceledException`; shadow-cleanup failure sau commit chỉ log, không đảo outcome.
+
+**Gates:** từng hạng mục có RED trước production change và focused GREEN; sau đó full CI, affected acceptance và independent re-review. Không merge/release/promote, không claim fresh interactive UI acceptance từ named-pipe handshake đơn thuần.

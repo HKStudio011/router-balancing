@@ -64,4 +64,69 @@ public sealed class LegacyProcessReadinessTests
             }
         }
     }
+
+    [Fact]
+    public async Task StartAppAndWaitAsync_WithoutUiOwnedHealthListener_ReturnsAfterNamedPipeAck()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-readiness-pipe-").FullName;
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+        var project = Path.Combine(repositoryRoot, "router balancing test", "Fixtures", "LegacyHealthApp",
+            "LegacyHealthApp.csproj");
+        var build = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = repositoryRoot,
+            UseShellExecute = false,
+        };
+        build.ArgumentList.Add("build");
+        build.ArgumentList.Add(project);
+        build.ArgumentList.Add("--output");
+        build.ArgumentList.Add(root);
+        build.ArgumentList.Add("-p:BaseIntermediateOutputPath=" + Path.Combine(root, "obj") + Path.DirectorySeparatorChar);
+        using (var buildProcess = Process.Start(build) ?? throw new InvalidOperationException("Cannot build readiness fixture."))
+        {
+            await buildProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            Assert.True(buildProcess.ExitCode == 0, $"Readiness fixture build exited with {buildProcess.ExitCode}.");
+        }
+
+        var state = Directory.CreateDirectory(Path.Combine(root, "state")).FullName;
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(root, "router-balancing.exe"),
+            WorkingDirectory = root,
+            UseShellExecute = false,
+        };
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = state;
+        start.Environment["ROUTER_BALANCING_TEST_READINESS_ONLY"] = "true";
+        int? processId = null;
+        try
+        {
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            processId = await new SystemMigrationProcessRunner().StartAppAndWaitAsync(start, cancellation.Token);
+            using var process = Process.GetProcessById(processId.Value);
+            Assert.False(process.HasExited);
+        }
+        finally
+        {
+            if (processId is not null)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(processId.Value);
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (ArgumentException) { }
+            }
+            for (var attempt = 0; attempt < 20 && Directory.Exists(root); attempt++)
+            {
+                try { Directory.Delete(root, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == 19) throw;
+                    await Task.Delay(250);
+                }
+            }
+        }
+    }
 }

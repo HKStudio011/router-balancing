@@ -1,8 +1,17 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.SocketOwner.ControlPlane;
+
+if (!OperatingSystem.IsWindows())
+{
+    Console.Error.WriteLine("RouterBalancing.Updater is only supported on Windows.");
+    return 1;
+}
 
 if (args.Length > 0 && args[0] == "--migrate-legacy")
     return await RunLegacyMigration(args);
@@ -80,38 +89,81 @@ try
 
     var exePath = Path.Combine(appDir, "router-balancing.exe");
     var swap = FlatUpdateSwap.Apply(stagingDir, appDir);
+    Process? candidate = null;
+    var readiness = AppReadinessLaunch.Create();
     try
     {
-        Process.Start(new ProcessStartInfo
+        var start = new ProcessStartInfo
         {
             FileName = exePath,
             UseShellExecute = true,
             WorkingDirectory = appDir
-        });
+        };
+        AppReadinessPipe.ConfigureForProcessStart(start, readiness);
+        candidate = Process.Start(start)
+            ?? throw new InvalidOperationException("Updated application could not be started.");
         applicationStarted = true;
+        await AppReadinessPipe.WaitForAcknowledgementAsync(readiness, candidate, TimeSpan.FromSeconds(60));
     }
     catch (Exception startError)
     {
+        Process? restored = null;
         try
         {
+            if (candidate is { HasExited: false })
+            {
+                candidate.Kill(entireProcessTree: true);
+                await candidate.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
             swap.Rollback();
-            Process.Start(new ProcessStartInfo
+            var restoredStart = new ProcessStartInfo
             {
                 FileName = exePath,
-                UseShellExecute = true,
+                UseShellExecute = false,
                 WorkingDirectory = appDir
-            });
+            };
+            // Released v1.12.4 không có named-pipe ACK; đây là compatibility path tạm thời,
+            // tách khỏi candidate mới và vẫn chờ legacy-readiness spike trước T044 completion.
+            var restoredDebugPort = FreePort();
+            LegacyAppReadiness.ConfigureForProcessStart(restoredStart, restoredDebugPort);
+            restored = Process.Start(restoredStart)
+                ?? throw new InvalidOperationException("Previous application could not be restarted.");
             applicationStarted = true;
+            await LegacyAppReadiness.WaitForDashboardAsync(restoredDebugPort, TimeSpan.FromSeconds(60));
+            swap.CompleteRollback();
         }
         catch (Exception rollbackError)
         {
-            throw new InvalidOperationException("Application start failed and rollback/restart also failed.",
+            if (restored is { HasExited: false })
+            {
+                restored.Kill(entireProcessTree: true);
+                await restored.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            try
+            {
+                swap.MarkRecoveryRequired(rollbackError.Message);
+            }
+            catch (Exception journalError)
+            {
+                throw new InvalidOperationException(
+                    "Application rollback failed and its recovery journal could not be persisted.",
+                    new AggregateException(startError, rollbackError, journalError));
+            }
+            throw new InvalidOperationException("Application start/readiness failed and rollback/restart also failed.",
                 new AggregateException(startError, rollbackError));
+        }
+        finally
+        {
+            restored?.Dispose();
         }
         throw;
     }
+    finally
+    {
+        candidate?.Dispose();
+    }
 
-    // Commit cleanup không được làm mất candidate nếu journal/backup không xóa hết.
+    // Chỉ xóa backup/journal sau Dashboard readiness; process start không phải commit evidence.
     swap.Commit();
     try { File.Delete(zipPath); } catch { }
     try { Directory.Delete(stagingDir, recursive: true); } catch { }
@@ -148,6 +200,15 @@ finally
     {
         try { Directory.Delete(stagingDir, recursive: true); } catch { }
     }
+}
+
+static int FreePort()
+{
+    var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    return port;
 }
 
 static async Task<int> RunLegacyMigration(string[] args)

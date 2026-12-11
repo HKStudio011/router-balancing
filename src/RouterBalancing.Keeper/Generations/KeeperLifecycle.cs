@@ -205,7 +205,7 @@ public sealed class KeeperLifecycle
 
     /// <summary>Fence new rồi chờ submissions quiesce trước khi rút queue thật.</summary>
     public async Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
-        KeeperPendingRequestRegistry pendingRequests)
+        KeeperPendingRequestRegistry pendingRequests, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pendingRequests);
         lock (_sync)
@@ -217,7 +217,7 @@ public sealed class KeeperLifecycle
             DispatchAllowed = false;
             _dispatchGate.Hold();
         }
-        while (CountSubmissions() > 0) await Task.Delay(10);
+        while (CountSubmissions() > 0) await Task.Delay(10, cancellationToken);
 
         var snapshot = _queue.Snapshot();
         var validated = new List<(ProxyRequest Queued, RequestEnvelope Envelope)>(snapshot.Count);

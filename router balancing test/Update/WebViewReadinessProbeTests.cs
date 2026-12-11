@@ -9,8 +9,8 @@ namespace router_balancing_test.Update;
 public sealed class WebViewReadinessProbeTests
 {
     [Theory]
-    [InlineData("Dashboard\nStatus\nRunning\nhttp://127.0.0.1:5280/v1")]
-    [InlineData("Bảng điều khiển\nTrạng thái\nĐang chạy\nhttp://127.0.0.1:5280/v1")]
+    [InlineData("Running")]
+    [InlineData("Đang chạy")]
     public void IsDashboardReady_AcceptsReadyLocalizedDashboard(string bodyText)
     {
         Assert.True(WebViewReadinessProbe.IsDashboardReady(bodyText));
@@ -18,9 +18,10 @@ public sealed class WebViewReadinessProbeTests
 
     [Theory]
     [InlineData("Loading...")]
-    [InlineData("Dashboard\nStatus\nStopped")]
-    [InlineData("Bảng điều khiển\nTrạng thái\nĐã dừng")]
-    public void IsDashboardReady_RejectsLoadingOrStoppedDashboard(string bodyText)
+    [InlineData("Stopped")]
+    [InlineData("Đã dừng")]
+    [InlineData("Dashboard\nStatus\nStopped\nLive Trace\nrunning\nhttp://127.0.0.1:5280/v1")]
+    public void IsDashboardReady_RejectsLoadingStoppedOrUnrelatedRunningText(string bodyText)
     {
         Assert.False(WebViewReadinessProbe.IsDashboardReady(bodyText));
     }
@@ -34,6 +35,16 @@ public sealed class WebViewReadinessProbeTests
 
         Assert.Equal("--remote-debugging-port=54321",
             start.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]);
+    }
+
+    [Fact]
+    public void ConfigureForProcessStart_ShellExecute_DisablesShellForEnvironmentPropagation()
+    {
+        var start = new System.Diagnostics.ProcessStartInfo { UseShellExecute = true };
+
+        WebViewReadinessProbe.ConfigureForProcessStart(start, 54321);
+
+        Assert.False(start.UseShellExecute);
     }
 
     [Fact]
@@ -51,37 +62,49 @@ public sealed class WebViewReadinessProbeTests
     [Fact]
     public async Task WaitForDashboardAsync_ReadsDomThroughDevToolsProtocol()
     {
-        using var server = new FakeCdpServer("Dashboard\nStatus\nRunning");
+        using var server = new FakeCdpServer("Running");
 
         var result = await WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
             TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        Assert.Equal("Dashboard\nStatus\nRunning", result.BodyText);
+        Assert.Equal("Running", result.BodyText);
         Assert.Equal(server.WebSocketDebuggerUrl, result.PageWebSocketUrl);
     }
 
     [Fact]
     public async Task WaitForDashboardAsync_RetriesHttpClientTimeout()
     {
-        using var server = new FakeCdpServer("Dashboard\nStatus\nRunning",
+        using var server = new FakeCdpServer("Running",
             firstRequestDelay: TimeSpan.FromMilliseconds(2500));
 
         var result = await WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
             TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-        Assert.Equal("Dashboard\nStatus\nRunning", result.BodyText);
+        Assert.Equal("Running", result.BodyText);
     }
 
     [Fact]
-    public async Task WaitForDashboardAsync_TimeoutIncludesLastBody()
+    public async Task WaitForDashboardAsync_Timeout_DoesNotIncludeSensitiveContent()
     {
-        using var server = new FakeCdpServer("Dashboard\nStatus\nStopped");
+        using var server = new FakeCdpServer("Stopped\nsecret-prompt-and-response");
 
         var error = await Assert.ThrowsAsync<TimeoutException>(() =>
             WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
-                TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken));
+                TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
 
-        Assert.Contains("Dashboard\nStatus\nStopped", error.Message);
+        Assert.Contains("Dashboard was not ready", error.Message);
+        Assert.DoesNotContain("secret-prompt-and-response", error.Message);
+    }
+
+    [Fact]
+    public async Task WaitForDashboardAsync_CallerCancellation_PropagatesCancellation()
+    {
+        using var server = new FakeCdpServer("Stopped");
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
+                TimeSpan.FromSeconds(30), cancellation.Token));
     }
 
     private static int FreePort()
@@ -181,11 +204,11 @@ public sealed class WebViewReadinessProbeTests
 
         public void Dispose()
         {
-            _ = _serveTask.Wait(TimeSpan.FromSeconds(1));
             _listener.Stop();
             _listener.Close();
             try { _serveTask.GetAwaiter().GetResult(); }
-            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException
+                or WebSocketException or IOException) { }
         }
     }
 }

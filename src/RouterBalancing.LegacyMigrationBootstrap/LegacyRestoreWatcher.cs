@@ -8,7 +8,8 @@ public sealed class LegacyRestoreWatcher(
     string installRoot,
     string stateDirectory,
     IMigrationProcessRunner processRunner,
-    MigrationOutcomeStore outcomeStore)
+    MigrationOutcomeStore outcomeStore,
+    TimeSpan? parentExitTimeout = null)
 {
     /// <summary>Launch restore copy và trả PID watcher; outcome RolledBack do watcher ghi sau restore.</summary>
     public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string? releaseId,
@@ -31,8 +32,11 @@ public sealed class LegacyRestoreWatcher(
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
                 ? persistent : stateDirectory;
         start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
+        using var parent = Process.GetCurrentProcess();
+        var parentStartedUtcTicks = parent.StartTime.ToUniversalTime().Ticks;
         var arguments = new List<string> { "--restore", "--install-root", installRoot,
-            "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString() };
+            "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString(),
+            "--parent-started-utc-ticks", parentStartedUtcTicks.ToString() };
         if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         await LegacyRestorePending.MarkAsync(stateDirectory, cancellationToken);
@@ -51,21 +55,18 @@ public sealed class LegacyRestoreWatcher(
     }
 
     /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
-    public async Task<int> RunAsync(int parentProcessId, string? releaseId, CancellationToken cancellationToken)
+    public Task<int> RunAsync(int parentProcessId, string? releaseId, CancellationToken cancellationToken) =>
+        RunAsync(parentProcessId, null, releaseId, cancellationToken);
+
+    /// <summary>Chờ parent exit khi PID và start-time khớp, rồi khôi phục released hashes.</summary>
+    public async Task<int> RunAsync(int parentProcessId, long? parentStartedUtcTicks,
+        string? releaseId, CancellationToken cancellationToken)
     {
         var terminalRecordPersisted = false;
         try
         {
             await TryAppendRestoreLogAsync(stateDirectory, "WaitingForParent\n", cancellationToken);
-            try
-            {
-                using var parent = Process.GetProcessById(parentProcessId);
-                await parent.WaitForExitAsync(cancellationToken);
-            }
-            catch (ArgumentException)
-            {
-                // Parent đã exit trước khi watcher bắt đầu chờ là điều kiện đạt được.
-            }
+            await WaitForParentExitAsync(parentProcessId, parentStartedUtcTicks, cancellationToken);
 
             await TryAppendRestoreLogAsync(stateDirectory, "ParentExited\n", cancellationToken);
             LegacyBackupRestorer.Restore(installRoot);
@@ -105,6 +106,28 @@ public sealed class LegacyRestoreWatcher(
         finally
         {
             if (terminalRecordPersisted) LegacyRestorePending.Complete(stateDirectory);
+        }
+    }
+
+    private async Task WaitForParentExitAsync(int parentProcessId, long? expectedStartedUtcTicks,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var parent = Process.GetProcessById(parentProcessId);
+            if (expectedStartedUtcTicks is not null
+                && parent.StartTime.ToUniversalTime().Ticks != expectedStartedUtcTicks.Value)
+                return; // PID đã được cấp lại: parent thật đã exit, không chờ process không liên quan.
+            await parent.WaitForExitAsync().WaitAsync(
+                parentExitTimeout ?? TimeSpan.FromMinutes(2), cancellationToken);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"Timed out waiting for parent process {parentProcessId} to exit.", ex);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            // Parent đã exit trước khi watcher đọc identity là điều kiện đạt được.
         }
     }
 

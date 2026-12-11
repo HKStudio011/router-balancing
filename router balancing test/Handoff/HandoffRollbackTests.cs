@@ -149,6 +149,35 @@ public sealed class HandoffRollbackTests
     }
 
     [Fact]
+    public async Task WithdrawPending_SubmissionNeverEnds_HonorsCancellationWithoutQueueMutation()
+    {
+        using var db = new TestDb();
+        var queue = new RequestQueue();
+        var lifecycle = new KeeperLifecycle(queue, new ExecutionList(db.CreateFactory()));
+        lifecycle.StartStandby();
+        await lifecycle.OpenIngress(Command("new"));
+        var queued = new ProxyRequest("req-1", CoreEngine.RequestPriority.Normal, "m1", [1],
+            new DefaultHttpContext());
+        queue.Enqueue(queued);
+        var pending = new KeeperPendingRequestRegistry();
+        pending.Register(Envelope("req-1", "new", 42));
+        lifecycle.BeginSubmission("new");
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                lifecycle.WithdrawPending(Command("new"), pending, cancellation.Token));
+
+            Assert.Single(queue.Snapshot());
+            Assert.False(queued.Completion.Task.IsCompleted);
+        }
+        finally
+        {
+            lifecycle.EndSubmission();
+        }
+    }
+
+    [Fact]
     public async Task WithdrawPending_DispatchedParkedRequest_FailsClosedWithoutReplay()
     {
         using var db = new TestDb();
@@ -290,6 +319,43 @@ public sealed class HandoffRollbackTests
     }
 
     [Fact]
+    public async Task Rollback_WhenOwnerSubmissionNeverEnds_TimesOutWithDurableRecovery()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream(), barrierTimeout: TimeSpan.FromMilliseconds(50));
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        using var admission = fixture.Registry.Admit(0);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Coordinator.RollbackAsync().WaitAsync(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+        Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
+    }
+
+    [Fact]
+    public async Task RetireAborted_WhenPublicWriterNeverDetaches_TimesOutWithoutRetiringCandidate()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream(), barrierTimeout: TimeSpan.FromMilliseconds(50));
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        using var admission = fixture.Registry.Admit(0);
+        admission.MarkSubmissionCompleted();
+        await fixture.Coordinator.RollbackAsync();
+        using var processes = new GenerationProcessRegistry();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            updates.RetireAbortedAsync(fixture.NewGenerationId).WaitAsync(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+        Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
+        Assert.True(fixture.Registry.Contains(fixture.NewGenerationId));
+    }
+
+    [Fact]
     public async Task RetireAborted_WhenPublicWriterOpen_WaitsForDetachedCleanup()
     {
         await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
@@ -344,6 +410,21 @@ public sealed class HandoffRollbackTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => run);
         Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+        Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
+    }
+
+    [Fact]
+    public async Task Rollback_UnknownWithdrawal_PersistsRecoveryRequiredBeforeThrow()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream(), unknownWithdrawal: true);
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Coordinator.RollbackAsync());
+
+        Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+        Assert.True(File.Exists(fixture.HandoffJournalPath), "RecoveryRequired must be durable before rollback throws.");
         Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
     }
 
