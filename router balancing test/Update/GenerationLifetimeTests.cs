@@ -51,7 +51,7 @@ public sealed class GenerationLifetimeTests
                 unrelated.WaitForExit(5000);
             }
             unrelated?.Dispose();
-            directory.Delete(recursive: true);
+            DeleteDirectoryWithRetry(directory.FullName);
         }
     }
 
@@ -86,7 +86,7 @@ public sealed class GenerationLifetimeTests
         {
             Console.SetError(previousError);
             errors.Dispose();
-            if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+            if (Directory.Exists(directory.FullName)) DeleteDirectoryWithRetry(directory.FullName);
         }
     }
 
@@ -118,7 +118,25 @@ public sealed class GenerationLifetimeTests
         {
             Console.SetError(previousError);
             errors.Dispose();
-            if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+            if (Directory.Exists(directory.FullName)) DeleteDirectoryWithRetry(directory.FullName);
+        }
+    }
+
+    private static void DeleteDirectoryWithRetry(string path)
+    {
+        // Windows có thể nhả handle của forced-stopped process sau WaitForExit một nhịp ngắn.
+        // Retry có trần: lock còn sau 2s vẫn là leak thật và phải fail, không được nuốt.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(path, recursive: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 20)
+            {
+                Thread.Sleep(100);
+            }
         }
     }
 
