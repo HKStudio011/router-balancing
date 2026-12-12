@@ -140,6 +140,34 @@ public class ResponsesProtocolTests
     }
 
     [Fact]
+    public async Task Tee_NonStreamJson_UsageOutOfRange_IsIgnoredWithoutChangingBytes()
+    {
+        const string json = """{"id":"resp_1","status":"completed","usage":{"input_tokens":2147483648,"output_tokens":7}}""";
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var dest = new MemoryStream();
+
+        var result = await Protocol.TeeAsync(content, dest, CancellationToken.None);
+
+        Assert.Null(result.Usage);
+        Assert.Equal(json, Encoding.UTF8.GetString(dest.ToArray()));
+    }
+
+    [Fact]
+    public async Task Tee_Stream_UsageOutOfRange_IsIgnoredWithoutChangingBytes()
+    {
+        const string sse =
+            "event: response.completed\n" +
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2147483648,\"output_tokens\":7}}}\n\n";
+        using var content = new StringContent(sse, Encoding.UTF8, "text/event-stream");
+        using var dest = new MemoryStream();
+
+        var result = await Protocol.TeeAsync(content, dest, CancellationToken.None);
+
+        Assert.Null(result.Usage);
+        Assert.Equal(sse, Encoding.UTF8.GetString(dest.ToArray()));
+    }
+
+    [Fact]
     public async Task Tee_NonStreamJson_NoUsage_FailsOpen()
     {
         const string json = """{"id":"resp_1","status":"completed"}""";

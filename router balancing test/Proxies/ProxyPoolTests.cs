@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Core.Domain;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Storage;
@@ -238,6 +239,24 @@ public class ProxyPoolTests : IDisposable
     }
 
     [Fact]
+    public async Task Reload_MalformedRow_SkipsItWithoutBreakingValidRowsOrLeakingHost()
+    {
+        var malformedId = await AddProxyAsync(host: "user:secret@bad", port: 8061);
+        var validId = await AddProxyAsync(port: 8062);
+        var log = new CapturingLog();
+        var pool = new ProxyPool(_factory, _protector, TimeProvider.System, log);
+
+        var attempt = pool.GetNext();
+
+        Assert.Equal(validId, attempt!.Id);
+        Assert.Equal(validId, Assert.Single(pool.Snapshot()).Id);
+        var error = Assert.Single(log.Errors);
+        Assert.Contains(malformedId.ToString(), error);
+        Assert.DoesNotContain("secret", error, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("user:", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Reload_InitialLoadFails_KeepsRetryingWithoutInvalidate()
     {
         await AddProxyAsync(port: 8041);
@@ -262,6 +281,20 @@ public class ProxyPoolTests : IDisposable
         pool.Invalidate(); // reload kế sẽ ném
 
         Assert.Equal("http://127.0.0.1:8051", pool.GetNext()!.Endpoint); // list cũ vẫn chạy
+    }
+
+    private sealed class CapturingLog : ILogService
+    {
+        public List<string> Errors { get; } = [];
+        public event Action<LogEntry>? LogAdded { add { } remove { } }
+        public void Write(LogEntry entry) { }
+        public void Info(string message, LogCategory category = LogCategory.App) { }
+        public void Warn(string message, LogCategory category = LogCategory.App) { }
+        public void Error(string message, Exception? exception = null, LogCategory category = LogCategory.App)
+            => Errors.Add(message + exception?.Message);
+        public void LogRequestUsage(string? requestId, long? clientKeyId, int promptTokens, int completionTokens) { }
+        public IReadOnlyList<LogEntry> Query(LogQuery query) => [];
+        public int Count(LogQuery query) => 0;
     }
 
     /// <summary>Clock fake theo pattern ClientKeyRateLimiterTests.FakeTime.</summary>

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Logging;
@@ -251,13 +252,34 @@ public sealed class ProxyPool : IProxyPool
                 .Where(p => p.Enabled)
                 .OrderBy(p => p.Id)
                 .ToList();
-            loaded = rows.Select(row => new ProxyAttempt(
-                row.Id,
-                // Uri không userinfo — .NET 10 không parse (dotnet/runtime#125341)
-                new Uri($"{row.Scheme}://{row.Host}:{row.Port}"),
-                row.Username,
-                row.PasswordEncrypted is null ? null : _protector.Unprotect(row.PasswordEncrypted),
-                $"{row.Scheme}://{row.Host}:{row.Port}")).ToList();
+            loaded = [];
+            foreach (var row in rows)
+            {
+                if (row.Scheme.Trim().ToLowerInvariant() is not ("http" or "socks5")
+                    || row.Port is < 1 or > 65535
+                    || !ProxyValidator.TryNormalizeHost(row.Host, out var host))
+                {
+                    // Không log raw host/URI: legacy row có thể chứa userinfo/password.
+                    _log.Error($"Bỏ qua proxy {row.Id}: endpoint không hợp lệ.");
+                    continue;
+                }
+
+                try
+                {
+                    var scheme = row.Scheme.Trim().ToLowerInvariant();
+                    loaded.Add(new ProxyAttempt(
+                        row.Id,
+                        new Uri($"{scheme}://{host}:{row.Port}"),
+                        row.Username,
+                        row.PasswordEncrypted is null ? null : _protector.Unprotect(row.PasswordEncrypted),
+                        $"{scheme}://{host}:{row.Port}"));
+                }
+                catch (Exception ex) when (ex is UriFormatException or ArgumentException or CryptographicException)
+                {
+                    // Lỗi cô lập theo row; DB/read failures vẫn do catch ngoài giữ list cũ.
+                    _log.Error($"Bỏ qua proxy {row.Id}: cấu hình không đọc được ({ex.GetType().Name}).");
+                }
+            }
         }
         catch (Exception ex)
         {

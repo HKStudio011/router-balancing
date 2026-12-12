@@ -50,7 +50,7 @@ public interface IProxyService
     /// cờ và junction luôn đồng bộ (spec §A1).
     /// </summary>
     /// <param name="accountId">Account cần gán.</param>
-    /// <param name="proxyIds">Tập proxy trực tiếp; bị bỏ qua khi <paramref name="overrideEnabled"/> = false.</param>
+    /// <param name="proxyIds">Tập-con proxy của provider; bị bỏ qua khi <paramref name="overrideEnabled"/> = false.</param>
     /// <param name="overrideEnabled">
     /// true = AC dùng tập riêng (<paramref name="proxyIds"/> rỗng = direct);
     /// false = kế thừa provider.
@@ -61,7 +61,7 @@ public interface IProxyService
     /// Mode của AC luôn về null — mode là lựa chọn cấp provider trong model mới.
     /// </remarks>
     /// <exception cref="KeyNotFoundException">Không có account với <paramref name="accountId"/>, hoặc
-    /// <paramref name="overrideEnabled"/> = true và có proxy không tồn tại.</exception>
+    /// <paramref name="overrideEnabled"/> = true và có proxy không tồn tại hay không thuộc provider của account.</exception>
     Task SetAccountProxyOverrideAsync(long accountId, IReadOnlyList<long> proxyIds,
         bool overrideEnabled, CancellationToken ct = default);
 

@@ -323,7 +323,7 @@ internal sealed class ResponsesProtocol : IProxyProtocol
                 return null;
             return ReadUsage(response);
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
         {
             return null;
         }
@@ -337,7 +337,7 @@ internal sealed class ResponsesProtocol : IProxyProtocol
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.ValueKind == JsonValueKind.Object ? ReadUsage(doc.RootElement) : null;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
         {
             return null;
         }

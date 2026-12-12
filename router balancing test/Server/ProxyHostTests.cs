@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Reflection;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
@@ -300,6 +303,66 @@ public class ProxyHostTests : IDisposable
         Assert.NotNull(snapshot);
         Assert.Equal(QueueSnapshotStore.CurrentVersion, snapshot!.Version);
         Assert.Empty(snapshot.Requests);
+    }
+
+    [Fact]
+    public async Task QueuedSnapshot_RacingStop_DoesNotUseDisposedServiceProvider()
+    {
+        var feed = new TraceFeed(_log);
+        var queue = new BlockingQueue();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IRequestQueue>(_ => queue);
+        var app = builder.Build();
+        await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
+            new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(),
+            new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
+        typeof(ProxyHost).GetField("_app", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(host, app);
+        var readTask = Task.Run(() => host.QueuedSnapshot());
+        await queue.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stopTask = host.StopAsync();
+        _ = await Task.WhenAny(queue.DisposeEntered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        queue.AllowReturn.Set();
+
+        await Task.WhenAll(readTask, stopTask).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(readTask.Result);
+        Assert.False(queue.DisposedAtReturn);
+        Assert.True(queue.Disposed);
+    }
+
+    private sealed class BlockingQueue : IRequestQueue, IDisposable
+    {
+        private bool _disposed;
+        public bool Disposed => _disposed;
+        public bool DisposedAtReturn { get; private set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource DisposeEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim AllowReturn { get; } = new(false);
+        public event Action? Changed { add { } remove { } }
+        public bool Enqueue(ProxyRequest request) => true;
+        public bool Peek(out ProxyRequest? request) { request = null; return false; }
+        public bool Take(string id, out ProxyRequest? request) { request = null; return false; }
+        public bool TryRemove(string id, out ProxyRequest? request) { request = null; return false; }
+        public bool TryRemoveBatch(IReadOnlyList<string> ids, out IReadOnlyList<ProxyRequest> removed) { removed = []; return true; }
+        public bool SetPriority(string id, RequestPriority priority) => true;
+        public bool Contains(string id) => false;
+
+        public IReadOnlyList<ProxyRequest> Snapshot()
+        {
+            Entered.TrySetResult();
+            AllowReturn.Wait(TimeSpan.FromSeconds(5));
+            if (_disposed) throw new ObjectDisposedException(nameof(BlockingQueue));
+            DisposedAtReturn = _disposed;
+            return [];
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            DisposeEntered.TrySetResult();
+        }
     }
 
     [Fact]

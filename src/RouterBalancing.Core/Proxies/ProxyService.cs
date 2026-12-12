@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
@@ -196,6 +197,12 @@ public sealed class ProxyService : IProxyService
         ProxyMode? mode, CancellationToken ct = default)
     {
         using var db = _db.CreateDbContext();
+        // Serialize với SetAccountProxyOverrideAsync từ trước lúc đọc: cleanup override phải
+        // thấy mọi junction đã commit trước khi provider set thay đổi (invariant A1).
+        await db.Database.OpenConnectionAsync(ct);
+        await using var writeTransaction = ((SqliteConnection)db.Database.GetDbConnection())
+            .BeginTransaction(deferred: false);
+        db.Database.UseTransaction(writeTransaction);
         // Include junction: cần hàng cũ để diff (không include thì EF không biết remove gì)
         var provider = await db.Providers
             .Include(p => p.ProviderProxies)
@@ -225,6 +232,7 @@ public sealed class ProxyService : IProxyService
         provider.ProxyMode = mode;
         provider.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
+        await writeTransaction.CommitAsync(ct);
         _pool.Invalidate();
         _notifier?.Invalidate(["proxies"]);
         // Gán proxy khác = đổi IP cửa outgoing. Với nhà cung cấp cap theo IP (OpenCode Zen),
@@ -284,6 +292,12 @@ public sealed class ProxyService : IProxyService
         bool overrideEnabled, CancellationToken ct = default)
     {
         using var db = _db.CreateDbContext();
+        // Validate-then-save phải giữ write lock ngay từ trước lúc đọc: nếu không, provider
+        // unassign có thể commit giữa hai bước và tái tạo override ngoài provider set (A1).
+        await db.Database.OpenConnectionAsync(ct);
+        await using var writeTransaction = ((SqliteConnection)db.Database.GetDbConnection())
+            .BeginTransaction(deferred: false);
+        db.Database.UseTransaction(writeTransaction);
         // Include junction: cần hàng cũ để diff/clear (không include thì EF không biết remove gì)
         var account = await db.ProviderAccounts
             .Include(a => a.AccountProxies)
@@ -301,11 +315,21 @@ public sealed class ProxyService : IProxyService
             // Chỉ validate khi tập thực sự được persist — caller tắt override không được ném
             // KeyNotFoundException vì id đã bị xóa của input đang bỏ qua.
             await ValidateProxyIdsAsync(db, proxyIds, ct);
+            var wanted = proxyIds.ToHashSet();
+            var providerProxyIds = await db.Set<ProviderProxy>().AsNoTracking()
+                .Where(p => p.ProviderId == account.ProviderId)
+                .Select(p => p.ProxyId)
+                .ToListAsync(ct);
+            var outsideProviderSet = wanted.Except(providerProxyIds).ToList();
+            if (outsideProviderSet.Count > 0)
+            {
+                throw new KeyNotFoundException(
+                    $"Proxy {outsideProviderSet[0]} is not assigned to provider {account.ProviderId}.");
+            }
 
             // Diff-update thay whole-set replacement (D-A1): hàng cũ không trong tập mới → Remove,
             // hàng mới → Add, hàng trùng → giữ nguyên. Re-save cùng tập = không thao tác → idempotent,
             // không đụng hàng đang track nên không ném InvalidOperationException trùng PK.
-            var wanted = proxyIds.ToHashSet();
             foreach (var row in account.AccountProxies.Where(r => !wanted.Contains(r.ProxyId)).ToList())
                 account.AccountProxies.Remove(row);
             var existing = account.AccountProxies.Select(r => r.ProxyId).ToHashSet();
@@ -318,6 +342,7 @@ public sealed class ProxyService : IProxyService
         account.ProxyOverrideEnabled = overrideEnabled;
         account.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
+        await writeTransaction.CommitAsync(ct);
         _pool.Invalidate();
         _notifier?.Invalidate(["proxies"]);
         _quotaGate.Clear(account.ProviderId);
@@ -456,7 +481,8 @@ public sealed class ProxyService : IProxyService
         }
 
         var username = string.IsNullOrWhiteSpace(draft.Username) ? null : draft.Username.Trim();
-        return (draft.Scheme.Trim().ToLowerInvariant(), draft.Host.Trim(), draft.Port, username);
+        _ = ProxyValidator.TryNormalizeHost(draft.Host, out var normalizedHost);
+        return (draft.Scheme.Trim().ToLowerInvariant(), normalizedHost, draft.Port, username);
     }
 
     /// <summary>

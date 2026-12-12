@@ -58,6 +58,21 @@ public class ModelMetadataServiceTests : IDisposable
     }
 
     /// <summary>Bước chain ghi lại ProxyTarget tại thời điểm gọi — bắt lỗi thiếu scope probe.</summary>
+    private sealed class BlockingProvider : IModelMetadataProvider
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Entered => _entered.Task;
+        public bool ReturnsCompleteFacts => false;
+        public CapabilitySource Source => CapabilitySource.Catalog;
+
+        public async Task<ModelMetadata?> FetchAsync(Provider provider, Model model, CancellationToken ct = default)
+        {
+            _entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return null;
+        }
+    }
+
     private sealed class TargetRecordingProvider : IModelMetadataProvider
     {
         public ProxyTarget? CapturedTarget { get; private set; }
@@ -104,6 +119,23 @@ public class ModelMetadataServiceTests : IDisposable
         Assert.Equal(new[] { "high", "low" }, view.Efforts); // reader sort ordinal
         Assert.Equal(128_000, (await ReadModelAsync(modelId)).ContextWindow);
         // Bước 1 trả non-null → service dừng, bước 2 không chạy (fact của nó không được ghi)
+        Assert.Equal(0, second.Calls);
+    }
+
+    [Fact]
+    public async Task TryFillAsync_WhenCallerCancelsDuringFetch_ThrowsAndStopsChain()
+    {
+        var modelId = await SeedModelAsync();
+        var blocking = new BlockingProvider();
+        var second = new FixedProvider(null);
+        var service = ServiceWith(blocking, second);
+        using var cts = new CancellationTokenSource();
+        var fillTask = service.TryFillAsync(modelId, cts.Token);
+        await blocking.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fillTask.WaitAsync(TimeSpan.FromSeconds(2)));
         Assert.Equal(0, second.Calls);
     }
 

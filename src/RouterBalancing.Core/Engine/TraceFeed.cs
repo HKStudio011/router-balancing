@@ -14,6 +14,7 @@ public sealed class TraceFeed(ILogService log) : ITraceFeed
     private readonly object _gate = new();
     private readonly Queue<TraceEvent> _ring = new();
     private readonly Dictionary<string, TraceEvent> _active = new();
+    private Task _deliveryTail = Task.CompletedTask;
 
     /// <inheritdoc />
     public event Action<TraceEvent>? Published;
@@ -37,16 +38,36 @@ public sealed class TraceFeed(ILogService log) : ITraceFeed
                     _active.Remove(e.RequestId);
                 else
                     _active[e.RequestId] = e;
-            }
 
-            // Invoke ngoài lock: subscriber (UI render) không được giữ lock — tránh deadlock
-            // và không chặn publisher khác.
-            Published?.Invoke(e);
+                // Nối continuation trong cùng ring lock nên thứ tự delivery khớp thứ tự enqueue;
+                // subscriber không được gọi trực tiếp ngoài lock (race Attempt sau Finished).
+                _deliveryTail = _deliveryTail.ContinueWith(_ => Deliver(e), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
         catch (Exception ex)
         {
             // Nếu chính log cũng ném thì vẫn nuốt — không còn chỗ nào report nữa
             // mà không phá contract "Publish không ném ra caller".
+            try
+            {
+                log.Error("TraceFeed: Publish failed", ex);
+            }
+            catch
+            {
+                // intentional swallow — see comment above
+            }
+        }
+    }
+
+    private void Deliver(TraceEvent e)
+    {
+        try
+        {
+            Published?.Invoke(e);
+        }
+        catch (Exception ex)
+        {
             try
             {
                 log.Error("TraceFeed: Publish failed", ex);

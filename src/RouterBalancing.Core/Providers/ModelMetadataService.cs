@@ -65,6 +65,11 @@ public sealed class ModelMetadataService : IModelMetadataService
                 {
                     meta = await provider.FetchAsync(model.Provider, model, ct);
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // Caller huỷ không phải lỗi provider: propagate, không chạy bước chain kế.
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     // Contract: bước thường trả null; ném exception là lệch contract →
