@@ -161,6 +161,28 @@ public class UpdateCheckServiceTests
         await blocked;
     }
 
+    [Fact]
+    public async Task DisposeAsync_InFlightCheck_PropagatesCancellationAndCompletes()
+    {
+        var updates = new FakeAppUpdateService { BlockUntilCancellation = true };
+        var service = new UpdateCheckService(updates, new NullLog(), isSupported: true,
+            initialDelay: TimeSpan.Zero);
+        service.Start();
+        Task? dispose = null;
+        try
+        {
+            await updates.CheckStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            dispose = service.DisposeAsync().AsTask();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(1));
+        }
+        finally
+        {
+            updates.AllowCheck.TrySetResult();
+            if (dispose is not null) await dispose;
+            else await service.DisposeAsync();
+        }
+    }
+
     // ===== Test doubles =====
 
     /// <summary>Fake IAppUpdateService — check trả release set được, cờ IsUpdateAvailable điều khiển được.</summary>
@@ -183,10 +205,19 @@ public class UpdateCheckServiceTests
 
         /// <summary>Chặn CheckForUpdatesAsync cho tới khi test giải phóng — giữ lần check "đang chạy".</summary>
         public TaskCompletionSource<bool>? CheckGate { get; set; }
+        public bool BlockUntilCancellation { get; set; }
+        public TaskCompletionSource CheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowCheck { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async Task<ReleaseInfo?> CheckForUpdatesAsync()
+        public async Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _checkCalls);
+            CheckStarted.TrySetResult();
+            if (BlockUntilCancellation)
+            {
+                var blocked = Task.Delay(Timeout.Infinite, cancellationToken);
+                await (await Task.WhenAny(AllowCheck.Task, blocked));
+            }
             var gate = CheckGate;
             if (gate is not null)
             {

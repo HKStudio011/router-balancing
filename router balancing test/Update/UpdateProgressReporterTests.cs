@@ -30,6 +30,45 @@ public sealed class UpdateProgressReporterTests
         Assert.Contains("[redacted]", json);
     }
 
+    [Fact]
+    public void Report_CommonCredentialAndPromptAliases_AreRedactedRecursively()
+    {
+        var reporter = new UpdateProgressReporter();
+        reporter.Report("recovery", new
+        {
+            AccessToken = "plaintext-access",
+            RefreshToken = "plaintext-refresh",
+            IdToken = "plaintext-id",
+            ClientSecret = "plaintext-client-secret",
+            ApiSecret = "plaintext-api-secret",
+            Credential = "plaintext-credential",
+            Credentials = "plaintext-credentials",
+            Messages = "plaintext-messages",
+            Input = "plaintext-input",
+            ReleaseId = "1.13.5",
+        });
+
+        var json = JsonSerializer.Serialize(Assert.Single(reporter.Events).Details);
+        Assert.DoesNotContain("plaintext", json);
+        Assert.Contains("1.13.5", json);
+    }
+
+    [Fact]
+    public void Report_NestedArraysAndObjects_PreservesStructureWithoutThrowing()
+    {
+        var reporter = new UpdateProgressReporter();
+        reporter.Report("recovery", new
+        {
+            Items = new object[] { "safe-scalar", new { Value = "safe-object" } },
+            Nested = new { Value = "safe-nested" },
+        });
+
+        var details = Assert.Single(reporter.Events).Details;
+        Assert.Equal("safe-scalar", details!["Items"]![0]!.GetValue<string>());
+        Assert.Equal("safe-object", details["Items"]![1]!["Value"]!.GetValue<string>());
+        Assert.Equal("safe-nested", details["Nested"]!["Value"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData(ComponentUpdateOutcome.Committed)]
     [InlineData(ComponentUpdateOutcome.RolledBack)]

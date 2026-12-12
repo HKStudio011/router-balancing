@@ -10,6 +10,14 @@ public sealed record UpdateProgressEntry(DateTimeOffset At, string Phase, JsonNo
 /// <summary>Bộ phát progress dùng chung cho updater/guard/recovery, không ghi secret/prompt body.</summary>
 public sealed class UpdateProgressReporter
 {
+    private static readonly HashSet<string> SensitiveNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "apiKey", "authorization", "capability", "privateKey", "prompt", "response",
+        "requestBody", "responseBody", "clientKey", "secret", "password", "token",
+        "accessToken", "refreshToken", "idToken", "clientSecret", "apiSecret",
+        "credential", "credentials", "messages", "input", "body", "publicHeaders",
+    };
+
     private readonly List<UpdateProgressEntry> _events = [];
 
     public IReadOnlyList<UpdateProgressEntry> Events => _events.ToArray();
@@ -42,14 +50,27 @@ public sealed class UpdateProgressReporter
         {
             foreach (var name in obj.Select(pair => pair.Key).ToArray())
             {
-                if (IsSensitive(name)) obj[name] = "[redacted]";
-                else obj[name] = RedactNode(obj[name]);
+                if (IsSensitive(name))
+                {
+                    obj[name] = "[redacted]";
+                    continue;
+                }
+                var current = obj[name];
+                var redacted = RedactNode(current);
+                // JsonNode đã có parent không được gán lại vào cùng container. Recursion
+                // mutate container tại chỗ; scalar an toàn giữ nguyên reference.
+                if (!ReferenceEquals(current, redacted)) obj[name] = redacted;
             }
             return obj;
         }
         if (node is JsonArray array)
         {
-            for (var index = 0; index < array.Count; index++) array[index] = RedactNode(array[index]);
+            for (var index = 0; index < array.Count; index++)
+            {
+                var current = array[index];
+                var redacted = RedactNode(current);
+                if (!ReferenceEquals(current, redacted)) array[index] = redacted;
+            }
             return array;
         }
         return node;
@@ -58,17 +79,6 @@ public sealed class UpdateProgressReporter
     private static bool IsSensitive(string name)
     {
         var normalized = name.Replace("_", string.Empty).Replace("-", string.Empty);
-        return normalized.Equals("apiKey", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("authorization", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("capability", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("privateKey", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("prompt", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("response", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("requestBody", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("responseBody", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("clientKey", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("secret", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("password", StringComparison.OrdinalIgnoreCase)
-            || normalized.Equals("token", StringComparison.OrdinalIgnoreCase);
+        return SensitiveNames.Contains(normalized);
     }
 }

@@ -400,7 +400,7 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task FailedHandler_NestedDisposeThenStart_RunTwoGateSurvivesTrailingRelease()
+    public async Task FailedHandler_NestedDisposeThenStart_OldCompletionDoesNotFinalizeRunTwo()
     {
         // Review Round 2 Minor: release của run #1 (sau khi handler đã Dispose + Start run #2)
         // là no-op theo runId — nếu không CancelDrain/t reset muộn sẽ phá run mới.
@@ -433,13 +433,19 @@ public class UpdateCoordinatorTests : IDisposable
 
         fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
         await fx.Updates.SecondDownloadStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        await startRun1;
         Assert.True(fx.Coordinator.UpdateInProgress, "run #2 còn sống sau release trailing của run #1");
         Assert.True(fx.Gate.IsDraining, "gate của run #2 không được mở nhầm bởi run #1");
+        Assert.False(fx.Coordinator.IsFinalizing);
+        Assert.Equal(0, fx.Proxy.WriteCalls);
+        Assert.Equal(0, fx.Updates.InstallCalls);
+        Assert.Equal(0, fx.Shutdown.QuitCount);
 
-        fx.Coordinator.CancelUpdate();
         fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
-        await WaitUntilAsync(() => startRun2.IsCompleted, "run #2 phải thoát sau CancelUpdate");
-        await startRun1;
+        await WaitUntilAsync(() => startRun2.IsCompleted, "run #2 phải hoàn tất bình thường");
+        Assert.Equal(1, fx.Proxy.WriteCalls);
+        Assert.Equal(1, fx.Updates.InstallCalls);
+        Assert.Equal(1, fx.Shutdown.QuitCount);
     }
 
     [Fact]
@@ -518,7 +524,8 @@ public class UpdateCoordinatorTests : IDisposable
 
         public int InstallCalls => Volatile.Read(ref _installCalls);
 
-        public Task<ReleaseInfo?> CheckForUpdatesAsync() => Task.FromResult<ReleaseInfo?>(null);
+        public Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReleaseInfo?>(null);
 
         public bool IsUpdateAvailable(ReleaseInfo release) => false;
 

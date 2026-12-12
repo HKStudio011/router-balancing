@@ -69,22 +69,27 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     }
 
     /// <inheritdoc />
-    public async Task<ReleaseInfo?> CheckForUpdatesAsync()
+    public async Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default)
     {
         // Update chỉ dành cho app Windows thật — trả null để caller báo "không kiểm tra được".
         if (!OperatingSystem.IsWindows()) return null;
 
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Get,
+            using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest");
             request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await _http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             return JsonSerializer.Deserialize<ReleaseInfo>(json);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {

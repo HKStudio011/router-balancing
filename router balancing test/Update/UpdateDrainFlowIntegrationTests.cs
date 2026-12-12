@@ -99,7 +99,7 @@ public class UpdateDrainFlowIntegrationTests : IDisposable
         {
             Interlocked.Increment(ref Calls);
             _entered.TrySetResult();
-            await _release.Task;
+            await _release.Task.WaitAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n",
@@ -164,54 +164,67 @@ public class UpdateDrainFlowIntegrationTests : IDisposable
         SeedSaturatedProvider();
         var upstream = new GatedUpstream();
         var client = await StartAsync(upstream);
+        Task<HttpResponseMessage>? requestA = null;
+        Task<HttpResponseMessage>? requestB = null;
+        try
+        {
+            // 2 request: A giữ trọn slot MaxConcurrent=1, B nằm trong queue
+            requestA = client.PostAsync("/v1/chat/completions", ChatBody("m1"));
+            await upstream.Entered.WaitAsync(TestTimeouts.Rendezvous);
+            requestB = client.PostAsync("/v1/chat/completions", ChatBody("m1"));
+            var queuedId = await WaitForQueuedIdAsync("m1");
 
-        // 2 request: A giữ trọn slot MaxConcurrent=1, B nằm trong queue
-        var requestA = client.PostAsync("/v1/chat/completions", ChatBody("m1"));
-        await upstream.Entered.WaitAsync(TestTimeouts.Rendezvous);
-        var requestB = client.PostAsync("/v1/chat/completions", ChatBody("m1"));
-        var queuedId = await WaitForQueuedIdAsync("m1");
+            // Update bắt đầu — đóng gate dispatch
+            _drain.BeginDrain();
+            Assert.True(_drain.IsDraining);
 
-        // Update bắt đầu — đóng gate dispatch
-        _drain.BeginDrain();
-        Assert.True(_drain.IsDraining);
+            var queue = _app!.Services.GetRequiredService<IRequestQueue>();
+            var executions = _app.Services.GetRequiredService<IExecutionList>();
 
-        var queue = _app!.Services.GetRequiredService<IRequestQueue>();
-        var executions = _app.Services.GetRequiredService<IExecutionList>();
+            // In-flight đang serve chạy hết về 0; dispatcher KHÔNG được Take B khi đang drain
+            upstream.Release();
+            var okA = await requestA.WaitAsync(TestTimeouts.Rendezvous);
+            Assert.Equal(HttpStatusCode.OK, okA.StatusCode);
+            await WaitUntilAsync(() => executions.TotalInFlight == 0, "in-flight phải drain về 0");
+            Assert.True(queue.Contains(queuedId), "B phải còn trong queue khi drain xong — dispatcher không nhận request mới");
+            Assert.Equal(1, upstream.Calls); // B chưa bao giờ tới upstream
 
-        // In-flight đang serve chạy hết về 0; dispatcher KHÔNG được Take B khi đang drain
-        upstream.Release();
-        var okA = await requestA.WaitAsync(TestTimeouts.Rendezvous);
-        Assert.Equal(HttpStatusCode.OK, okA.StatusCode);
-        await WaitUntilAsync(() => executions.TotalInFlight == 0, "in-flight phải drain về 0");
-        Assert.True(queue.Contains(queuedId), "B phải còn trong queue khi drain xong — dispatcher không nhận request mới");
-        Assert.Equal(1, upstream.Calls); // B chưa bao giờ tới upstream
+            // Gate 2 xong (download giả lập đã xong) → ghi snapshot — đúng seam
+            // ProxyHost.TryWriteQueueSnapshotAsync (resolve IRequestQueue + SaveAsync)
+            Assert.True(_drain.IsDraining);
+            await QueueSnapshotStore.SaveAsync(queue.Snapshot(), SnapshotPath);
 
-        // Gate 2 xong (download giả lập đã xong) → ghi snapshot — đúng seam
-        // ProxyHost.TryWriteQueueSnapshotAsync (resolve IRequestQueue + SaveAsync)
-        Assert.True(_drain.IsDraining);
-        await QueueSnapshotStore.SaveAsync(queue.Snapshot(), SnapshotPath);
+            var snapshot = await QueueSnapshotStore.LoadAsync(SnapshotPath);
+            Assert.NotNull(snapshot);
+            var remaining = Assert.Single(snapshot!.Requests);
+            Assert.Equal(queuedId, remaining.Id);
+            Assert.Equal("m1", remaining.Model);
 
-        var snapshot = await QueueSnapshotStore.LoadAsync(SnapshotPath);
-        Assert.NotNull(snapshot);
-        var remaining = Assert.Single(snapshot!.Requests);
-        Assert.Equal(queuedId, remaining.Id);
-        Assert.Equal("m1", remaining.Model);
+            // "App mới" — container queue trống hoàn toàn, restorer thật đọc file + enqueue
+            var restoredQueue = new RequestQueue();
+            var restorer = new QueueSnapshotRestorer(restoredQueue, new StubMonitor(), new StubTrace(), new NullLog());
+            await restorer.RestoreAsync(SnapshotPath);
 
-        // "App mới" — container queue trống hoàn toàn, restorer thật đọc file + enqueue
-        var restoredQueue = new RequestQueue();
-        var restorer = new QueueSnapshotRestorer(restoredQueue, new StubMonitor(), new StubTrace(), new NullLog());
-        await restorer.RestoreAsync(SnapshotPath);
+            var restored = Assert.Single(restoredQueue.Snapshot());
+            Assert.Equal(queuedId, restored.Id);
+            Assert.Equal("m1", restored.Model);
+            Assert.False(File.Exists(SnapshotPath)); // restorer luôn xoá file đã thấy
 
-        var restored = Assert.Single(restoredQueue.Snapshot());
-        Assert.Equal(queuedId, restored.Id);
-        Assert.Equal("m1", restored.Model);
-        Assert.False(File.Exists(SnapshotPath)); // restorer luôn xoá file đã thấy
-
-        // Dọn: mở lại gate để B được serve bình thường —Dispose không treo vì endpoint còn sống
-        _drain.CancelDrain();
-        var okB = await requestB.WaitAsync(TestTimeouts.Rendezvous);
-        Assert.Equal(HttpStatusCode.OK, okB.StatusCode);
-        Assert.Equal(2, upstream.Calls);
+            // Dọn: mở lại gate để B được serve bình thường — Dispose không treo vì endpoint còn sống
+            _drain.CancelDrain();
+            var okB = await requestB.WaitAsync(TestTimeouts.Rendezvous);
+            Assert.Equal(HttpStatusCode.OK, okB.StatusCode);
+            Assert.Equal(2, upstream.Calls);
+        }
+        finally
+        {
+            // Assertion fail cũng phải nhả upstream + mở drain; quan sát completion có giới hạn
+            // nhưng không che lỗi gốc bằng exception từ cleanup.
+            upstream.Release();
+            _drain.CancelDrain();
+            var pending = Task.WhenAll(requestA ?? Task.CompletedTask, requestB ?? Task.CompletedTask);
+            _ = await Task.WhenAny(pending, Task.Delay(TestTimeouts.Rendezvous));
+        }
     }
 
     /// <summary>IApiMonitorStore tối thiểu cho restorer — chỉ ghi nhận StartRequest.</summary>
