@@ -92,13 +92,19 @@ public sealed class GenerationProcessRegistry : IDisposable
         {
             _processes.Remove(generationId, out process);
         }
-        if (process is not null) await process.StopIfIdentityMatchesAsync(gracefulTimeout);
+        if (process is not null)
+        {
+            try { await process.StopIfIdentityMatchesAsync(gracefulTimeout); }
+            finally { process.Dispose(); }
+        }
     }
 
     /// <summary>Retire toàn bộ registered processes theo operator stop.</summary>
     public async Task RetireAllAsync(TimeSpan? gracefulTimeout = null)
     {
-        foreach (var generationId in _processes.Keys.ToArray())
+        Guid[] generationIds;
+        lock (_sync) generationIds = _processes.Keys.ToArray();
+        foreach (var generationId in generationIds)
             await RetireAsync(generationId, gracefulTimeout);
     }
 

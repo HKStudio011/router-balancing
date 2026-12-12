@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Core.Domain;
+using RouterBalancing.Core.Providers;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Storage;
@@ -152,6 +153,21 @@ public class ProxyHealthHandlerTests : IDisposable
 
         Assert.Equal(1, stub.Calls); // không failover — p2 không được gọi
         Assert.Empty(pool.Failures); // không phải proxy fail → không report
+        Assert.Empty(pool.Successes);
+    }
+
+    [Fact]
+    public async Task SendAsync_SidecarUnavailable_DoesNotReportProxyFailure()
+    {
+        var pool = new FakePool().Add(Attempt(1, 8001), Attempt(2, 8002));
+        var stub = new StubHandler(call => throw new SidecarUnavailableException("binary missing"));
+        using var client = ClientFor(pool, stub);
+
+        await Assert.ThrowsAsync<SidecarUnavailableException>(
+            () => client.GetAsync("http://upstream.example/v1/chat"));
+
+        Assert.Equal(1, stub.Calls);
+        Assert.Empty(pool.Failures);
         Assert.Empty(pool.Successes);
     }
 

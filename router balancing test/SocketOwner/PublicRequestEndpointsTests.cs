@@ -65,6 +65,35 @@ public sealed class PublicRequestEndpointsTests : IDisposable
         Assert.Contains("chatcmpl-aggregated", plainBody);
     }
 
+    [Theory]
+    [InlineData(" High ", RequestPriority.High)]
+    [InlineData("highest", RequestPriority.Highest)]
+    [InlineData(" MAX ", RequestPriority.Highest)]
+    public async Task ChatPriorityHeader_UsesLegacyParsing(string header, RequestPriority expected)
+    {
+        var upstream = new GatedUpstream();
+        await StartAsync(upstream);
+        TraceEvent? received = null;
+        var trace = _keeperApp!.Services.GetRequiredService<ITraceFeed>();
+        trace.Published += item =>
+        {
+            if (item.Stage == TraceStage.Received) received = item;
+        };
+        var client = _ownerApp!.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = ChatBody(stream: false),
+        };
+        request.Headers.Add("X-Priority", header);
+        var responseTask = client.SendAsync(request);
+        await upstream.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(received);
+        Assert.Equal(expected, received.Priority);
+        upstream.Release();
+        await responseTask;
+    }
+
     [Fact]
     public async Task CancelQueuedRequest_UsesCurrentContract()
     {

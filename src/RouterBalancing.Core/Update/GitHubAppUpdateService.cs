@@ -21,6 +21,7 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     private readonly TimeSpan _downloadIdleTimeout;
     private readonly TimeSpan _downloadRetryDelay;
     private readonly int _maxDownloadAttempts;
+    private readonly SemaphoreSlim _downloadGate = new(1, 1);
 
     /// <summary>
     /// Public key (SPKI Base64) verify chữ ký zip update — production dùng
@@ -132,6 +133,21 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     public async Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
         CancellationToken cancellationToken = default)
     {
+        if (!OperatingSystem.IsWindows()) return null;
+        await _downloadGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await DownloadUpdateCoreAsync(release, progress, cancellationToken);
+        }
+        finally
+        {
+            _downloadGate.Release();
+        }
+    }
+
+    private async Task<string?> DownloadUpdateCoreAsync(ReleaseInfo release, IProgress<int>? progress,
+        CancellationToken cancellationToken)
+    {
         // Tải file + ghi đĩa là thao tác Windows-only theo contract của updater.
         if (!OperatingSystem.IsWindows()) return null;
 
@@ -167,8 +183,9 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
                 return null;
             }
 
-            // Ghi đè (FileMode.Create) thay vì reuse — bản tải dở lần trước có thể đã hỏng.
-            var tempDir = Path.Combine(Path.GetTempPath(), UpdateFolderName);
+            // Mỗi run có directory riêng: cleanup của run hỏng không được xóa package
+            // đã tải thành công trước đó hoặc package mà run khác đang dùng.
+            var tempDir = Path.Combine(Path.GetTempPath(), UpdateFolderName, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             zipPath = Path.Combine(tempDir, asset.Name);
             signaturePath = zipPath + ".sig";

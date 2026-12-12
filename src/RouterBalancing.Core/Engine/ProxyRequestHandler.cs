@@ -31,6 +31,8 @@ public sealed class ProxyRequestHandler(
     IProxySelectionResolver proxySelectionResolver,
     IProxyPool proxyPool)
 {
+    private const int ErrorBodyCapBytes = 64 * 1024;
+
     /// <summary>Body đã buffer + model id đã validate — input cho enqueue.</summary>
     /// <param name="ModelId">Model id đã validate (resolve alias tại dispatcher).</param>
     /// <param name="Body">Body JSON gốc từng byte — forward nguyên vẹn.</param>
@@ -399,14 +401,49 @@ public sealed class ProxyRequestHandler(
                     return new DispatchOutcome.Handled();
                 }
 
-                // Lỗi chưa commit (vừa nhận header) — buffer để dispatcher quyết định advance/passthrough
-                var errorBody = await response.Content.ReadAsByteArrayAsync(ct);
+                // Lỗi chưa commit: cùng idle watchdog với 2xx và chỉ đọc cap+1 byte. Nếu vượt cap,
+                // trả envelope hợp lệ thay vì passthrough một prefix JSON có thể hỏng.
+                byte[] errorBody;
+                bool errorBodyExceeded;
+                try
+                {
+                    (errorBody, errorBodyExceeded) = await ReadErrorBodyAsync(response.Content,
+                        TimeSpan.FromSeconds(settings.UpstreamIdleTimeoutSec), upstreamCts.Token);
+                }
+                catch (Exception ex) when ((ex is IOException or HttpRequestException)
+                    && !ctx.RequestAborted.IsCancellationRequested)
+                {
+                    upstreamCts.Cancel();
+                    log.Write(new LogEntry
+                    {
+                        Severity = LogSeverity.Error,
+                        Category = LogCategory.Request,
+                        Message = $"Không đọc được error body từ upstream '{provider.Name}' "
+                            + $"(idle_timeout={settings.UpstreamIdleTimeoutSec}s) — sẽ retry/failover.",
+                        Details = ex.ToString(),
+                        ErrorCode = ex.GetType().Name,
+                        RequestId = ClientKeyItems.RequestIdOf(ctx),
+                        ClientKeyId = ClientKeyItems.IdOf(ctx),
+                    });
+                    monitor.RecordError(requestId, 0, null);
+                    return new DispatchOutcome.Fatal(FailoverLevel.Provider, null, null, [], null);
+                }
+                var monitoredErrorBody = errorBody;
+                if (errorBodyExceeded)
+                {
+                    upstreamCts.Cancel();
+                    errorBody = SseErrorEvent.Error((int)response.StatusCode,
+                        $"Upstream error response body exceeded {ErrorBodyCapBytes} bytes.",
+                        "server_error", null, "response_body_too_large");
+                }
                 // Ghi cho MỌI nhánh non-2xx (retryable/fatal/passthrough) — việc monitor theo dõi
                 // lỗi không phụ thuộc quyết định retry; DecodeCapped truncate BYTE trước khi decode
                 // (chỉ đọc 64KB đầu, marker 1 lần — store không cắt lại, fail-open)
                 monitor.RecordError(requestId, (int)response.StatusCode,
-                    ApiMonitorStore.DecodeCapped(errorBody));
-                var contentType = response.Content.Headers.ContentType?.ToString();
+                    ApiMonitorStore.DecodeCapped(monitoredErrorBody));
+                var contentType = errorBodyExceeded
+                    ? "application/json"
+                    : response.Content.Headers.ContentType?.ToString();
                 var retryAfterRaw = response.Headers.RetryAfter?.ToString();
                 if (RetryClassifier.IsRetryable(response.StatusCode))
                     return new DispatchOutcome.Retryable((int)response.StatusCode, contentType,
@@ -496,6 +533,31 @@ public sealed class ProxyRequestHandler(
         }
 
         return outcome;
+    }
+
+    private static async Task<(byte[] Body, bool Exceeded)> ReadErrorBodyAsync(
+        HttpContent content, TimeSpan idleTimeout, CancellationToken ct)
+    {
+        var readContent = idleTimeout > TimeSpan.Zero
+            ? new UpstreamWatchdogContent(content, idleTimeout)
+            : content;
+        try
+        {
+            await using var stream = await readContent.ReadAsStreamAsync(ct);
+            var buffer = new byte[ErrorBodyCapBytes + 1];
+            var total = 0;
+            while (total < buffer.Length)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), ct);
+                if (read == 0) break;
+                total += read;
+            }
+            return (buffer[..total], total > ErrorBodyCapBytes);
+        }
+        finally
+        {
+            if (!ReferenceEquals(readContent, content)) readContent.Dispose();
+        }
     }
 
     /// <summary>Snippet body lỗi cho <c>Details</c> log (≤500 ký tự, best-effort UTF-8).</summary>

@@ -6,7 +6,7 @@ namespace RouterBalancing.Contracts.Keeper.V1;
 public static class RequestEnvelopeValidator
 {
     /// <summary>Giới hạn hữu hạn của body/message theo protocol v1.</summary>
-    public const int MaxBodyBytes = 32 * 1024 * 1024;
+    public const int MaxBodyBytes = KeeperTransportLimits.PublicBodyBytes;
 
     /// <summary>Kiểm tra identity, enum và giới hạn body; không ghi body/secret vào error.</summary>
     public static void Validate(RequestEnvelope envelope)

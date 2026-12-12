@@ -39,7 +39,7 @@ public sealed class GenerationLifetimeTests
             Assert.True(registry.Contains(running.GenerationId, running.ProcessId, running.StartedUtcTicks));
             await registry.RetireAsync(running.GenerationId);
 
-            Assert.True(await running.WaitForExitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
             Assert.False(unrelated.HasExited);
             Assert.False(registry.Contains(running.GenerationId, running.ProcessId, running.StartedUtcTicks));
         }
@@ -112,13 +112,27 @@ public sealed class GenerationLifetimeTests
             await registry.RetireAsync(running.GenerationId, TimeSpan.FromMilliseconds(100));
 
             Assert.Contains("did not exit within", errors.ToString());
-            Assert.True(await running.WaitForExitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
         }
         finally
         {
             Console.SetError(previousError);
             errors.Dispose();
             if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<bool> WaitForExitByPidAsync(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return true;
         }
     }
 

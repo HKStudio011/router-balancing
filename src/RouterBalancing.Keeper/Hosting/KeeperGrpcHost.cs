@@ -31,6 +31,7 @@ public static class KeeperGrpcHost
         builder.WebHost.ConfigureKestrel(options =>
         {
             // Giới hạn hữu hạn tương ứng Holding cap; không dùng transport làm queue vô hạn.
+            options.Limits.MaxRequestBodySize = Contracts.Keeper.V1.KeeperTransportLimits.MessageBytes;
             options.Limits.Http2.MaxStreamsPerConnection = 256;
             options.ListenNamedPipe(pipeName, listen => listen.Protocols = HttpProtocols.Http2);
         });
@@ -44,6 +45,8 @@ public static class KeeperGrpcHost
         builder.Services.AddGrpc(options =>
         {
             options.EnableDetailedErrors = detailedErrors;
+            options.MaxReceiveMessageSize = Contracts.Keeper.V1.KeeperTransportLimits.MessageBytes;
+            options.MaxSendMessageSize = Contracts.Keeper.V1.KeeperTransportLimits.MessageBytes;
             if (bootstrap is not null)
                 options.Interceptors.Add<KeeperRpcAuthorizationInterceptor>();
         });

@@ -6,8 +6,8 @@ namespace RouterBalancing.SocketOwner.Generations;
 /// <summary>Tạo gRPC channel tới Keeper qua named pipe với giới hạn hữu hạn.</summary>
 public static class KeeperChannelFactory
 {
-    /// <summary>Giới hạn message theo protocol v1 (32 MiB).</summary>
-    public const int MaxMessageBytes = 32 * 1024 * 1024;
+    /// <summary>Giới hạn message gồm public body 32 MiB và protobuf overhead.</summary>
+    public const int MaxMessageBytes = Contracts.Keeper.V1.KeeperTransportLimits.MessageBytes;
 
     /// <summary>
     /// Tạo channel HTTP/2 với multiple connections để queued calls không tích tụ vô hạn

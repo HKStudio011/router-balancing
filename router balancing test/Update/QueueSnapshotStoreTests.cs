@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Server;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 
@@ -31,6 +32,7 @@ public class QueueSnapshotStoreTests : IDisposable
         var highest = CreateRequest("req-aaaaaa", RequestPriority.Highest, "gpt-5",
             """{"messages":[{"role":"user","content":"hi"}]}""", ProxyEndpoint.Chat);
         highest.EnqueuedAt = new DateTimeOffset(2026, 10, 11, 8, 30, 0, TimeSpan.FromHours(7));
+        highest.Context.Items[ClientKeyItems.Id] = 42L;
         var normal = CreateRequest("req-bbbbbb", RequestPriority.Normal, "claude-sonnet-4-5",
             """{"model":"claude-sonnet-4-5","stream":false}""", ProxyEndpoint.Responses);
         normal.EnqueuedAt = new DateTimeOffset(2026, 10, 11, 9, 0, 0, TimeSpan.Zero);
@@ -49,6 +51,7 @@ public class QueueSnapshotStoreTests : IDisposable
         Assert.Equal(highest.Body, Convert.FromBase64String(first.BodyBase64));
         Assert.Equal("chat", first.Endpoint);
         Assert.Equal(highest.EnqueuedAt, first.EnqueuedAt);
+        Assert.Equal(42L, first.ClientKeyId);
 
         var second = snapshot.Requests[1];
         Assert.Equal("req-bbbbbb", second.Id);
@@ -57,6 +60,7 @@ public class QueueSnapshotStoreTests : IDisposable
         Assert.Equal(normal.Body, Convert.FromBase64String(second.BodyBase64));
         Assert.Equal("responses", second.Endpoint);
         Assert.Equal(normal.EnqueuedAt, second.EnqueuedAt);
+        Assert.Null(second.ClientKeyId);
     }
 
     [Fact]
@@ -98,6 +102,20 @@ public class QueueSnapshotStoreTests : IDisposable
         await File.WriteAllTextAsync(SnapshotPath, "not-a-json");
 
         await Assert.ThrowsAsync<JsonException>(() => QueueSnapshotStore.LoadAsync(SnapshotPath));
+    }
+
+    [Fact]
+    public async Task LoadAsync_VersionOneWithoutClientKey_RemainsReadable()
+    {
+        await File.WriteAllTextAsync(SnapshotPath,
+            """{"version":1,"saved_at":"2026-10-11T00:00:00+00:00","requests":[{"id":"req-v1","priority":1,"model":"gpt-5","body_base64":"e30=","endpoint":"chat","is_stream":false,"enqueued_at":"2026-10-11T00:00:00+00:00"}]}""");
+
+        var snapshot = await QueueSnapshotStore.LoadAsync(SnapshotPath);
+
+        Assert.NotNull(snapshot);
+        var item = Assert.Single(snapshot.Requests);
+        Assert.Equal("req-v1", item.Id);
+        Assert.Null(item.ClientKeyId);
     }
 
     [Fact]

@@ -151,7 +151,8 @@ internal sealed class ResponsesProtocol : IProxyProtocol
         }
         if (carry.Length > 0) state.HandleLine(carry);
 
-        var json = state.TerminalResponseJson ?? "{}";
+        if (state.TerminalResponseJson is not { } json)
+            throw new UpstreamDiedBeforeContentException(new UpstreamTruncatedException());
         await dest.WriteAsync(Encoding.UTF8.GetBytes(json), ct);
         return new UsageCapture.TeeResult(state.Usage, state.FirstTokenAt, json);
     }
@@ -211,6 +212,7 @@ internal sealed class ResponsesProtocol : IProxyProtocol
             // stream cụt không có terminal thì TerminalResponseJson đã null → builder bỏ record.
             return new UsageCapture.TeeResult(state.Usage, state.FirstTokenAt,
                 ApiMonitorStore.DecodeCapped(capture.ToArray()),
+                EndedWithoutTerminal: state.TerminalResponseJson is null,
                 CompletionJson: captureCompletion ? state.TerminalResponseJson : null,
                 CompletionComplete: state.CompletedOk);
         }
@@ -279,10 +281,11 @@ internal sealed class ResponsesProtocol : IProxyProtocol
             if (_eventName is "response.completed" or "response.incomplete" or "response.failed")
             {
                 Usage = ParseTerminalUsage(payload) ?? Usage;
-                TerminalResponseJson = ExtractResponseObject(payload) ?? TerminalResponseJson;
-                // Sticky true — khớp first-wins của Usage/TerminalResponseJson phía trên: chỉ event
-                // response.completed là completion đáng tin cho dataset (incomplete/failed = cụt).
-                if (_eventName == "response.completed") CompletedOk = true;
+                var responseJson = ExtractResponseObject(payload);
+                TerminalResponseJson = responseJson ?? TerminalResponseJson;
+                // Chỉ completed có object response hợp lệ mới là completion đáng tin cho dataset;
+                // incomplete/failed vẫn là terminal cho transport nhưng completion dở dang.
+                if (_eventName == "response.completed" && responseJson is not null) CompletedOk = true;
             }
         }
     }
