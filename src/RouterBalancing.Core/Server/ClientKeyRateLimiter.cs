@@ -2,8 +2,8 @@ namespace RouterBalancing.Core.Server;
 
 /// <inheritdoc cref="IClientKeyRateLimiter"/>
 /// <remarks>
-/// Window cố định 60s, state sống trong RAM của tiến trình proxy — đủ vì proxy là 1 instance
-/// loopback duy nhất; không cần share đa process. Dùng <see cref="TimeProvider"/> để test rollover.
+/// Window cố định 60s trong RAM — implementation nhẹ cho unit test/legacy callers.
+/// Production dùng <see cref="SqliteClientKeyRateLimiter"/> để chia state giữa Keeper generations.
 /// </remarks>
 public sealed class ClientKeyRateLimiter(TimeProvider time) : IClientKeyRateLimiter
 {

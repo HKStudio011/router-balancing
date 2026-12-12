@@ -1,6 +1,6 @@
 namespace RouterBalancing.Core.Server;
 
-/// <summary>Rate limit RPM/TPM theo key trên window 60s in-memory (spec §6).</summary>
+/// <summary>Rate limit RPM/TPM theo key trên fixed window 60s; production lưu shared SQLite.</summary>
 public interface IClientKeyRateLimiter
 {
     /// <summary>

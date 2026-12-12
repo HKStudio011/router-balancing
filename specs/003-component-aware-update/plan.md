@@ -182,6 +182,8 @@ Xử lý findings của `.superpowers/review/full-project-2026-12-09/README.md` 
 - **T046 — Request/auth/update identity và sidecar:** non-2xx bounded body+watchdog, Responses terminal enforcement, auth snapshot generation, queue identity, update fencing, sidecar proxy signaling và transport/process lifetime.
 - **T047 — Remaining UI/provider/test oracles:** các findings độc lập còn lại trong UI/providers/Stats và unsafe/weak tests, ưu tiên lỗi có production impact trước coverage cosmetics. Các TFM non-Windows chỉ là scope nếu được tuyên bố supported.
 
+**RPM/TPM decision 2026-12-12 (user-approved):** dùng shared SQLite fixed window 60 giây thay vì per-process RAM hoặc Owner RPC. Mỗi client key có một window row; `TryEnter` và `AddTokens` dùng transaction ngắn nguyên tử trên cùng DB để old/new Keeper và late token completion không vượt quota. Window phải rollover đúng retry-after và tồn tại qua handoff/restart; không thêm IPC mới. Production dùng persistent implementation, còn in-memory implementation chỉ còn vai trò test double/legacy constructor nếu cần tương thích.
+
 Sau T043–T047 mới tiếp tục T018–T042 theo dependencies hiện có. T043 không yêu cầu thay đổi `autostart` hoặc thêm `Blazor.start()`; Finding 01 đã bị rút. Root cause `Loading...` chỉ được đóng khi có runtime evidence.
 
 ### Quality gates mỗi batch

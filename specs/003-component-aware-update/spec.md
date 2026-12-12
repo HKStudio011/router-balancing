@@ -139,6 +139,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-019**: Mọi production behavior change phải có failing test trước implementation và passing evidence sau implementation.
 - **FR-020**: Không được release/promote nếu bất kỳ required acceptance nào bị skip, thiếu artifact hoặc chỉ chứng minh process health/fake response.
 - **FR-021**: Package updater phải có supervisor độc lập theo dõi process exit/readiness và gọi recovery khi updater crash; updater không được tự chứng nhận thành công hoặc tự khôi phục chính mình khi không còn chạy được.
+- **FR-022**: RPM/TPM của cùng client key phải dùng một fixed window 60 giây trong shared SQLite cho mọi Keeper generation. Admission và token completion ở old/new generation phải cộng vào cùng window bằng transaction ngắn nguyên tử theo key; rollover giữ nguyên retry-after, không được reset quota khi handoff/restart.
 
 ### Key Entities
 

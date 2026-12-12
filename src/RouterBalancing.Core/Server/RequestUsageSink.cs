@@ -16,7 +16,8 @@ public sealed class RequestUsageSink(
     {
         var totalTokens = promptTokens + completionTokens;
 
-        // TPM window là gate thật (in-memory) — cộng TRƯỚC, không phụ thuộc DB (spec §5/§10).
+        // TPM window là gate thật trong shared SQLite — cộng TRƯỚC để late completion ở
+        // generation cũ vẫn chặn request kế tiếp ở generation mới (spec §5/§10).
         // Không có usage thì totalTokens = 0, không ảnh hưởng cửa sổ.
         if (clientKeyId is long keyId && totalTokens > 0)
             limiter.AddTokens(keyId, totalTokens);

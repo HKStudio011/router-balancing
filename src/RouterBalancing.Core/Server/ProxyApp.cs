@@ -135,10 +135,10 @@ public static class ProxyApp
         builder.Services.AddSingleton<IUpstreamClient, OpenAiUpstreamClient>();
         builder.Services.AddSingleton<ProxyRequestHandler>();
         // Đồng hồ system — service time-sensitive trong proxy container
-        // (ClientKeyRateLimiter) resolve cùng 1 instance
+        // (SqliteClientKeyRateLimiter) resolve cùng 1 instance
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IUsageDailyService, UsageDailyService>();
-        builder.Services.AddSingleton<IClientKeyRateLimiter, ClientKeyRateLimiter>();
+        builder.Services.AddSingleton<IClientKeyRateLimiter, SqliteClientKeyRateLimiter>();
         // Fallback cho test harness; app (MAUI) đã đăng ký singleton và ProxyHost.StartAsync
         // re-register ĐÚNG instance đó trước → only-if-absent nhường chỗ, UI và engine dùng
         // chung một gate (UI clear window khi user sửa provider).

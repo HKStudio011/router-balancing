@@ -25,6 +25,9 @@ public class RouterBalancingDbContext(DbContextOptions<RouterBalancingDbContext>
     /// <summary>API key inbound của client - chỉ lưu hash.</summary>
     public DbSet<ClientKey> ClientKeys => Set<ClientKey>();
 
+    /// <summary>Fixed window RPM/TPM dùng chung giữa các Keeper generation.</summary>
+    public DbSet<ClientKeyRateWindow> ClientKeyRateWindows => Set<ClientKeyRateWindow>();
+
     /// <summary>Sổ usage theo ngày UTC cho client key và provider account (backlog C3).</summary>
     public DbSet<UsageDaily> UsageDaily => Set<UsageDaily>();
 
@@ -156,6 +159,16 @@ public class RouterBalancingDbContext(DbContextOptions<RouterBalancingDbContext>
             e.Property(x => x.KeyMask).IsRequired().HasMaxLength(16);
             e.HasIndex(x => x.KeyHash).IsUnique();
             // Usage ngày nằm ở UsageDaily — RequestsUsed/TokensUsed chỉ là [NotMapped] cho UI.
+        });
+
+        modelBuilder.Entity<ClientKeyRateWindow>(e =>
+        {
+            e.HasKey(x => x.ClientKeyId);
+            e.Property(x => x.ClientKeyId).ValueGeneratedNever();
+            e.HasOne(x => x.ClientKey)
+                .WithMany()
+                .HasForeignKey(x => x.ClientKeyId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<UsageDaily>(e =>
