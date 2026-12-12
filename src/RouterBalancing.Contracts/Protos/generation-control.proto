@@ -17,6 +17,8 @@ service KeeperControlService {
   rpc Activate(ActivateRequest) returns (GenerationStatus);
   rpc Reactivate(HandoffCommand) returns (GenerationStatus);
   rpc WithdrawPending(HandoffCommand) returns (WithdrawPendingResponse);
+  // Drain/close Dataset writer trước khi new generation dispatch.
+  rpc DrainDataset(HandoffCommand) returns (Acknowledgement);
   rpc InvalidateConfiguration(ConfigurationRevision) returns (Acknowledgement);
   rpc WatchEvents(EventsRequest) returns (stream KeeperEvent);
   rpc Shutdown(HandoffCommand) returns (Acknowledgement);

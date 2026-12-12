@@ -94,6 +94,31 @@ public class TraceFeedTests
     }
 
     [Fact]
+    public async Task Publish_AttemptBlockedWhileFinishedArrives_DeliversInRingOrder()
+    {
+        var feed = new TraceFeed(new NullLog());
+        var attemptEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowAttempt = new ManualResetEventSlim(false);
+        var delivered = new List<TraceStage>();
+        feed.Published += item =>
+        {
+            if (item.Stage == TraceStage.Attempt)
+            {
+                attemptEntered.TrySetResult();
+                allowAttempt.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (delivered) delivered.Add(item.Stage);
+        };
+        var attempt = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Attempt, "m1", DateTimeOffset.UnixEpoch)));
+        await attemptEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var finished = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Finished, "m1", DateTimeOffset.UnixEpoch)));
+        allowAttempt.Set();
+        await Task.WhenAll(attempt, finished).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([TraceStage.Attempt, TraceStage.Finished], delivered);
+    }
+
+    [Fact]
     public async Task Publish_FromManyThreads_PreservesAllEvents()
     {
         var feed = new TraceFeed(new NullLog());

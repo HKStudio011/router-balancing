@@ -39,7 +39,7 @@ public sealed class GenerationLifetimeTests
             Assert.True(registry.Contains(running.GenerationId, running.ProcessId, running.StartedUtcTicks));
             await registry.RetireAsync(running.GenerationId);
 
-            Assert.True(await running.WaitForExitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
             Assert.False(unrelated.HasExited);
             Assert.False(registry.Contains(running.GenerationId, running.ProcessId, running.StartedUtcTicks));
         }
@@ -52,6 +52,87 @@ public sealed class GenerationLifetimeTests
             }
             unrelated?.Dispose();
             directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RetireAsync_NaturalExit_WaitsBeforeReturning()
+    {
+        var directory = Directory.CreateTempSubdirectory("rb-lifetime-drain-");
+        var marker = Path.Combine(directory.FullName, "drained.txt");
+        var previousError = Console.Error;
+        var errors = new StringWriter();
+        try
+        {
+            var launch = GenerationProcessSupervisor.CreateLaunch(Guid.NewGuid(), directory.FullName);
+            var command = $"Start-Sleep -Milliseconds 400; [System.IO.File]::WriteAllText('{marker.Replace("'", "''")}', 'done')";
+            var encodedCommand = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
+            launch.StartInfo.FileName = "pwsh";
+            launch.StartInfo.ArgumentList.Clear();
+            launch.StartInfo.ArgumentList.Add("-NoProfile");
+            launch.StartInfo.ArgumentList.Add("-EncodedCommand");
+            launch.StartInfo.ArgumentList.Add(encodedCommand);
+            using var registry = new GenerationProcessRegistry();
+            var running = await GenerationProcessSupervisor.StartAsync(launch);
+            registry.Register(running);
+            Console.SetError(errors);
+
+            await registry.RetireAsync(running.GenerationId, TimeSpan.FromSeconds(30));
+
+            Assert.True(File.Exists(marker));
+            Assert.Equal(string.Empty, errors.ToString());
+        }
+        finally
+        {
+            Console.SetError(previousError);
+            errors.Dispose();
+            if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RetireAsync_Timeout_LogsBeforeForcedStop()
+    {
+        var directory = Directory.CreateTempSubdirectory("rb-lifetime-timeout-");
+        var previousError = Console.Error;
+        var errors = new StringWriter();
+        try
+        {
+            var launch = GenerationProcessSupervisor.CreateLaunch(Guid.NewGuid(), directory.FullName);
+            launch.StartInfo.FileName = "pwsh";
+            launch.StartInfo.ArgumentList.Clear();
+            launch.StartInfo.ArgumentList.Add("-NoProfile");
+            launch.StartInfo.ArgumentList.Add("-Command");
+            launch.StartInfo.ArgumentList.Add("while ($true) { Start-Sleep -Seconds 1 }");
+            using var registry = new GenerationProcessRegistry();
+            var running = await GenerationProcessSupervisor.StartAsync(launch);
+            registry.Register(running);
+            Console.SetError(errors);
+
+            await registry.RetireAsync(running.GenerationId, TimeSpan.FromMilliseconds(100));
+
+            Assert.Contains("did not exit within", errors.ToString());
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
+        }
+        finally
+        {
+            Console.SetError(previousError);
+            errors.Dispose();
+            if (Directory.Exists(directory.FullName)) directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<bool> WaitForExitByPidAsync(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return true;
         }
     }
 

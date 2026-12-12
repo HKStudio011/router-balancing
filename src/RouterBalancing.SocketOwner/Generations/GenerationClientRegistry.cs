@@ -156,17 +156,17 @@ public sealed class GenerationClientRegistry : IDisposable
     }
 
     /// <summary>Chờ mọi pre-fence validation/submission quyết định xong trước Close/Withdraw.</summary>
-    public async Task WaitForSubmissionsAsync(Guid generationId)
+    public async Task WaitForSubmissionsAsync(Guid generationId, CancellationToken cancellationToken = default)
     {
         while (Count(_submissionCounts, generationId) > 0)
-            await Task.Delay(10);
+            await Task.Delay(10, cancellationToken);
     }
 
     /// <summary>Chờ public response writers của old kết thúc trước activation/retire.</summary>
-    public async Task WaitForPublicWritersAsync(Guid generationId)
+    public async Task WaitForPublicWritersAsync(Guid generationId, CancellationToken cancellationToken = default)
     {
         while (Count(_publicWriterCounts, generationId) > 0)
-            await Task.Delay(10);
+            await Task.Delay(10, cancellationToken);
     }
 
     private int Count(Dictionary<Guid, int> counters, Guid generationId)

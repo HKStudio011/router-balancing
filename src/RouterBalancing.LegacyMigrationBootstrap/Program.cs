@@ -16,8 +16,10 @@ if (args is ["--restore", ..])
     try
     {
         using var restoreLock = LegacyMigrationLock.Acquire(TimeSpan.FromMinutes(15));
+        var parentStartedUtcTicks = values.TryGetValue("--parent-started-utc-ticks", out var ticks)
+            ? long.Parse(ticks) : (long?)null;
         // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
-        return await watcher.RunAsync(int.Parse(Required("--parent-pid")),
+        return await watcher.RunAsync(int.Parse(Required("--parent-pid")), parentStartedUtcTicks,
             values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
             CancellationToken.None);
     }
@@ -30,9 +32,11 @@ if (args is ["--restore", ..])
     }
 }
 
-var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY")
-    is { Length: > 0 } isolated ? isolated : Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+    is { Length: > 0 } runtime ? Path.GetFullPath(runtime)
+    : Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY")
+        is { Length: > 0 } isolated ? isolated : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 var orchestrator = new LegacyMigrationOrchestrator(AppContext.BaseDirectory, stateDirectory,
     new SystemMigrationProcessRunner(), new MigrationOutcomeStore(stateDirectory));
 try

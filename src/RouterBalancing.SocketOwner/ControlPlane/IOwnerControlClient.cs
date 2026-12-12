@@ -5,13 +5,21 @@ namespace RouterBalancing.SocketOwner.ControlPlane;
 /// <summary>Control operations mà MAUI adapter cần, dùng local hoặc remote implementation.</summary>
 public interface IOwnerControlClient
 {
-    Task<GenerationStatus> GetStatusAsync();
-    Task<QueuedList> ListQueuedAsync();
-    Task<QueuedReply> GetQueuedAsync(string requestId);
-    Task<CancelResponse> CancelAsync(string requestId);
-    Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority);
+    Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default);
+    Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default);
+    Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default);
+    Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default);
+    Task<SetPriorityResponse> SetPriorityAsync(string requestId, RequestPriority priority,
+        CancellationToken cancellationToken = default);
     Task<bool> InvalidateConfigurationAsync(ulong revision, IReadOnlyCollection<string> changedAreas);
-    Task<Acknowledgement> StopListenerAsync();
+    Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas);
+        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Handoff status query dành cho remote Owner client.</summary>
+public interface IOwnerHandoffClient
+{
+    Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> GetHandoffAsync(
+        CancellationToken cancellationToken = default);
 }

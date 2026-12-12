@@ -146,6 +146,66 @@ public class FreeModelSyncCatalogTests : IDisposable
             m => m.ProviderId == id && m.ModelId == "big-pickle");
     }
 
+    [Fact]
+    public async Task SyncProviderAsync_EffortSnapshots_DeleteOnlyStaleCatalogRows()
+    {
+        var providerId = await OpenCodeIdAsync();
+        await ServiceWith(CatalogWithReasoningOptions(
+            """[{"type":"effort","values":["low","high"]}]""")).SyncProviderAsync(providerId);
+        long modelId;
+        using (var db = _db.CreateDbContext())
+        {
+            modelId = await db.Models.Where(model => model.ProviderId == providerId && model.ModelId == "m")
+                .Select(model => model.Id).SingleAsync();
+        }
+        var writer = new ModelCapabilityWriter(_db, new NullLog());
+        await writer.ApplyUserEditAsync(modelId, new CapabilityPatch(
+            new Dictionary<CapabilityKind, bool>(),
+            new Dictionary<(ModalityDirection, ModalityKind), bool>(),
+            new HashSet<string> { "user-level" }));
+        await writer.ApplyAsync(modelId, CapabilitySource.Endpoint, new CapabilityPatch(
+            new Dictionary<CapabilityKind, bool>(),
+            new Dictionary<(ModalityDirection, ModalityKind), bool>(),
+            new HashSet<string> { "endpoint-level" }), sourceIsCompleteList: false);
+
+        await ServiceWith(CatalogWithReasoningOptions(
+            """[{"type":"effort","values":["low"]}]""")).SyncProviderAsync(providerId);
+        using (var db = _db.CreateDbContext())
+        {
+            Assert.Equal(["low"], CatalogEfforts(db, modelId));
+        }
+
+        await ServiceWith(CatalogWithReasoningOptions("[]")).SyncProviderAsync(providerId);
+        using (var db = _db.CreateDbContext())
+        {
+            Assert.Empty(CatalogEfforts(db, modelId));
+        }
+
+        await ServiceWith(CatalogWithReasoningOptions(
+            """[{"type":"effort","values":["medium"]}]""")).SyncProviderAsync(providerId);
+        await ServiceWith(CatalogWithReasoningOptions(null)).SyncProviderAsync(providerId);
+        using var finalDb = _db.CreateDbContext();
+        var finalRows = await finalDb.ModelReasoningEfforts.AsNoTracking()
+            .Where(row => row.ModelId == modelId).ToListAsync();
+        Assert.Equal(3, finalRows.Count);
+        Assert.Equal(CapabilitySource.Catalog, finalRows.Single(row => row.Level == "medium").Source);
+        Assert.Equal(CapabilitySource.User, finalRows.Single(row => row.Level == "user-level").Source);
+        Assert.Equal(CapabilitySource.Endpoint, finalRows.Single(row => row.Level == "endpoint-level").Source);
+    }
+
+    private static string[] CatalogEfforts(RouterBalancingDbContext db, long modelId) =>
+        db.ModelReasoningEfforts.AsNoTracking()
+            .Where(row => row.ModelId == modelId && row.Source == CapabilitySource.Catalog)
+            .OrderBy(row => row.Level).Select(row => row.Level).ToArray();
+
+    private static string CatalogWithReasoningOptions(string? reasoningOptions)
+    {
+        const string prefix = """{"opencode":{"models":{"m":{"cost":{"input":0,"output":0},"reasoning":true""";
+        return reasoningOptions is null
+            ? prefix + "}}}}"
+            : prefix + $",\"reasoning_options\":{reasoningOptions}" + "}}}}";
+    }
+
     // ===== HTTP doubles (pattern FreeModelSyncMergeTests: JsonHandler/StubFactory) =====
 
     private sealed class JsonHandler(string json) : HttpMessageHandler

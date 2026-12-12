@@ -65,6 +65,11 @@ public sealed class ModelMetadataService : IModelMetadataService
                 {
                     meta = await provider.FetchAsync(model.Provider, model, ct);
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // Caller huỷ không phải lỗi provider: propagate, không chạy bước chain kế.
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     // Contract: bước thường trả null; ném exception là lệch contract →
@@ -190,8 +195,8 @@ internal static class MetadataPatchMapper
         AddModalities(modalities, ModalityDirection.Input, metadata.InputModalities);
         AddModalities(modalities, ModalityDirection.Output, metadata.OutputModalities);
 
-        var efforts = metadata.ThinkEfforts is null
-            ? new HashSet<string>()
+        IReadOnlySet<string>? efforts = metadata.ThinkEfforts is null
+            ? null
             : new HashSet<string>(metadata.ThinkEfforts, StringComparer.Ordinal);
 
         return new CapabilityPatch(capabilities, modalities, efforts);

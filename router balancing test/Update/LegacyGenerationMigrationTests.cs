@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Updater;
 
@@ -82,6 +83,67 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task GeneratedStableLauncher_WhenRuntimeDiffersFromData_StartsRecordedApp()
+    {
+        CreateLegacy();
+        var generation = Path.Combine(_root, "Generations", "release-a");
+        var coordinator = new LegacyMigrationCoordinator(Path.Combine(_root, "legacy"),
+            Path.Combine(_root, "legacy", "router-balancing.exe"),
+            new OwnerLaunchRecord(generation, "package", "signature", "public-key", 8317),
+            runtimeStateDirectory: _root);
+        await coordinator.MigrateAsync(() => Task.CompletedTask,
+            _ => Task.CompletedTask, _ => Task.CompletedTask);
+        var appDirectory = Directory.CreateDirectory(Path.Combine(generation, "App")).FullName;
+        var appExecutable = Path.Combine(appDirectory, "router-balancing.exe");
+        File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe"), appExecutable);
+        var data = Path.Combine(_root, "data");
+        var runtime = Path.Combine(_root, "runtime");
+        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(runtime);
+        File.Move(Path.Combine(_root, "owner-launch.json"), Path.Combine(runtime, "owner-launch.json"));
+        Process? started = null;
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = "pwsh",
+                UseShellExecute = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+            };
+            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = data;
+            start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = runtime;
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-File");
+            start.ArgumentList.Add(Path.Combine(_root, "legacy", "start-current-generation.ps1"));
+            using var script = Process.Start(start) ?? throw new InvalidOperationException("Cannot start launcher.");
+            await script.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            started = Process.GetProcesses().FirstOrDefault(candidate =>
+            {
+                try
+                {
+                    return string.Equals(candidate.MainModule?.FileName, appExecutable,
+                        StringComparison.OrdinalIgnoreCase);
+                }
+                catch { return false; }
+            });
+
+            Assert.True(script.ExitCode == 0);
+            Assert.NotNull(started);
+        }
+        finally
+        {
+            if (started is not null)
+            {
+                if (!started.HasExited) started.Kill(entireProcessTree: true);
+                await started.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                started.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task JournalFailureAfterCommittedLaunchRecord_DoesNotRollbackGeneration()
     {
         CreateLegacy();
@@ -161,6 +223,14 @@ public sealed class LegacyGenerationMigrationTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        for (var attempt = 0; attempt < 20 && Directory.Exists(_root); attempt++)
+        {
+            try { Directory.Delete(_root, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == 19) throw;
+                Thread.Sleep(250);
+            }
+        }
     }
 }

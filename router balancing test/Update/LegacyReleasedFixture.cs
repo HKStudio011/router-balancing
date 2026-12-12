@@ -9,16 +9,22 @@ internal sealed class LegacyReleasedFixture : IDisposable
 {
     private readonly List<Process> _processes = [];
     private readonly bool _deleteOnDispose;
+    private readonly bool _separatePersistentData;
     private bool _disposed;
 
-    public LegacyReleasedFixture(string? root = null, bool deleteOnDispose = true)
+    public LegacyReleasedFixture(string? root = null, bool deleteOnDispose = true,
+        bool separatePersistentData = false)
     {
         _deleteOnDispose = deleteOnDispose;
+        _separatePersistentData = separatePersistentData;
         Root = EnsureTemporaryRoot(root ?? Path.Combine(Path.GetTempPath(), "rb-released-" + Guid.NewGuid().ToString("N")));
         InstallRoot = Path.Combine(Root, "install");
         StateDirectory = Path.Combine(Root, "state");
         AppDataDirectory = Path.Combine(Root, "appdata");
         LocalAppDataDirectory = Path.Combine(Root, "localappdata");
+        PersistentDataDirectory = separatePersistentData
+            ? Path.Combine(AppDataDirectory, "router-balancing")
+            : StateDirectory;
         Directory.CreateDirectory(InstallRoot);
         Directory.CreateDirectory(StateDirectory);
         Directory.CreateDirectory(AppDataDirectory);
@@ -30,6 +36,7 @@ internal sealed class LegacyReleasedFixture : IDisposable
     public string StateDirectory { get; }
     public string AppDataDirectory { get; }
     public string LocalAppDataDirectory { get; }
+    public string PersistentDataDirectory { get; }
 
     public ProcessStartInfo CreateProcess(string fileName)
     {
@@ -44,7 +51,9 @@ internal sealed class LegacyReleasedFixture : IDisposable
         };
         start.Environment["APPDATA"] = AppDataDirectory;
         start.Environment["LOCALAPPDATA"] = LocalAppDataDirectory;
-        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = StateDirectory;
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = PersistentDataDirectory;
+        if (_separatePersistentData)
+            start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = StateDirectory;
         return start;
     }
 

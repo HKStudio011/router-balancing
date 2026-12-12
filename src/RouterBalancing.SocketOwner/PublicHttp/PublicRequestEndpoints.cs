@@ -168,7 +168,9 @@ public static class PublicRequestEndpoints
                     if (exchange.GenerationId == generation.Id
                         && exchange.OwnershipRevision == frame.OwnershipRevision)
                         throw new InvalidOperationException("Withdrawal could not be reassigned safely.");
-                    // Stream cũ đã tới terminal nhưng vẫn có thể còn buffered frames; chỉ dispose cuối request.
+                    // Withdrawn đã được consume nên attempt cũ không còn được dùng nữa;
+                    // dispose trước khi thay reference bằng replacement để không rò HTTP/2 resources.
+                    call.Dispose();
                     generation = registry.Get(exchange.GenerationId);
                     envelope = CreateEnvelope(exchange);
                     attemptGenerationId = envelope.GenerationId;
@@ -316,10 +318,10 @@ public static class PublicRequestEndpoints
         _ => 500,
     };
 
-    private static RequestPriority ParsePriority(string? value) => value switch
+    private static RequestPriority ParsePriority(string? value) => value?.Trim().ToLowerInvariant() switch
     {
-        "max" or "highest" => RequestPriority.Highest,
         "high" => RequestPriority.High,
+        "max" or "highest" => RequestPriority.Highest,
         _ => RequestPriority.Normal,
     };
 

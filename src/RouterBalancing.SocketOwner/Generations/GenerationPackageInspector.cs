@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.SocketOwner.Generations;
@@ -18,6 +19,24 @@ public static class GenerationPackageInspector
         var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
 #endif
         return Validate(finalDirectory, generationsRoot, expectedReleaseId, packagePath, signaturePath, publicKey);
+    }
+
+    /// <summary>Validate payload đã extract bằng manifest/hash; không yêu cầu giữ ZIP hoặc chữ ký bên trong install root.</summary>
+    public static GenerationBundleManifest ValidateCurrentPayload(string payloadDirectory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(payloadDirectory);
+        var root = Path.GetFullPath(payloadDirectory);
+        var manifestPath = GenerationBundleManifestLoader.SafePayloadPath(root, "bundle.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var releaseId = document.RootElement.GetProperty("releaseId").GetString();
+        if (string.IsNullOrWhiteSpace(releaseId)) throw new InvalidDataException("Current payload release is missing.");
+        var manifest = GenerationBundleManifestLoader.LoadAndValidate(root, releaseId, "win-x64");
+        foreach (var entryPoint in new[] { "router-balancing.exe", "Owner/RouterBalancing.SocketOwner.exe" })
+        {
+            if (!File.Exists(GenerationBundleManifestLoader.SafePayloadPath(root, entryPoint)))
+                throw new InvalidDataException($"Current payload entry point is missing: {entryPoint}");
+        }
+        return manifest;
     }
 
     /// <summary>Validate final immutable path, ECDSA package signature và mọi file hash.</summary>

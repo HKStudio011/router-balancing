@@ -2,6 +2,7 @@ using Grpc.Core;
 using Microsoft.Extensions.Hosting;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Dataset;
 using RouterBalancing.Keeper.Requests;
 using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Proxies;
@@ -29,6 +30,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
     private readonly ITraceFeed _trace;
     private readonly ILogService _log;
     private readonly GenerationBootstrap? _bootstrap;
+    private readonly IDatasetSink? _datasetSink;
     private ulong _configurationRevision;
 
     /// <summary>Tạo control service dùng chung lifecycle/tracker của generation.</summary>
@@ -36,7 +38,8 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         KeeperPendingRequestRegistry pendingRequests, KeeperEventBus eventBus,
         IAppSettingsService settings, IProxyPool proxyPool, ClientKeyAuthCache authCache,
         IProviderQuotaGate quotaGate, ITraceFeed trace, ILogService log,
-        IHostApplicationLifetime lifetime, GenerationBootstrap? bootstrap = null)
+        IHostApplicationLifetime lifetime, GenerationBootstrap? bootstrap = null,
+        IDatasetSink? datasetSink = null)
     {
         _queue = queue;
         _lifetime = lifetime;
@@ -49,6 +52,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         _trace = trace;
         _log = log;
         _bootstrap = bootstrap;
+        _datasetSink = datasetSink;
         _trace.Published += OnTraceEvent;
         _log.LogAdded += OnLogEntry;
         _lifecycle = lifecycle;
@@ -104,11 +108,33 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
 
     /// <summary>Rút Pending chưa dispatch sau khi đã fence new Holding.</summary>
     public override Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand request,
-        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests);
+        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests, context.CancellationToken);
+
+    /// <summary>Drain/close Dataset writer trước khi Owner activate generation mới.</summary>
+    public override async Task<Acknowledgement> DrainDataset(HandoffCommand request, ServerCallContext context)
+    {
+        _lifecycle.EnsureCanShutdown();
+        if (_datasetSink is null) return new Acknowledgement { Accepted = true, Revision = request.CommandRevision };
+        var drained = await _datasetSink.DrainForHandoffAsync();
+        if (!drained || _datasetSink.HasPendingWork)
+        {
+            return new Acknowledgement
+            {
+                Accepted = false,
+                Revision = request.CommandRevision,
+                Reason = "Dataset writer retained pending records after drain.",
+            };
+        }
+        return new Acknowledgement { Accepted = true, Revision = request.CommandRevision };
+    }
 
     /// <summary>Reactivate old khi rollback trước commit.</summary>
-    public override Task<GenerationStatus> Reactivate(HandoffCommand request, ServerCallContext context) =>
-        _lifecycle.Reactivate(request);
+    public override async Task<GenerationStatus> Reactivate(HandoffCommand request, ServerCallContext context)
+    {
+        if (_datasetSink is not null && !await _datasetSink.ResumeAfterHandoffAsync())
+            throw new InvalidOperationException("Dataset writer could not resume after rollback.");
+        return await _lifecycle.Reactivate(request);
+    }
 
     /// <summary>Danh sách request còn trong priority queue cho UI relay.</summary>
     public override Task<QueuedList> ListQueued(StatusRequest request, ServerCallContext context)

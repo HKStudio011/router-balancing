@@ -33,7 +33,7 @@ public sealed class OwnerEventRelay : IDisposable
         {
             try
             {
-                var events = await _owner.WatchEventsAsync(0, ["trace", "log"]);
+                var events = await _owner.WatchEventsAsync(0, ["trace", "log"], _cts.Token);
                 foreach (var item in events.OrderBy(e => e.EventId)
                              .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
                 {

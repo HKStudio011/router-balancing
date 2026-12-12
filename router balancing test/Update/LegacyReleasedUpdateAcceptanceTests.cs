@@ -560,19 +560,29 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, legacy, zip, port);
 
     internal static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, string publicKeyBase64,
-        string legacy, string zip, int port)
+        string legacy, string zip, int port, bool copyLegacyToInstall = true, int? parentPid = null)
     {
-        CopyDirectory(legacy, fixture.InstallRoot);
+        if (copyLegacyToInstall) CopyDirectory(legacy, fixture.InstallRoot);
         var shadow = Path.Combine(fixture.Root, "updater-shadow");
         CopyDirectory(legacy, shadow);
+        var isolatedZip = Path.Combine(fixture.Root, "update-package.zip");
+        File.Copy(zip, isolatedZip, overwrite: true);
+        if (File.Exists(zip + ".sig")) File.Copy(zip + ".sig", isolatedZip + ".sig", overwrite: true);
         var start = fixture.CreateProcess(Path.Combine(shadow, "RouterBalancing.Updater.exe"));
         start.WorkingDirectory = shadow;
         start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = publicKeyBase64;
         start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
-        AddArguments(start, "--zip", zip, "--pid", "99999999", "--app-dir", fixture.InstallRoot);
+        AddArguments(start, "--zip", isolatedZip, "--pid", parentPid?.ToString() ?? "99999999",
+            "--app-dir", fixture.InstallRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start legacy updater.");
         fixture.Track(process);
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        var output = await stdout;
+        var error = await stderr;
+        File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-direct.log"),
+            $"ExitCode={process.ExitCode}\nSTDOUT\n{output}\nSTDERR\n{error}");
         return process.ExitCode;
     }
 

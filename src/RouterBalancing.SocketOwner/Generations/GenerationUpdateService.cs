@@ -65,9 +65,7 @@ public sealed class GenerationUpdateService(
 
     private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest)
     {
-        var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
-            ? Path.GetFullPath(overrideDirectory)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        var stateDirectory = ResolveRuntimeStateDirectory();
         Directory.CreateDirectory(stateDirectory);
         var record = new
         {
@@ -86,11 +84,28 @@ public sealed class GenerationUpdateService(
         return Task.CompletedTask;
     }
 
+    private static string ResolveRuntimeStateDirectory()
+    {
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime)
+            return Path.GetFullPath(runtime);
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } data)
+            return Path.GetFullPath(data);
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "router-balancing");
+    }
+
     /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
     public async Task StopListenerAsync()
     {
-        await processes.RetireAllAsync();
+        await processes.RetireAllAsync(TimeSpan.FromSeconds(30));
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
+    }
+
+    /// <summary>Chờ withdrawn detach khỏi public streams rồi mới dừng đúng candidate process.</summary>
+    public async Task RetireAbortedAsync(Guid generationId)
+    {
+        await coordinator.WaitForAbortedCleanupAsync();
+        await processes.RetireAsync(generationId);
     }
 
     private async Task RunHandoffAsync(Guid oldId, Guid newId, HandoffSession handoff,
@@ -115,17 +130,30 @@ public sealed class GenerationUpdateService(
             }
             if (handoff.State != HandoffLifecycleState.Committed)
                 throw new InvalidOperationException("Handoff did not reach a committed state.");
-            await processes.RetireAsync(oldId);
+            await processes.RetireAsync(oldId, TimeSpan.FromSeconds(30));
         }
         catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
+            List<Exception> rollbackFailures = [];
             try { await coordinator.RollbackAsync(); }
             catch (Exception rollbackError)
             {
+                rollbackFailures.Add(rollbackError);
                 Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Controlled rollback failed; recovery is required.");
             }
-            await processes.RetireAsync(newId);
+            try { await RetireAbortedAsync(newId); }
+            catch (Exception cleanupError)
+            {
+                rollbackFailures.Add(cleanupError);
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Candidate cleanup could not be confirmed; recovery is required.");
+            }
+            if (rollbackFailures.Count > 0)
+                throw new InvalidOperationException("Handoff rollback failed; recovery is required.",
+                    new AggregateException(rollbackFailures));
         }
         catch (Exception ex)
         {

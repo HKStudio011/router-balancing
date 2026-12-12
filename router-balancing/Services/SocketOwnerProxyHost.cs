@@ -43,16 +43,21 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_isRunning) return;
-            await _control.GetStatusAsync();
-            _isRunning = true;
-            Port = _settings.Port;
-            StateChanged?.Invoke();
+            await StartCoreAsync(cancellationToken);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken = default)
+    {
+        if (_isRunning) return;
+        await _control.GetStatusAsync(cancellationToken);
+        _isRunning = true;
+        Port = _settings.Port;
+        StateChanged?.Invoke();
     }
 
     /// <inheritdoc/>
@@ -61,16 +66,24 @@ public sealed class SocketOwnerProxyHost : IProxyHost
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (!_isRunning) return;
-            await _control.StopListenerAsync();
-            _isRunning = false;
-            Port = null;
-            StateChanged?.Invoke();
+            await StopCoreAsync(cancellationToken);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken = default)
+    {
+        if (!_isRunning) return;
+        cancellationToken.ThrowIfCancellationRequested();
+        // Shutdown là operator action không hủy giữa chừng: sau dispatch phải chờ ACK để
+        // host state khớp backend. Caller vẫn hủy được restart ngay sau bước stop này.
+        await _control.StopListenerAsync(CancellationToken.None);
+        _isRunning = false;
+        Port = null;
+        StateChanged?.Invoke();
     }
 
     /// <summary>UI detach giữ Owner/Keeper sống; không thay đổi public listener.</summary>
@@ -92,15 +105,32 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     /// <inheritdoc/>
     public async Task RestartAsync(CancellationToken cancellationToken = default)
     {
-        await StopAsync(cancellationToken);
-        if (_control is OwnerControlClientFactory factory) factory.Reset();
-        await StartAsync(cancellationToken);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await StopCoreAsync(cancellationToken);
+            if (_control is OwnerControlClientFactory factory) await factory.ResetAsync(cancellationToken);
+            await StartCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <inheritdoc/>
     public IReadOnlyList<QueuedTraceItem> QueuedSnapshot() => _control.ListQueuedAsync()
         .GetAwaiter().GetResult().Requests
         .Select(r => new QueuedTraceItem(r.Id, r.Model)).ToList();
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<QueuedTraceItem>> QueuedSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = await _control.ListQueuedAsync(cancellationToken);
+        return result.Requests.Select(r => new QueuedTraceItem(r.Id, r.Model)).ToList();
+    }
 
     /// <inheritdoc/>
     public RequestCancelResult CancelRequest(string id)
@@ -115,10 +145,39 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     }
 
     /// <inheritdoc/>
+    public async Task<RequestCancelResult> CancelRequestAsync(string id, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_isRunning) return RequestCancelResult.NotRunning;
+        var response = await _control.CancelAsync(id, cancellationToken);
+        return response.Result switch
+        {
+            CancelResponse.Types.Result.Cancelled => RequestCancelResult.Cancelled,
+            CancelResponse.Types.Result.NotCancellable => RequestCancelResult.NotCancellable,
+            _ => RequestCancelResult.NotFound,
+        };
+    }
+
+    /// <inheritdoc/>
     public QueuedRequestInfo? TryGetQueued(string id)
     {
         if (!_isRunning) return null;
         var queued = _control.GetQueuedAsync(id).GetAwaiter().GetResult();
+        if (!queued.Found) return null;
+        return new QueuedRequestInfo(queued.Id, queued.Model, queued.Priority switch
+        {
+            ContractsRequestPriority.Highest => CoreRequestPriority.Highest,
+            ContractsRequestPriority.High => CoreRequestPriority.High,
+            _ => CoreRequestPriority.Normal,
+        });
+    }
+
+    /// <inheritdoc/>
+    public async Task<QueuedRequestInfo?> TryGetQueuedAsync(string id, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_isRunning) return null;
+        var queued = await _control.GetQueuedAsync(id, cancellationToken);
         if (!queued.Found) return null;
         return new QueuedRequestInfo(queued.Id, queued.Model, queued.Priority switch
         {
@@ -147,7 +206,37 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     }
 
     /// <inheritdoc/>
+    public async Task<RequestPriorityResult> SetRequestPriorityAsync(string id, CoreRequestPriority priority,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_isRunning) return RequestPriorityResult.NotRunning;
+        var contract = priority switch
+        {
+            CoreRequestPriority.Highest => ContractsRequestPriority.Highest,
+            CoreRequestPriority.High => ContractsRequestPriority.High,
+            _ => ContractsRequestPriority.Normal,
+        };
+        var response = await _control.SetPriorityAsync(id, contract, cancellationToken);
+        return response.Result switch
+        {
+            SetPriorityResponse.Types.Result.Updated => RequestPriorityResult.Updated,
+            SetPriorityResponse.Types.Result.NotUpdatable => RequestPriorityResult.NotUpdatable,
+            _ => RequestPriorityResult.NotFound,
+        };
+    }
+
+    /// <inheritdoc/>
     public int GetTotalInFlight() => _isRunning ? _control.GetStatusAsync().GetAwaiter().GetResult().InFlightCount : 0;
+
+    /// <inheritdoc/>
+    public async Task<int> GetTotalInFlightAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_isRunning) return 0;
+        var status = await _control.GetStatusAsync(cancellationToken);
+        return status.InFlightCount;
+    }
 
     /// <inheritdoc/>
     public Task<bool> TryWriteQueueSnapshotAsync() =>

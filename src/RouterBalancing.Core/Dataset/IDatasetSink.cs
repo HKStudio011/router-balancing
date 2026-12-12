@@ -22,4 +22,16 @@ public interface IDatasetSink
 
     /// <summary>Snapshot đếm hiện tại — counter Interlocked, không lock.</summary>
     DatasetStats Stats { get; }
+
+    /// <summary>Cho lifecycle biết còn retained/queued work; test doubles mặc định không có pending.</summary>
+    bool HasPendingWork => false;
+
+    /// <summary>Drain trước handoff/dispose; test doubles không giữ resource nên no-op.</summary>
+    ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    /// <summary>Drain/close tạm thời để chuyển ownership, giữ khả năng resume sau rollback.</summary>
+    ValueTask<bool> DrainForHandoffAsync() => ValueTask.FromResult(true);
+
+    /// <summary>Tiếp tục capture sau rollback, giữ nguyên pending work; false nếu writer chưa thể dừng.</summary>
+    ValueTask<bool> ResumeAfterHandoffAsync() => ValueTask.FromResult(true);
 }

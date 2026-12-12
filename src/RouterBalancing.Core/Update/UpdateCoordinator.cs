@@ -70,6 +70,7 @@ public sealed class UpdateCoordinator : IDisposable
     // nếu không, release trailing (Fail/Cancel/Dispose chạy SAU khi handler đã Start run mới)
     // sẽ CancelDrain/reset nhầm trạng thái của run #2 (Review Round 2 Minor).
     private int _runId;
+    private Task _runCompletion = Task.CompletedTask;
 
     /// <summary>Tạo coordinator mới.</summary>
     /// <param name="updates">Dịch vụ tải/cài zip update.</param>
@@ -164,8 +165,19 @@ public sealed class UpdateCoordinator : IDisposable
             return;
         }
 
+        Task previousRun;
+        lock (_sync)
+        {
+            if (_updateInProgress) throw new InvalidOperationException("An update is already in progress.");
+            previousRun = _runCompletion;
+        }
+        // Cancel reset cờ trước khi download cũ unwind xong. Run mới phải chờ task cũ kết thúc,
+        // nhưng reentrant Start khi run hiện tại còn active vẫn throw ngay như contract cũ.
+        await previousRun;
+
         CancellationTokenSource cts;
         int runId;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_sync)
         {
             if (_updateInProgress)
@@ -179,8 +191,11 @@ public sealed class UpdateCoordinator : IDisposable
             _updateInProgress = true;
             runId = ++_runId;
             _downloadPercent = 0;
+            _runCompletion = completion.Task;
         }
 
+        try
+        {
         Changed?.Invoke();
 
         if (_generationalUpdater is not null)
@@ -200,19 +215,22 @@ public sealed class UpdateCoordinator : IDisposable
         }
         catch (Exception ex)
         {
-            Fail(UpdateError.DrainFailed, $"Update aborted: cannot read in-flight count: {ex.Message}");
+            Fail(UpdateError.DrainFailed, $"Update aborted: cannot read in-flight count: {ex.Message}", runId);
             return;
         }
 
         SetInFlightCount(inFlight);
 
         var downloadTask = Task.Run(() => _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token));
-        var pollTask = Task.Run(() => PollUntilReadyAsync(downloadTask, cts.Token));
+        var pollTask = Task.Run(() => PollUntilReadyAsync(downloadTask, cts.Token, runId));
         await Task.WhenAny(pollTask, Task.Delay(Timeout.Infinite, cts.Token));
 
-        // CancelUpdate/Dispose thắng: canceller đã dọn state (CancelDrain + cờ), chỉ return
+        // CancelUpdate/Dispose thắng: canceller đã dọn state (CancelDrain + cờ), nhưng run chỉ
+        // hoàn tất sau khi download cũ unwind để Start kế tiếp không chồng state/temp files.
         if (cts.IsCancellationRequested)
         {
+            try { await downloadTask; }
+            catch (Exception ex) { _log.Warn($"Update download cleanup after cancellation failed: {ex.Message}"); }
             return;
         }
 
@@ -224,7 +242,7 @@ public sealed class UpdateCoordinator : IDisposable
         catch (Exception ex)
         {
             // Exception không được nuốt: Warn + Failed để UI biết và dispatcher resume
-            Fail(UpdateError.DownloadFailed, $"Update download failed: {ex.Message}");
+            Fail(UpdateError.DownloadFailed, $"Update download failed: {ex.Message}", runId);
             return;
         }
 
@@ -232,7 +250,7 @@ public sealed class UpdateCoordinator : IDisposable
         {
             Fail(UpdateError.DownloadFailed, _updates.LastDownloadError is { Length: > 0 } diagnostic
                 ? $"Update download failed: {diagnostic}"
-                : "Update download failed: no zip file returned.");
+                : "Update download failed: no zip file returned.", runId);
             return;
         }
 
@@ -263,13 +281,13 @@ public sealed class UpdateCoordinator : IDisposable
             catch (Exception ex)
             {
                 // Chi tiết exception vào thẳng message của Fail — chỉ một lần Warn, không nuốt lỗi
-                Fail(UpdateError.SnapshotFailed, $"Update aborted: queue snapshot write failed: {ex.Message}");
+                Fail(UpdateError.SnapshotFailed, $"Update aborted: queue snapshot write failed: {ex.Message}", runId);
                 return;
             }
 
             if (!wrote)
             {
-                Fail(UpdateError.SnapshotFailed, "Update aborted: queue snapshot write failed.");
+                Fail(UpdateError.SnapshotFailed, "Update aborted: queue snapshot write failed.", runId);
                 return;
             }
         }
@@ -282,7 +300,7 @@ public sealed class UpdateCoordinator : IDisposable
         catch (Exception ex)
         {
             DeleteSnapshot();
-            Fail(UpdateError.InstallFailed, $"Update aborted: installer launch failed: {ex.Message}");
+            Fail(UpdateError.InstallFailed, $"Update aborted: installer launch failed: {ex.Message}", runId);
             return;
         }
 
@@ -290,7 +308,7 @@ public sealed class UpdateCoordinator : IDisposable
         {
             // Snapshot không hợp lệ nữa (install fail) — xoá để tránh restore oan ở boot sau
             DeleteSnapshot();
-            Fail(UpdateError.InstallFailed, "Update aborted: installer launch failed.");
+            Fail(UpdateError.InstallFailed, "Update aborted: installer launch failed.", runId);
             return;
         }
 
@@ -310,6 +328,11 @@ public sealed class UpdateCoordinator : IDisposable
             DeleteSnapshot();
             ReleaseDrainAndReset(runId);
         }
+        }
+        finally
+        {
+            completion.TrySetResult();
+        }
     }
 
     private async Task RunGenerationalUpdateAsync(ReleaseInfo release, CancellationTokenSource cts, int runId)
@@ -318,11 +341,12 @@ public sealed class UpdateCoordinator : IDisposable
         try
         {
             zipPath = await _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token);
+            if (cts.IsCancellationRequested) return;
             if (zipPath is null || !File.Exists(zipPath))
             {
                 Fail(UpdateError.DownloadFailed, _updates.LastDownloadError is { Length: > 0 } diagnostic
                     ? $"Update download failed: {diagnostic}"
-                    : "Update download failed.");
+                    : "Update download failed.", runId);
                 return;
             }
             if (cts.IsCancellationRequested) return;
@@ -334,11 +358,15 @@ public sealed class UpdateCoordinator : IDisposable
                 _shutdown.Quit();
                 return;
             }
-            Fail(UpdateError.InstallFailed, "Generational update preparation failed.");
+            Fail(UpdateError.InstallFailed, "Generational update preparation failed.", runId);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Cancel đã dọn state; không biến kết quả null/OCE của run bị hủy thành lỗi mới.
         }
         catch (Exception ex)
         {
-            Fail(UpdateError.InstallFailed, $"Generational update failed: {ex.Message}");
+            Fail(UpdateError.InstallFailed, $"Generational update failed: {ex.Message}", runId);
         }
     }
 
@@ -396,7 +424,7 @@ public sealed class UpdateCoordinator : IDisposable
     /// Poll 500ms cho tới khi cả hai gate đóng: download hoàn tất AND in-flight == 0.
     /// Thoát ngay khi <paramref name="token"/> huỷ (CancelUpdate/Dispose đã dọn state trước đó).
     /// </summary>
-    private async Task PollUntilReadyAsync(Task downloadTask, CancellationToken token)
+    private async Task PollUntilReadyAsync(Task downloadTask, CancellationToken token, int runId)
     {
         while (true)
         {
@@ -414,7 +442,7 @@ public sealed class UpdateCoordinator : IDisposable
             {
                 // Poll fault mà bỏ qua thì snapshot proceed khi in-flight chưa chắc == 0 —
                 // fail đúng nghĩa (Failed + CancelDrain + reset), không được đi tiếp
-                Fail(UpdateError.DrainFailed, $"Update aborted: in-flight poll failed: {ex.Message}");
+                Fail(UpdateError.DrainFailed, $"Update aborted: in-flight poll failed: {ex.Message}", runId);
                 return;
             }
 
@@ -444,20 +472,16 @@ public sealed class UpdateCoordinator : IDisposable
     /// nếu handler Dispose rồi Start run mới, release trailing phía sau là no-op nhờ
     /// check <c>runId</c>.
     /// </summary>
-    private void Fail(UpdateError error, string message)
+    private void Fail(UpdateError error, string message, int runId)
     {
         bool active;
-        int runId;
         lock (_sync)
         {
-            active = _updateInProgress;
-            runId = _runId;
+            active = _updateInProgress && _runId == runId;
             if (active)
             {
-                // Huỷ CTS TRƯỚC khi bắn Failed: pipeline (StartUpdateAsync) đang chờ
-                // WhenAny sẽ thoát tại check IsCancellationRequested; nếu không, nó rơi vào
-                // `await downloadTask` treo vô hạn với _cts còn sống — run cũ có thể
-                // finalise chồng lên run mới bắt đầu từ handler (Review Round 2 Important).
+                // Chỉ cancel CTS của run phát sinh lỗi. Nếu run đã cũ, continuation này
+                // không được hủy CTS/state của run mới.
                 _cts?.Cancel();
             }
         }

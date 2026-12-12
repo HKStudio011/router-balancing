@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
@@ -1023,6 +1024,82 @@ public class DatasetSinkTests : IDisposable
     }
 
     [Fact]
+    public async Task WriterRecovery_WhenWriterExited_DrainsRetainedCaptureWithoutNewTraffic()
+    {
+        using var settings = CreateSettingsWithInvalidRetention();
+        var log = new CapturingLog();
+        await using var sink = new DatasetSink(settings, log, _time);
+        var targetPath = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+
+        sink.Capture(ChatCapture("req-recovery-without-traffic"));
+        WaitUntil(() => log.ErrorCount == 1 && WriterTask(sink) is null);
+
+        settings.Set(SettingsKeys.DatasetRetentionDays, 0);
+
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+        Assert.Equal(new[] { "req-recovery-without-traffic" }, ReadRequestIds(targetPath));
+        Assert.Equal(0, PendingBytes(sink));
+    }
+
+    [Fact]
+    public async Task Reload_AfterExternalRepair_RecoversRetainedCaptureWithoutRestart()
+    {
+        using var settings = CreateSettingsWithInvalidRetention();
+        var log = new CapturingLog();
+        await using var sink = new DatasetSink(settings, log, _time);
+        var targetPath = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        sink.Capture(ChatCapture("req-cross-process-reload"));
+        WaitUntil(() => log.ErrorCount == 1 && WriterTask(sink) is null);
+
+        using var external = new AppSettingsService(_db.CreateFactory());
+        external.Set(SettingsKeys.DatasetRetentionDays, 0);
+        settings.Reload();
+
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+        Assert.Equal(new[] { "req-cross-process-reload" }, ReadRequestIds(targetPath));
+    }
+
+    [Fact]
+    public async Task DatasetPathChange_SameDay_WritesNextRecordToNewDirectory()
+    {
+        var firstDirectory = Path.Combine(_dir, "first");
+        var secondDirectory = Path.Combine(_dir, "second");
+        _settings.Set(SettingsKeys.DatasetExportPath, firstDirectory);
+        await using var sink = CreateSink();
+        sink.Capture(ChatCapture("req-path-first"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+
+        _settings.Set(SettingsKeys.DatasetExportPath, secondDirectory);
+        sink.Capture(ChatCapture("req-path-second"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 2);
+
+        var firstFile = Path.Combine(firstDirectory, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        var secondFile = Path.Combine(secondDirectory, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        Assert.DoesNotContain("req-path-second", ReadRequestIds(firstFile));
+        Assert.Equal(new[] { "req-path-second" }, ReadRequestIds(secondFile));
+    }
+
+    [Fact]
+    public async Task TwoWriters_WhenOldWriterStillOwnsFile_NewWriterWaitsForReleaseAndWrites()
+    {
+        var targetPath = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        var oldLog = new CapturingLog();
+        var newLog = new CapturingLog();
+        await using var oldSink = CreateSink(oldLog);
+        oldSink.Capture(ChatCapture("req-old-writer"));
+        WaitUntil(() => File.Exists(targetPath) && oldSink.Stats.RecordsWritten == 1);
+
+        await using var newSink = CreateSink(newLog);
+        newSink.Capture(ChatCapture("req-new-writer"));
+        await oldSink.DisposeAsync();
+
+        WaitUntil(() => newSink.Stats.RecordsWritten == 1);
+        Assert.Equal(new[] { "req-old-writer", "req-new-writer" }, ReadRequestIds(targetPath));
+        Assert.Equal(0, newLog.ErrorCount);
+        Assert.Equal(0, PendingBytes(newSink));
+    }
+
+    [Fact]
     public async Task WriterRecovery_SaveBeforeFailure_IsNotRecovery()
     {
         var log = new CapturingLog();
@@ -1214,6 +1291,180 @@ public class DatasetSinkTests : IDisposable
         {
             allowHandoffClose.Set();
             await handoffSink.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ResumeAfterHandoff_AfterStorageFailure_StillWaitsForSettingsSave()
+    {
+        Directory.CreateDirectory(_dir);
+        var invalidPath = Path.Combine(_dir, "file-not-directory");
+        File.WriteAllText(invalidPath, "x");
+        _settings.Set(SettingsKeys.DatasetExportPath, invalidPath);
+        var log = new CapturingLog();
+        await using var sink = CreateSink(log);
+        var first = ChatCapture("req-disabled-before-resume", clientBody: ChatBodyWithContent("first"));
+        var second = ChatCapture("req-disabled-after-resume", clientBody: ChatBodyWithContent("second-longer"));
+        sink.Capture(first);
+        WaitUntil(() => log.ErrorCount > 0);
+        Assert.False(await sink.DrainForHandoffAsync());
+        File.Delete(invalidPath);
+        Directory.CreateDirectory(invalidPath);
+
+        Assert.True(await sink.ResumeAfterHandoffAsync());
+        sink.Capture(second);
+
+        Assert.Equal(RawSize(first), PendingBytes(sink));
+        _settings.Set(SettingsKeys.LogRetentionDays, 32);
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+        Assert.Equal(new[] { "req-disabled-before-resume" }, ReadRequestIds(sink.Stats.CurrentFile!));
+    }
+
+    [Fact]
+    public async Task DrainForHandoff_AfterStorageFailure_ResumeWritesPendingRecord()
+    {
+        Directory.CreateDirectory(_dir);
+        var invalidPath = Path.Combine(_dir, "file-not-directory");
+        File.WriteAllText(invalidPath, "x");
+        _settings.Set(SettingsKeys.DatasetExportPath, invalidPath);
+        var log = new CapturingLog();
+        await using var sink = CreateSink(log);
+        sink.Capture(ChatCapture("req-pending-before-resume"));
+        WaitUntil(() => log.ErrorCount > 0);
+
+        Assert.False(await sink.DrainForHandoffAsync());
+        _settings.Set(SettingsKeys.DatasetExportPath, _dir);
+        Assert.True(await sink.ResumeAfterHandoffAsync());
+
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+        Assert.Equal(new[] { "req-pending-before-resume" }, ReadRequestIds(sink.Stats.CurrentFile!));
+    }
+
+    [Fact]
+    public async Task ResumeAfterHandoff_WithoutDrain_KeepsIdleWriterAlive()
+    {
+        await using var sink = CreateSink();
+        sink.Capture(ChatCapture("req-before-noop-resume"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+
+        var resumed = await sink.ResumeAfterHandoffAsync();
+
+        Assert.True(resumed);
+        sink.Capture(ChatCapture("req-after-noop-resume"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 2);
+    }
+
+    [Fact]
+    public async Task DrainForHandoff_WhenRecordIsProcessing_ReturnsFalse()
+    {
+        Directory.CreateDirectory(_dir);
+        var log = new CapturingLog();
+        await using var sink = CreateSink(log);
+        sink.Capture(ChatCapture("req-processing-first"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+        var blockingWriter = new BlockingStreamWriter();
+        typeof(DatasetSink).GetField("_writer", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sink, blockingWriter);
+        sink.Capture(ChatCapture("req-processing-blocked"));
+        await blockingWriter.WriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, PendingBytes(sink));
+        Assert.True(sink.HasPendingWork);
+        var drained = await sink.DrainForHandoffAsync();
+        Assert.False(drained);
+
+        blockingWriter.AllowWrite.Set();
+        await sink.ResumeAfterHandoffAsync();
+        await sink.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Capture_DisposeBetweenEnqueueAndStart_DrainsAcceptedCapture()
+    {
+        var log = new CapturingLog();
+        await using var sink = CreateSink(log);
+        using var channel = new CoordinatedChannel();
+        typeof(DatasetSink).GetField("_channel", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sink, channel);
+        var capture = ChatCapture("req-dispose-enqueue-race");
+        var targetPath = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+
+        var captureTask = Task.Run(() => sink.Capture(capture));
+        WaitUntil(() => channel.Enqueued.Task.IsCompleted || log.ErrorCount > 0);
+        if (!channel.Enqueued.Task.IsCompleted)
+            throw new InvalidOperationException(log.LastException?.ToString() ?? "Capture did not reach TryWrite.");
+        await channel.Enqueued.Task;
+        var disposeTask = sink.DisposeAsync().AsTask();
+        channel.AllowCaptureReturn.Set();
+
+        await captureTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(new[] { "req-dispose-enqueue-race" }, ReadRequestIds(targetPath));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenFinalDrainFails_LogsPendingFailure()
+    {
+        var invalidPath = Path.Combine(_dir, "not-a-directory");
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(invalidPath, "file-not-directory");
+        var log = new CapturingLog();
+        await using var sink = CreateSink(log);
+        sink.Capture(ChatCapture("req-final-drain-first"));
+        WaitUntil(() => sink.Stats.RecordsWritten == 1);
+
+        _settings.Set(SettingsKeys.DatasetExportPath, invalidPath);
+        sink.Capture(ChatCapture("req-final-drain-pending"));
+        await sink.DisposeAsync();
+
+        Assert.True(Disposed(sink));
+        Assert.True(sink.HasPendingWork);
+        Assert.Contains(log.Errors, message => message.Contains("dispose pending records", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WriterStuck_LogsTimeoutWithoutReportingDrain()
+    {
+        Directory.CreateDirectory(_dir);
+        var normalFile = Path.Combine(_dir, DatasetPaths.FileName(new DateOnly(2026, 11, 6)));
+        Directory.CreateDirectory(normalFile);
+        var log = new CapturingLog();
+        using var closeEntered = new ManualResetEventSlim();
+        using var allowClose = new ManualResetEventSlim();
+        DatasetSink? sink = null;
+        log.OnError = message =>
+        {
+            if (message.Contains("open daily file", StringComparison.Ordinal))
+            {
+                SetThrowingWriter(sink!);
+            }
+            else if (message.Contains("close file", StringComparison.Ordinal))
+            {
+                closeEntered.Set();
+                allowClose.Wait();
+            }
+        };
+        sink = CreateSink(log);
+        Task? writerTask = null;
+        try
+        {
+            sink.Capture(ChatCapture("req-stuck-writer"));
+            WaitUntil(() => closeEntered.IsSet);
+            writerTask = WriterTask(sink);
+            Assert.NotNull(writerTask);
+
+            await sink.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.False(writerTask.IsCompleted);
+            Assert.Contains(log.Errors, message => message.Contains("dispose", StringComparison.Ordinal));
+            Assert.Equal(0, sink.Stats.RecordsWritten);
+        }
+        finally
+        {
+            allowClose.Set();
+            if (writerTask is not null) await writerTask.WaitAsync(TimeSpan.FromSeconds(10));
+            await sink.DisposeAsync();
         }
     }
 
@@ -1588,6 +1839,98 @@ public class DatasetSinkTests : IDisposable
     /// Log bắt sự kiện — thread-safe vì writer task ghi, test thread đọc (pattern CapturingLog
     /// trong ProxyRequestHandlerTests, thêm lock vì hai chiều thật sự chạy song song ở đây).
     /// </summary>
+    private sealed class BlockingStreamWriter : StreamWriter
+    {
+        public BlockingStreamWriter() : base(Stream.Null) { }
+        public TaskCompletionSource WriteEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim AllowWrite { get; } = new(false);
+
+        public override void Write(string? value)
+        {
+            WriteEntered.TrySetResult();
+            AllowWrite.Wait();
+            base.Write(value);
+        }
+
+        protected override void Dispose(bool disposing) => AllowWrite.Set();
+    }
+
+    private sealed class CoordinatedChannel : Channel<DatasetCapture>, IDisposable
+    {
+        private readonly object _sync = new();
+        private DatasetCapture? _item;
+        private bool _completed;
+
+        public CoordinatedChannel()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var baseChannel = typeof(Channel<DatasetCapture>).BaseType!;
+            baseChannel.GetField("<Writer>k__BackingField", flags)!
+                .SetValue(this, new CoordinatedWriter(this));
+            baseChannel.GetField("<Reader>k__BackingField", flags)!
+                .SetValue(this, new CoordinatedReader(this));
+        }
+
+        public TaskCompletionSource Enqueued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim AllowCaptureReturn { get; } = new(false);
+
+        public void Dispose() => AllowCaptureReturn.Dispose();
+
+        private sealed class CoordinatedWriter(CoordinatedChannel channel) : ChannelWriter<DatasetCapture>
+        {
+            public override bool TryWrite(DatasetCapture item)
+            {
+                try
+                {
+                    lock (channel._sync) channel._item = item;
+                    channel.Enqueued.TrySetResult();
+                    channel.AllowCaptureReturn.Wait();
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    channel.Enqueued.TrySetException(ex);
+                    throw;
+                }
+            }
+
+            public override bool TryComplete(Exception? error = null)
+            {
+                lock (channel._sync) channel._completed = true;
+                return true;
+            }
+
+            public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default) =>
+                ValueTask.FromResult(true);
+        }
+
+        private sealed class CoordinatedReader(CoordinatedChannel channel) : ChannelReader<DatasetCapture>
+        {
+            public override Task Completion => Task.CompletedTask;
+
+            public override bool TryRead(out DatasetCapture item)
+            {
+                lock (channel._sync)
+                {
+                    if (channel._item is null)
+                    {
+                        item = null!;
+                        return false;
+                    }
+                    item = channel._item;
+                    channel._item = null;
+                    return true;
+                }
+            }
+
+            public override ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default)
+            {
+                lock (channel._sync)
+                    return ValueTask.FromResult(channel._item is not null || !channel._completed);
+            }
+        }
+    }
+
     private sealed class CapturingLog : ILogService
     {
         private readonly object _gate = new();
@@ -1603,8 +1946,14 @@ public class DatasetSinkTests : IDisposable
             get { lock (_gate) return _errors.Count > 0 ? _errors[0] : null; }
         }
 
+        public IReadOnlyList<string> Errors
+        {
+            get { lock (_gate) return _errors.ToArray(); }
+        }
+
         /// <summary>Rendezvous các race ở đúng boundary log, không thêm API test-only vào production.</summary>
         public Action<string>? OnError { get; set; }
+        public Exception? LastException { get; private set; }
 
         public event Action<LogEntry>? LogAdded { add { } remove { } }
 
@@ -1620,6 +1969,7 @@ public class DatasetSinkTests : IDisposable
         public void Warn(string message, LogCategory category = LogCategory.App) { }
         public void Error(string message, Exception? exception = null, LogCategory category = LogCategory.App)
         {
+            LastException = exception;
             Write(new LogEntry { Severity = LogSeverity.Error, Category = category, Message = message });
             OnError?.Invoke(message);
         }

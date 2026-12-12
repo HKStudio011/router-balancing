@@ -1,8 +1,15 @@
 using System.Diagnostics;
+using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.SocketOwner.ControlPlane;
+
+if (!OperatingSystem.IsWindows())
+{
+    Console.Error.WriteLine("RouterBalancing.Updater is only supported on Windows.");
+    return 1;
+}
 
 if (args.Length > 0 && args[0] == "--migrate-legacy")
     return await RunLegacyMigration(args);
@@ -43,6 +50,7 @@ catch (ArgumentException) { }
 // Staging được tạo trong try và luôn dọn trong finally — kể cả khi abort trước
 // khi đụng appDir, không để lại thư mục trích dở dưới %TEMP%.
 string? stagingDir = null;
+var applicationStarted = false;
 try
 {
     // 1. Trích zip sang staging — appDir chưa bị ghi gì, trích fail không để lại hỗn độn.
@@ -77,34 +85,108 @@ try
         goto error;
     }
 
-    // router-balancing.exe là target exe của app chính; backup best-effort —
-    // file bị thiếu quyền không được chặn luồng cập nhật.
     var exePath = Path.Combine(appDir, "router-balancing.exe");
-    var backupPath = exePath + ".bak";
-    try { File.Copy(exePath, backupPath, overwrite: true); } catch { }
-
-    // 3. Ghi staging → appDir (đã verify ghi được ở bước 2).
-    UpdateStager.CopyDirectory(stagingDir, appDir);
-
-    Process.Start(new ProcessStartInfo
+    var swap = FlatUpdateSwap.Apply(stagingDir, appDir);
+    Process? candidate = null;
+    var readiness = AppReadinessLaunch.Create();
+    try
     {
-        FileName = exePath,
-        UseShellExecute = true,
-        WorkingDirectory = appDir
-    });
+        var start = new ProcessStartInfo
+        {
+            FileName = exePath,
+            UseShellExecute = true,
+            WorkingDirectory = appDir
+        };
+        AppReadinessPipe.ConfigureForProcessStart(start, readiness);
+        candidate = Process.Start(start)
+            ?? throw new InvalidOperationException("Updated application could not be started.");
+        applicationStarted = true;
+        await AppReadinessPipe.WaitForAcknowledgementAsync(readiness, candidate, TimeSpan.FromSeconds(60));
+    }
+    catch (Exception startError)
+    {
+        Process? restored = null;
+        try
+        {
+            if (candidate is { HasExited: false })
+            {
+                candidate.Kill(entireProcessTree: true);
+                await candidate.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            swap.Rollback();
+            var restoredStart = new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = false,
+                WorkingDirectory = appDir
+            };
+            // Previous stable chỉ cần normal start + owned health; không bật CDP cho rollback.
+            restored = Process.Start(restoredStart)
+                ?? throw new InvalidOperationException("Previous application could not be restarted.");
+            applicationStarted = true;
+            await LegacyProcessReadiness.WaitAsync(restored, TimeSpan.FromSeconds(60), CancellationToken.None);
+            swap.CompleteRollback();
+        }
+        catch (Exception rollbackError)
+        {
+            if (restored is { HasExited: false })
+            {
+                restored.Kill(entireProcessTree: true);
+                await restored.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            try
+            {
+                swap.MarkRecoveryRequired(rollbackError.Message);
+            }
+            catch (Exception journalError)
+            {
+                throw new InvalidOperationException(
+                    "Application rollback failed and its recovery journal could not be persisted.",
+                    new AggregateException(startError, rollbackError, journalError));
+            }
+            throw new InvalidOperationException("Application start/readiness failed and rollback/restart also failed.",
+                new AggregateException(startError, rollbackError));
+        }
+        finally
+        {
+            restored?.Dispose();
+        }
+        throw;
+    }
+    finally
+    {
+        candidate?.Dispose();
+    }
 
-    // Dọn dẹp best-effort — file rác còn sót không ảnh hưởng functional của update.
-    try { File.Delete(backupPath); } catch { }
+    // Chỉ xóa backup/journal sau Dashboard readiness; process start không phải commit evidence.
+    swap.Commit();
     try { File.Delete(zipPath); } catch { }
     try { Directory.Delete(stagingDir, recursive: true); } catch { }
 
-    CleanupSelfTempDir();
+    if (!UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine))
+        Console.Error.WriteLine("Updater self-cleanup skipped: not running from an isolated shadow directory.");
 
     return 0;
 }
 catch (Exception ex)
 {
     Console.Error.WriteLine($"Update failed: {ex.Message}");
+    if (!applicationStarted)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(appDir, "router-balancing.exe"),
+                UseShellExecute = true,
+                WorkingDirectory = appDir
+            });
+        }
+        catch (Exception restartError)
+        {
+            Console.Error.WriteLine($"Could not restart the current application: {restartError.Message}");
+        }
+    }
     goto error;
 }
 finally
@@ -148,15 +230,17 @@ static async Task<int> RunLegacyMigration(string[] args)
         await new UnelevatedUpdateBroker().PrepareOwnerAsync(legacyDirectory, () => coordinator.MigrateAsync(async () =>
         {
             var ownerExe = Required("--owner-exe");
-            owner = Process.Start(new ProcessStartInfo
+            var ownerStart = new ProcessStartInfo
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
-                Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
-            });
+            };
+            LegacyMigrationProcessEnvironment.Configure(ownerStart, stateDirectory,
+                Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"));
+            owner = Process.Start(ownerStart);
             if (owner is null) throw new InvalidOperationException("Socket Owner could not be started.");
             ownerOutput = new OwnerOutputBuffer(owner);
             var roleBootstrap = new OwnerRoleBootstrap(Path.Combine(stateDirectory, "runtime"));
@@ -209,13 +293,18 @@ static async Task<int> RunLegacyMigration(string[] args)
                             LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
                         }
                     },
-                    () => Process.Start(new ProcessStartInfo
+                    () =>
                     {
-                        FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
-                        WorkingDirectory = legacyDirectory,
-                        UseShellExecute = false,
-                        Environment = { ["ROUTER_BALANCING_DATA_DIRECTORY"] = stateDirectory },
-                    }));
+                        var legacyStart = new ProcessStartInfo
+                        {
+                            FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
+                            WorkingDirectory = legacyDirectory,
+                            UseShellExecute = false,
+                        };
+                        LegacyMigrationProcessEnvironment.Configure(legacyStart, stateDirectory,
+                            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"));
+                        Process.Start(legacyStart);
+                    });
             }
             catch (Exception ex)
             {
@@ -317,35 +406,6 @@ static async Task<int> RunGeneration(string[] args)
             try { Directory.Delete(staging, recursive: true); } catch { }
         }
     }
-}
-
-/// <summary>
-/// Dọn shadow copy temp của chính mình (InstallUpdateAsync đã copy trước): dll/deps
-/// xóa được, exe đang chạy chỉ move được sang .old — System temp dọn nốt phần còn lại.
-/// </summary>
-static void CleanupSelfTempDir()
-{
-    var selfDir = AppContext.BaseDirectory;
-    try
-    {
-        foreach (var file in Directory.EnumerateFiles(selfDir))
-        {
-            try
-            {
-                if (string.Equals(Path.GetFileName(file), Path.GetFileName(Environment.ProcessPath),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Move(file, file + ".old", overwrite: true);
-                }
-                else
-                {
-                    File.Delete(file);
-                }
-            }
-            catch { }
-        }
-    }
-    catch { }
 }
 
 error:

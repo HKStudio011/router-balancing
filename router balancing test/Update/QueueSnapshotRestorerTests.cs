@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Server;
 using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
@@ -116,6 +117,22 @@ public class QueueSnapshotRestorerTests : IDisposable
         Assert.Equal(TraceStage.Received, traceEvent.Stage);
         Assert.Equal(RequestPriority.Normal, traceEvent.Priority);
         Assert.Equal("chat", traceEvent.Endpoint);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_PreservesRequestAndClientKeyIdentity()
+    {
+        var request = CreateRequest("req-identity", RequestPriority.Normal, "gpt-5", "{}");
+        request.Context.Items[ClientKeyItems.Id] = 42L;
+        await WriteSnapshotAsync(request);
+
+        await CreateRestorer().RestoreAsync(SnapshotPath);
+
+        var restored = Assert.Single(_queue.Snapshot());
+        Assert.Equal("req-identity", ClientKeyItems.RequestIdOf(restored.Context));
+        Assert.Equal(42L, ClientKeyItems.IdOf(restored.Context));
+        var traceEvent = Assert.Single(_trace.Events);
+        Assert.Equal(42L, traceEvent.ClientKeyId);
     }
 
     [Fact]

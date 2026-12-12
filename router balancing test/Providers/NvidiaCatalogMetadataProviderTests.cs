@@ -311,7 +311,7 @@ public class NvidiaCatalogMetadataProviderTests : IDisposable
         Assert.Equal(2, patch.Capabilities.Count);
         Assert.True(patch.Capabilities[CapabilityKind.Tools]);
         Assert.True(patch.Capabilities[CapabilityKind.Reasoning]);
-        Assert.Empty(patch.ReasoningEfforts);
+        Assert.Null(patch.ReasoningEfforts);
         // Input + output list có mặt → full direction; không có key thừa ngoài 2 hướng.
         Assert.Equal(10, patch.Modalities.Count); // 5 ModalityKind × 2 direction
         Assert.Equal(

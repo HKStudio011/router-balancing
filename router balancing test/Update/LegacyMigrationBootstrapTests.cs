@@ -42,6 +42,23 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_AppReadinessFailure_ReturnsRecoveryRequiredWithoutCommittedOutcome()
+    {
+        WriteMetadata();
+        var runner = new FakeProcessRunner
+        {
+            LegacyReadinessException = new TimeoutException("Dashboard was not ready."),
+        };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
     public async Task Migrate_DebugTrustOverride_IsForwardedToNestedUpdater()
     {
         WriteMetadata();
@@ -435,6 +452,25 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreWatcher_Launch_PassesParentStartTime()
+    {
+        var runner = new FakeProcessRunner();
+        try
+        {
+            _ = await LegacyRestoreWatcher.LaunchAsync(_root, _state, "1.13.5-legacy",
+                runner, CancellationToken.None);
+            var watcher = Assert.Single(runner.StartCommands);
+            var expectedTicks = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks.ToString();
+            Assert.Contains("--parent-started-utc-ticks", watcher.Arguments);
+            Assert.Contains(expectedTicks, watcher.Arguments);
+        }
+        finally
+        {
+            LegacyRestorePending.Complete(_state);
+        }
+    }
+
+    [Fact]
     public async Task RestoreWatcher_RestoresReleasedHashesAndStartsLegacy()
     {
         WriteBackupManifest();
@@ -470,6 +506,66 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Equal("stale-ui", File.ReadAllText(Path.Combine(quarantine, "runtime", "ui-owner.json")));
         Assert.Equal("stale-updater", File.ReadAllText(Path.Combine(quarantine, "runtime", "updater-owner.json")));
         Assert.Equal("user-database", File.ReadAllText(Path.Combine(_state, "router-balancing.db")));
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_ParentStartTimeMismatch_RestoresWithoutWaiting()
+    {
+        WriteBackupManifest();
+        var start = new ProcessStartInfo { FileName = "pwsh", UseShellExecute = false };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("Start-Sleep -Seconds 30");
+        using var parent = Process.Start(start) ?? throw new InvalidOperationException("Cannot start parent fixture.");
+        try
+        {
+            var mismatchedTicks = parent.StartTime.ToUniversalTime().Ticks + 1;
+            var runner = new FakeProcessRunner();
+            var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+            var exit = await watcher.RunAsync(parent.Id, mismatchedTicks, "1.13.5-legacy", cancellation.Token);
+
+            Assert.Equal(0, exit);
+            Assert.Equal("RolledBack", ReadOutcome().RootElement.GetProperty("state").GetString());
+        }
+        finally
+        {
+            if (!parent.HasExited) parent.Kill(entireProcessTree: true);
+            await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task RestoreWatcher_ParentExitTimeout_WritesRecoveryRequiredWithoutRestore()
+    {
+        WriteBackupManifest();
+        var start = new ProcessStartInfo { FileName = "pwsh", UseShellExecute = false };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("Start-Sleep -Seconds 30");
+        using var parent = Process.Start(start) ?? throw new InvalidOperationException("Cannot start parent fixture.");
+        try
+        {
+            var runner = new FakeProcessRunner();
+            var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state),
+                TimeSpan.FromMilliseconds(50));
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+            var exit = await watcher.RunAsync(parent.Id, parent.StartTime.ToUniversalTime().Ticks,
+                "1.13.5-legacy", cancellation.Token);
+
+            Assert.Equal(1, exit);
+            var outcome = ReadOutcome().RootElement;
+            Assert.Equal("RecoveryRequired", outcome.GetProperty("state").GetString());
+            Assert.Contains(parent.Id.ToString(), outcome.GetProperty("error").GetString());
+            Assert.Empty(runner.StartCommands);
+        }
+        finally
+        {
+            if (!parent.HasExited) parent.Kill(entireProcessTree: true);
+            await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     [Fact]
@@ -608,6 +704,9 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
         if (StartException is not null) throw StartException;
         return Task.FromResult(4242);
     }
+
+    public Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        StartLegacyAndWaitAsync(startInfo, cancellationToken);
 
     public Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {

@@ -3,12 +3,14 @@ param(
     [Parameter(Mandatory)][string]$TestDll,
     [Parameter(Mandatory)][string]$Filter,
     [Parameter(Mandatory)][string]$EvidenceRoot,
-    [Parameter(Mandatory)][pscredential]$Credential,
+    [Parameter()][pscredential]$Credential,
     [Parameter(Mandatory)][string]$WorkingDirectory,
-    [Parameter(Mandatory)][string]$Scenario
+    [Parameter(Mandatory)][string]$Scenario,
+    [switch]$Interactive
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $Interactive -and $null -eq $Credential) { throw "Credential is required outside an interactive session." }
 $destination = Join-Path $EvidenceRoot $Scenario
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 $stdoutPath = Join-Path $destination "runner-stdout.log"
@@ -19,16 +21,20 @@ $appData = Join-Path $profileRoot "appdata"
 $localAppData = Join-Path $profileRoot "localappdata"
 foreach ($directory in @($profileRoot, $tempRoot, $appData, $localAppData)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    & icacls $directory /grant "${env:COMPUTERNAME}\$($Credential.UserName):(OI)(CI)F" /T | Out-Null
+    if (-not $Interactive) {
+        & icacls $directory /grant "${env:COMPUTERNAME}\$($Credential.UserName):(OI)(CI)F" /T | Out-Null
+    }
 }
 $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = (Get-Command dotnet -CommandType Application).Source
 $start.WorkingDirectory = $WorkingDirectory
 $start.UseShellExecute = $false
-$start.UserName = $Credential.UserName
-$start.Password = $Credential.Password
-$start.Domain = $env:COMPUTERNAME
-$start.LoadUserProfile = $true
+if (-not $Interactive) {
+    $start.UserName = $Credential.UserName
+    $start.Password = $Credential.Password
+    $start.Domain = $env:COMPUTERNAME
+    $start.LoadUserProfile = $true
+}
 $start.RedirectStandardOutput = $true
 $start.RedirectStandardError = $true
 $start.Environment["ROUTER_BALANCING_ACCEPTANCE_EVIDENCE"] = $EvidenceRoot

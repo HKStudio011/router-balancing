@@ -23,9 +23,17 @@ public static class StableLaunchResolver
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         ArgumentException.ThrowIfNullOrEmpty(stateDirectory);
+        var currentRoot = Path.GetFullPath(installRoot);
+        // Hop released v1.12.4 có App/Owner ở root nhưng vẫn phải chạy migration guard một lần.
+        var legacyMigration = File.Exists(Path.Combine(currentRoot, "LegacyMigration", "metadata.json"));
+        var currentApp = Path.Combine(currentRoot, "App", "router-balancing.exe");
+        var currentOwner = Path.Combine(currentRoot, "Owner", "RouterBalancing.SocketOwner.exe");
+        if (!legacyMigration && File.Exists(currentApp) && File.Exists(currentOwner))
+            return new StableLaunchDecision(StableLaunchMode.StableLaunch, currentApp,
+                GenerationDirectory: currentRoot);
+
         var recordPath = Path.Combine(stateDirectory, "owner-launch.json");
-        if (!File.Exists(recordPath))
-            return new StableLaunchDecision(StableLaunchMode.Migrate);
+        if (!File.Exists(recordPath)) return new StableLaunchDecision(StableLaunchMode.Migrate);
 
         try
         {

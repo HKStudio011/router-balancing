@@ -1,4 +1,6 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Proxies;
@@ -99,6 +101,7 @@ public class ProxyServiceTests : IDisposable
         var proxyId = await AddProxyAsync(8098);
         var providerId = await AddProviderAsync();
         var accountId = await AddAccountAsync(providerId);
+        await CreateService().AssignProviderProxiesAsync(providerId, [proxyId], ProxyMode.RoundRobin);
         _quotaGate.Report(providerId, QuotaFailure, TimeSpan.FromMinutes(5));
 
         await CreateService().SetAccountProxyOverrideAsync(accountId, [proxyId], overrideEnabled: true);
@@ -122,6 +125,43 @@ public class ProxyServiceTests : IDisposable
             () => CreateService().CreateAsync(Draft(host: "  ")));
 
         Assert.Equal("proxies.error.host", ex.Errors[nameof(ProxyDraft.Host)]);
+    }
+
+    [Theory]
+    [InlineData("user:secret@proxy.example")]
+    [InlineData("proxy.example/path")]
+    [InlineData("proxy.example?x=1")]
+    [InlineData("proxy.example#fragment")]
+    [InlineData("proxy example")]
+    [InlineData("http://proxy.example")]
+    [InlineData("proxy.example\\path")]
+    [InlineData("proxy..example")]
+    [InlineData("-proxy.example")]
+    [InlineData("proxy-.example")]
+    [InlineData("[::1")]
+    public async Task CreateAsync_MalformedHost_ThrowsBeforeSave(string host)
+    {
+        var ex = await Assert.ThrowsAsync<ProxyValidationException>(
+            () => CreateService().CreateAsync(Draft(host: host)));
+
+        Assert.Equal("proxies.error.host", ex.Errors[nameof(ProxyDraft.Host)]);
+        using var db = _factory.CreateDbContext();
+        Assert.Equal(0, await db.OutboundProxies.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(" Proxy.Example.COM ", "proxy.example.com")]
+    [InlineData("::1", "[::1]")]
+    [InlineData("[2001:DB8::1]", "[2001:db8::1]")]
+    [InlineData("localhost", "localhost")]
+    [InlineData("bücher.example", "xn--bcher-kva.example")]
+    public async Task CreateAsync_ValidHost_StoresCanonicalForm(string host, string expected)
+    {
+        var created = await CreateService().CreateAsync(Draft(host: host));
+
+        Assert.Equal(expected, created.Host);
+        using var db = _factory.CreateDbContext();
+        Assert.Equal(expected, await db.OutboundProxies.Select(row => row.Host).SingleAsync());
     }
 
     [Fact]
@@ -480,17 +520,16 @@ public class ProxyServiceTests : IDisposable
         var proxyC = await AddProxyAsync(port: 9542);
         var providerId = await AddProviderAsync();
         var accountId = await AddAccountAsync(providerId);
-        await service.AssignProviderProxiesAsync(providerId, [proxyA, proxyB], ProxyMode.RoundRobin);
-        // C ngoài tập provider — chỉ id bị gỡ (B) được strip, id còn lại giữ nguyên
+        await service.AssignProviderProxiesAsync(providerId, [proxyA, proxyB, proxyC], ProxyMode.RoundRobin);
         await service.SetAccountProxyOverrideAsync(accountId, [proxyB, proxyC], overrideEnabled: true);
 
-        await service.AssignProviderProxiesAsync(providerId, [proxyA], ProxyMode.RoundRobin);
+        await service.AssignProviderProxiesAsync(providerId, [proxyA, proxyC], ProxyMode.RoundRobin);
 
         using var db = _factory.CreateDbContext();
         var row = await db.ProviderAccounts
             .Include(a => a.AccountProxies)
             .SingleAsync(a => a.Id == accountId);
-        // Ghost id B không được sống sót (invariant A1), C không bị đụng
+        // Chỉ id bị gỡ (B) bị strip; C vẫn thuộc provider nên được giữ nguyên.
         Assert.DoesNotContain(row.AccountProxies, r => r.ProxyId == proxyB);
         Assert.Contains(row.AccountProxies, r => r.ProxyId == proxyC);
         Assert.True(row.ProxyOverrideEnabled); // tập thu nhỏ ≠ tập mới → vẫn override
@@ -571,7 +610,7 @@ public class ProxyServiceTests : IDisposable
         var providerId = await AddProviderAsync();
         var accountId = await AddAccountAsync(providerId);
 
-        await service.AssignProviderProxiesAsync(providerId, new[] { proxyA }, ProxyMode.RoundRobin);
+        await service.AssignProviderProxiesAsync(providerId, new[] { proxyA, proxyB }, ProxyMode.RoundRobin);
         // Account override provider (D1): gán account không xóa tập của provider.
         await service.SetAccountProxyOverrideAsync(accountId, new[] { proxyB }, overrideEnabled: true);
 
@@ -580,7 +619,7 @@ public class ProxyServiceTests : IDisposable
         var provider = assignments.Single(a => a.IsProvider);
         var account = assignments.Single(a => !a.IsProvider);
 
-        Assert.Equal(new[] { proxyA }, provider.ProxyIds);
+        Assert.Equal(new[] { proxyA, proxyB }, provider.ProxyIds);
         Assert.Equal(new[] { proxyB }, account.ProxyIds);
         Assert.False(account.IsProvider);
         // Mode là lựa chọn cấp provider — SetAccountProxyOverrideAsync luôn đưa mode AC về null
@@ -667,6 +706,7 @@ public class ProxyServiceTests : IDisposable
         var p2 = await AddProxyAsync(port: 9531);
         var providerId = await AddProviderAsync();
         var accountId = await AddAccountAsync(providerId);
+        await service.AssignProviderProxiesAsync(providerId, [p1, p2], ProxyMode.RoundRobin);
         // Seed trực tiếp (không qua API legacy sắp bị Task 5 gỡ): hàng junction cũ + mode
         // để chứng minh SetAccountProxyOverrideAsync thay tập và đưa mode về null.
         using (var seed = _factory.CreateDbContext())
@@ -751,6 +791,67 @@ public class ProxyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SetAccountProxyOverride_ProxyOutsideProviderSet_ThrowsWithoutPersisting()
+    {
+        var service = CreateService();
+        var allowed = await AddProxyAsync(port: 9560);
+        var foreign = await AddProxyAsync(port: 9561);
+        var providerId = await AddProviderAsync();
+        var otherProviderId = await AddProviderAsync();
+        var accountId = await AddAccountAsync(providerId);
+        await service.AssignProviderProxiesAsync(providerId, [allowed], ProxyMode.RoundRobin);
+        await service.AssignProviderProxiesAsync(otherProviderId, [foreign], ProxyMode.RoundRobin);
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(
+            () => service.SetAccountProxyOverrideAsync(accountId, [foreign], overrideEnabled: true));
+
+        using var db = _factory.CreateDbContext();
+        var account = await db.ProviderAccounts
+            .Include(a => a.AccountProxies)
+            .SingleAsync(a => a.Id == accountId);
+        Assert.False(account.ProxyOverrideEnabled);
+        Assert.Empty(account.AccountProxies);
+    }
+
+    [Fact]
+    public async Task SetAccountProxyOverride_ProviderUnassignsBeforeSave_DoesNotPersistForeignProxy()
+    {
+        var proxyId = await AddProxyAsync(port: 9562);
+        var providerId = await AddProviderAsync();
+        var accountId = await AddAccountAsync(providerId);
+        await CreateService().AssignProviderProxiesAsync(providerId, [proxyId], ProxyMode.RoundRobin);
+        var interceptor = new BlockingAccountSaveInterceptor();
+        var racingService = new ProxyService(
+            new InterceptedFactory(_db.DbPath, interceptor), _protector, _pool, _echo, _quotaGate);
+
+        var accountUpdate = Task.Run(
+            () => racingService.SetAccountProxyOverrideAsync(accountId, [proxyId], overrideEnabled: true));
+        await interceptor.AccountSaveBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var unassignUpdate = Task.Run(
+            () => CreateService().AssignProviderProxiesAsync(providerId, [], ProxyMode.RoundRobin));
+        // Không có write transaction, unassign hoàn tất trong cửa sổ này và tái tạo lỗi.
+        // Có transaction hai phía, nó chờ account commit rồi đọc/cleanup dữ liệu mới.
+        _ = await Task.WhenAny(unassignUpdate, Task.Delay(TimeSpan.FromSeconds(2)));
+        interceptor.AllowAccountSave.TrySetResult();
+        var unassignError = await Record.ExceptionAsync(() => unassignUpdate);
+        var accountError = await Record.ExceptionAsync(() => accountUpdate);
+
+        Assert.True(unassignError is null or DbUpdateException or SqliteException,
+            $"Provider unassign failed unexpectedly: {unassignError}");
+        Assert.True(accountError is null or KeyNotFoundException or DbUpdateException or SqliteException,
+            $"Account update failed unexpectedly: {accountError}");
+        using var db = _factory.CreateDbContext();
+        var account = await db.ProviderAccounts
+            .Include(a => a.AccountProxies)
+            .SingleAsync(a => a.Id == accountId);
+        var providerProxyIds = await db.Set<ProviderProxy>()
+            .Where(row => row.ProviderId == providerId)
+            .Select(row => row.ProxyId)
+            .ToListAsync();
+        Assert.All(account.AccountProxies, row => Assert.Contains(row.ProxyId, providerProxyIds));
+    }
+
+    [Fact]
     public async Task GetAssignmentMatrix_ReturnsAllProvidersAndOverrides()
     {
         var service = CreateService();
@@ -780,6 +881,37 @@ public class ProxyServiceTests : IDisposable
         Assert.Equal(new[] { p1 }, acc1.ProxyIds);
         Assert.False(acc2.OverrideEnabled);
         Assert.Empty(acc2.ProxyIds); // kế thừa → tập rỗng, cây tự resolve tập hiệu lực
+    }
+
+    private sealed class InterceptedFactory(string databasePath, BlockingAccountSaveInterceptor interceptor)
+        : IDbContextFactory<RouterBalancingDbContext>
+    {
+        public RouterBalancingDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<RouterBalancingDbContext>()
+                .UseSqlite($"Data Source={databasePath};Pooling=False")
+                .AddInterceptors(interceptor)
+                .Options);
+    }
+
+    private sealed class BlockingAccountSaveInterceptor : SaveChangesInterceptor
+    {
+        public TaskCompletionSource AccountSaveBlocked { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowAccountSave { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<ProviderAccount>()
+                .Any(entry => entry.State == EntityState.Modified))
+            {
+                AccountSaveBlocked.TrySetResult();
+                await AllowAccountSave.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 
     /// <summary>Echo theo script — lambda throw được nên test giả lập được cả nhánh lỗi.</summary>

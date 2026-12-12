@@ -13,17 +13,19 @@ public class UpdateStagerTests : IDisposable
 
     private string StagingDir => Path.Combine(_root, "staging");
     private string AppDir => Path.Combine(_root, "app");
+    private readonly HashSet<string> _extractedDirectories = new(StringComparer.OrdinalIgnoreCase);
 
     public void Dispose()
     {
         if (Directory.Exists(_root))
             Directory.Delete(_root, recursive: true);
-
-        // ExtractToStaging dùng thư mục staging %TEMP% cố định — dọn sau mỗi test
-        var sharedStaging = Path.Combine(Path.GetTempPath(), "RouterBalancing_Update", "staging");
-        if (Directory.Exists(sharedStaging))
-            Directory.Delete(sharedStaging, recursive: true);
+        foreach (var directory in _extractedDirectories)
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
     }
+
+    private void TrackExtractedDirectory(string directory) => _extractedDirectories.Add(directory);
 
     private void CreateDirs()
     {
@@ -51,9 +53,26 @@ public class UpdateStagerTests : IDisposable
         var zip = MakeZip(_root, ("app.exe", "exe"), ("wwwroot/index.html", "<html/>"));
 
         var staging = UpdateStager.ExtractToStaging(zip);
+        TrackExtractedDirectory(staging);
 
         Assert.Equal("exe", File.ReadAllText(Path.Combine(staging, "app.exe")));
         Assert.Equal("<html/>", File.ReadAllText(Path.Combine(staging, "wwwroot", "index.html")));
+    }
+
+    [Fact]
+    public void ExtractToStaging_SecondCall_DoesNotDeleteFirstStaging()
+    {
+        var zip = MakeZip(_root, ("app.exe", "exe"));
+        var first = UpdateStager.ExtractToStaging(zip);
+        TrackExtractedDirectory(first);
+        var sentinel = Path.Combine(first, "keep.txt");
+        File.WriteAllText(sentinel, "keep");
+
+        var second = UpdateStager.ExtractToStaging(zip);
+        TrackExtractedDirectory(second);
+
+        Assert.NotEqual(first, second);
+        Assert.True(File.Exists(sentinel));
     }
 
     [Fact]
@@ -70,6 +89,20 @@ public class UpdateStagerTests : IDisposable
 
         // Trích fail ở staging — appDir không được đụng tới
         Assert.Equal("x", File.ReadAllText(sentinel));
+    }
+
+    [Fact]
+    public void ExtractToStaging_WhenZipBroken_RemovesUniqueStagingDirectory()
+    {
+        Directory.CreateDirectory(_root);
+        var zip = Path.Combine(_root, "bad.zip");
+        File.WriteAllText(zip, "not a zip");
+        var stagingParent = Path.Combine(_root, "flat-staging");
+
+        Assert.ThrowsAny<InvalidDataException>(() => UpdateStager.ExtractToStaging(zip, stagingParent));
+
+        Assert.False(Directory.Exists(stagingParent)
+            && Directory.EnumerateDirectories(stagingParent).Any());
     }
 
     [Fact]

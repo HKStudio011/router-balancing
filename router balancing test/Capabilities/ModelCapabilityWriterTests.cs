@@ -441,7 +441,7 @@ public class ModelCapabilityWriterTests : IDisposable
         var patch = new CapabilityPatch(
             capabilities ?? new Dictionary<CapabilityKind, bool>(),
             modalities ?? new Dictionary<(ModalityDirection, ModalityKind), bool>(),
-            efforts ?? new HashSet<string>());
+            efforts);
         return clearKeys is null ? patch : patch with { ClearKeys = clearKeys };
     }
 }

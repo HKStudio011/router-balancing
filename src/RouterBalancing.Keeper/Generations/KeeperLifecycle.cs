@@ -205,7 +205,7 @@ public sealed class KeeperLifecycle
 
     /// <summary>Fence new rồi chờ submissions quiesce trước khi rút queue thật.</summary>
     public async Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
-        KeeperPendingRequestRegistry pendingRequests)
+        KeeperPendingRequestRegistry pendingRequests, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pendingRequests);
         lock (_sync)
@@ -217,10 +217,10 @@ public sealed class KeeperLifecycle
             DispatchAllowed = false;
             _dispatchGate.Hold();
         }
-        while (CountSubmissions() > 0) await Task.Delay(10);
+        while (CountSubmissions() > 0) await Task.Delay(10, cancellationToken);
 
         var snapshot = _queue.Snapshot();
-        var response = new WithdrawPendingResponse { WithdrawalRevision = command.CommandRevision };
+        var validated = new List<(ProxyRequest Queued, RequestEnvelope Envelope)>(snapshot.Count);
         foreach (var queued in snapshot)
         {
             var envelope = pendingRequests.Get(queued.Id)
@@ -233,10 +233,19 @@ public sealed class KeeperLifecycle
                 CoreRequestPriority.High => ContractRequestPriority.High,
                 _ => ContractRequestPriority.Normal,
             };
-            if (!_queue.TryRemove(queued.Id, out var removed))
-                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Queue changed during withdrawal."));
+            validated.Add((queued, envelope));
+        }
+
+        // Validate toàn bộ trước; queue commit là một critical section với Take/cancel nên
+        // không bao giờ rút một phần batch khi item cuối không hợp lệ hoặc đã bị gỡ.
+        if (!_queue.TryRemoveBatch(snapshot.Select(item => item.Id).ToArray(), out var removed))
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Queue changed during withdrawal."));
+        var response = new WithdrawPendingResponse { WithdrawalRevision = command.CommandRevision };
+        for (var index = 0; index < validated.Count; index++)
+        {
+            var (queued, envelope) = validated[index];
             pendingRequests.MarkWithdrawn(queued.Id);
-            removed.Completion.TrySetResult(new DispatchOutcome.Cancelled());
+            removed[index].Completion.TrySetResult(new DispatchOutcome.Cancelled());
             response.Requests.Add(envelope);
         }
         return response;

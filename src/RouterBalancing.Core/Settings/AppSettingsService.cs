@@ -123,6 +123,9 @@ public sealed class AppSettingsService : IAppSettingsService, IReloadableSetting
             _cache.Clear();
             foreach (var row in context.AppSettings.AsNoTracking()) _cache[row.Key] = row.ValueJson;
         }
+        // Invalidation qua Owner/Keeper cũng là recovery signal: subscriber chỉ nhận sau khi
+        // cache mới đã hoàn tất, và không bị giữ _cacheLock như local Set.
+        SettingsChanged?.Invoke();
     }
 
     private void Persist(string key, string json)

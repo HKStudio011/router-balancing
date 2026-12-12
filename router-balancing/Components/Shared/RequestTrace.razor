@@ -954,7 +954,7 @@
     private bool WireErrorLit =>
         _agg.Nodes.Values.Any(n => n.Stage == TraceStage.Finished && n.Success == false);
 
-    protected override Task OnInitializedAsync()
+    protected override async Task OnInitializedAsync()
     {
         // Subscribe TRƯỚC khi đọc snapshot — event bắn giữa 2 bước không bị miss;
         // apply trùng (event có cả trong snapshot lẫn inbox) là idempotent nên an toàn.
@@ -969,12 +969,13 @@
             // (mở app giữa chừng / ring eviction) — spec trace §5.3. Proxy dừng giữa chừng
             // có thể ném khi đọc queue → coi như không có gì để bù.
             var now = DateTimeOffset.UtcNow;
-            foreach (var q in Proxy.QueuedSnapshot())
+            foreach (var q in await Proxy.QueuedSnapshotAsync(_cts.Token))
             {
                 if (!Nodes.ContainsKey(q.Id))
                     Nodes[q.Id] = new TraceNodeState { Id = q.Id, Model = q.Model, ReceivedAt = now };
             }
         }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
             Log.Error("RequestTrace: đọc QueuedSnapshot thất bại.", ex);
@@ -996,7 +997,7 @@
 
         _ = LoadProvidersAsync();
         _ = RunLoopAsync(_cts.Token);
-        return Task.CompletedTask;
+        return;
     }
 
     /// <summary>

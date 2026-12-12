@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
+using RouterBalancing.Contracts.Readiness;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -33,6 +34,9 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             process.BeginErrorReadLine();
         }
         while (!process.HasExited) await Task.Delay(50, cancellationToken);
+        // HasExited không đảm bảo OutputDataReceived/ErrorDataReceived đã flush xong.
+        // WaitForExit đồng bộ sau exit là flush boundary của .NET cho async output events.
+        process.WaitForExit();
 
         string output = string.Empty;
         string error = string.Empty;
@@ -41,7 +45,7 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             lock (stdout) output = stdout.ToString();
             lock (stderr) error = stderr.ToString();
         }
-        if (startInfo.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] is { Length: > 0 } stateDirectory)
+        if (RuntimeDirectory(startInfo) is { Length: > 0 } stateDirectory)
         {
             Directory.CreateDirectory(stateDirectory);
             await File.AppendAllTextAsync(Path.Combine(stateDirectory, "legacy-updater.log"),
@@ -67,15 +71,42 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
 
     /// <inheritdoc />
     [SupportedOSPlatform("windows")]
-    public async Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    public Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        StartAndWaitAsync(startInfo, cancellationToken, namedPipeReadiness: true);
+
+    /// <inheritdoc />
+    [SupportedOSPlatform("windows")]
+    public Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        StartAndWaitAsync(startInfo, cancellationToken, namedPipeReadiness: false);
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<int> StartAndWaitAsync(ProcessStartInfo startInfo,
+        CancellationToken cancellationToken, bool namedPipeReadiness)
     {
         TraceStart(startInfo, "LegacyValidateStarted");
         ValidateWindowsExecutable(startInfo.FileName);
+        AppReadinessLaunch? readiness = null;
+        if (namedPipeReadiness)
+        {
+            readiness = AppReadinessLaunch.Create();
+            AppReadinessPipe.ConfigureForProcessStart(startInfo, readiness);
+        }
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Legacy App process could not be started.");
         try
         {
-            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
+            if (namedPipeReadiness)
+            {
+                // App mới có Owner riêng; ACK đã chứng minh UI render sau Owner-control status,
+                // không được đòi /health trên chính UI PID như legacy in-process App.
+                await AppReadinessPipe.WaitForAcknowledgementAsync(
+                    readiness!, process, TimeSpan.FromSeconds(60), cancellationToken);
+            }
+            else
+            {
+                // Previous stable chỉ cần owned health; không bật CDP/UI probe cho rollback.
+                await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
+            }
             TraceStart(startInfo, $"LegacyHealthy={process.Id}");
             return process.Id;
         }
@@ -91,12 +122,17 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
         }
     }
 
+    private static string? RuntimeDirectory(ProcessStartInfo startInfo) =>
+        startInfo.Environment.TryGetValue("ROUTER_BALANCING_RUNTIME_DIRECTORY", out var runtime)
+            && !string.IsNullOrEmpty(runtime)
+            ? runtime
+            : startInfo.Environment.TryGetValue("ROUTER_BALANCING_DATA_DIRECTORY", out var data) ? data : null;
+
     private static void TraceStart(ProcessStartInfo startInfo, string stage)
     {
         try
         {
-            if (!startInfo.Environment.TryGetValue("ROUTER_BALANCING_DATA_DIRECTORY", out var stateDirectory)
-                || string.IsNullOrEmpty(stateDirectory)) return;
+            if (RuntimeDirectory(startInfo) is not { Length: > 0 } stateDirectory) return;
             Directory.CreateDirectory(stateDirectory);
             File.AppendAllText(Path.Combine(stateDirectory, "legacy-process-trace.log"),
                 $"{DateTime.UtcNow:O} {stage}{Environment.NewLine}");

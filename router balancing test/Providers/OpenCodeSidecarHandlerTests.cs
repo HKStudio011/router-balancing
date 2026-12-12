@@ -74,7 +74,7 @@ public class OpenCodeSidecarHandlerTests
     }
 
     [Fact]
-    public async Task SendAsync_WhenSidecarMissing_ThrowsAsProxyConnectFailure()
+    public async Task SendAsync_WhenSidecarMissing_ThrowsLocalUnavailableWithoutProxySocketShape()
     {
         var inner = new StubHandler(_ => Task.FromResult(Ok()));
         var sidecar = new StubSidecar(baseUrl: null);
@@ -83,10 +83,9 @@ public class OpenCodeSidecarHandlerTests
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://opencode.ai/zen/v1/chat/completions");
 
-        // ProxyHealthHandler.IsProxyConnectFailure match HttpRequestException có
-        // inner SocketException — sidecar chết phải giả lập cùng shape để retry.
-        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.SendAsync(request));
-        Assert.IsType<SocketException>(ex.InnerException);
+        var ex = await Assert.ThrowsAsync<SidecarUnavailableException>(() => client.SendAsync(request));
+        Assert.Null(ex.InnerException);
+        Assert.Contains("binary missing or failed to start", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

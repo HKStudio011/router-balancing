@@ -519,7 +519,36 @@ public class GitHubAppUpdateServiceTests
     }
 
     [Fact]
-    public async Task DownloadUpdateAsync_FailureAfterSuccess_ClearsPathAndDeletesPartialFile()
+    public async Task DownloadUpdateAsync_ConcurrentRuns_UseSeparatePackagePaths()
+    {
+        var payload = "0123456789ABCDEFGHIJ0123456789"u8.ToArray();
+        using var key = new TestSigningKey();
+        var release = SignedRelease(payload, key, out var signatureBase64);
+        var service = ServiceWith(new SignedZipHandler(payload, signatureBase64),
+            publicKeyBase64: key.PublicKeyBase64);
+
+        var paths = await Task.WhenAll(
+            service.DownloadUpdateAsync(release, null),
+            service.DownloadUpdateAsync(release, null));
+
+        try
+        {
+            Assert.NotEqual(paths[0], paths[1]);
+            Assert.All(paths, path => Assert.True(File.Exists(path)));
+        }
+        finally
+        {
+            foreach (var path in paths.Where(path => path is not null)
+                .Select(path => Path.GetDirectoryName(path)!)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_FailureAfterSuccess_DoesNotDeletePreviousSuccessfulDownload()
     {
         // 30 bytes / chunk 10: attempt 1 tải trọn zip + sig; attempt 2 ghi zip rồi ném IOException giữa chừng
         var payload = "0123456789ABCDEFGHIJ0123456789"u8.ToArray();
@@ -541,13 +570,14 @@ public class GitHubAppUpdateServiceTests
             // Attempt 2 fail giữa chừng: path không được trỏ tới zip truncated, file rác phải bị xóa
             Assert.Null(secondResult);
             Assert.Null(service.DownloadedZipPath);
-            Assert.False(File.Exists(firstPath));
+            Assert.True(File.Exists(firstPath),
+                "A later failed run must not delete the earlier successful package.");
         }
         finally
         {
-            if (firstPath is not null)
+            if (firstPath is not null && Directory.Exists(Path.GetDirectoryName(firstPath)))
             {
-                File.Delete(firstPath);
+                Directory.Delete(Path.GetDirectoryName(firstPath)!, recursive: true);
             }
             if (service.DownloadedSignaturePath is not null)
             {

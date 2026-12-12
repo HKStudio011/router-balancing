@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Reflection;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
@@ -21,6 +25,8 @@ public class ProxyHostTests : IDisposable
     private readonly LogService _log;
     private readonly ClientKeyService _clientKeys;
     private readonly HttpClient _client = new();
+    private readonly string _snapshotDirectory = Path.Combine(Path.GetTempPath(), "rb-proxyhost-" + Guid.NewGuid().ToString("N"));
+    private string SnapshotPath => Path.Combine(_snapshotDirectory, "queue-snapshot.json");
 
     public ProxyHostTests()
     {
@@ -32,6 +38,7 @@ public class ProxyHostTests : IDisposable
         _clientKeys = new ClientKeyService(_db.CreateFactory());
         // Port 0-style: lấy port trống để test không đụng port thật của app đang chạy
         _settings.Set(SettingsKeys.Port, PortSelector.FindAvailable(24000));
+        Directory.CreateDirectory(_snapshotDirectory);
     }
 
     public void Dispose()
@@ -40,6 +47,7 @@ public class ProxyHostTests : IDisposable
         _log.Dispose();
         _settings.Dispose();
         _db.Dispose();
+        if (Directory.Exists(_snapshotDirectory)) Directory.Delete(_snapshotDirectory, recursive: true);
     }
 
     private async Task<ProxyHost> StartHostAsync()
@@ -47,7 +55,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
         await host.StartAsync();
         _client.BaseAddress = new Uri($"http://127.0.0.1:{host.Port}");
         return host;
@@ -175,7 +183,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
         var raised = 0;
         host.StateChanged += () => raised++;
 
@@ -192,7 +200,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
         var raised = 0;
         host.StateChanged += () => raised++;
 
@@ -234,7 +242,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
 
         Assert.Equal(RequestCancelResult.NotRunning, host.CancelRequest("any"));
     }
@@ -256,7 +264,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
 
         Assert.Equal(0, host.GetTotalInFlight());
     }
@@ -268,7 +276,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
 
         Assert.False(await host.TryWriteQueueSnapshotAsync());
     }
@@ -287,22 +295,74 @@ public class ProxyHostTests : IDisposable
     public async Task TryWriteQueueSnapshotAsync_WhenRunning_WritesLoadableSnapshot()
     {
         await using var host = await StartHostAsync();
-        var path = StoragePathProvider.GetQueueSnapshotPath();
-        try
-        {
-            var written = await host.TryWriteQueueSnapshotAsync();
 
-            Assert.True(written);
-            Assert.True(File.Exists(path));
-            var snapshot = await QueueSnapshotStore.LoadAsync(path);
-            Assert.NotNull(snapshot);
-            Assert.Equal(QueueSnapshotStore.CurrentVersion, snapshot!.Version);
-            Assert.Empty(snapshot.Requests);
-        }
-        finally
+        var written = await host.TryWriteQueueSnapshotAsync();
+
+        Assert.True(written);
+        Assert.True(File.Exists(SnapshotPath));
+        var snapshot = await QueueSnapshotStore.LoadAsync(SnapshotPath);
+        Assert.NotNull(snapshot);
+        Assert.Equal(QueueSnapshotStore.CurrentVersion, snapshot!.Version);
+        Assert.Empty(snapshot.Requests);
+    }
+
+    [Fact]
+    public async Task QueuedSnapshot_RacingStop_DoesNotUseDisposedServiceProvider()
+    {
+        var feed = new TraceFeed(_log);
+        var queue = new BlockingQueue();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IRequestQueue>(_ => queue);
+        var app = builder.Build();
+        await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
+            new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(),
+            new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
+        typeof(ProxyHost).GetField("_app", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(host, app);
+        var readTask = Task.Run(() => host.QueuedSnapshot());
+        await queue.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stopTask = host.StopAsync();
+        _ = await Task.WhenAny(queue.DisposeEntered.Task, Task.Delay(TimeSpan.FromMilliseconds(250)));
+        queue.AllowReturn.Set();
+
+        await Task.WhenAll(readTask, stopTask).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(await readTask);
+        Assert.False(queue.DisposedAtReturn);
+        Assert.True(queue.Disposed);
+    }
+
+    private sealed class BlockingQueue : IRequestQueue, IDisposable
+    {
+        private bool _disposed;
+        public bool Disposed => _disposed;
+        public bool DisposedAtReturn { get; private set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource DisposeEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim AllowReturn { get; } = new(false);
+        public event Action? Changed { add { } remove { } }
+        public bool Enqueue(ProxyRequest request) => true;
+        public bool Peek([NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
+        public bool Take(string id, [NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
+        public bool TryRemove(string id, [NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
+        public bool TryRemoveBatch(IReadOnlyList<string> ids, out IReadOnlyList<ProxyRequest> removed) { removed = []; return true; }
+        public bool SetPriority(string id, RequestPriority priority) => true;
+        public bool Contains(string id) => false;
+
+        public IReadOnlyList<ProxyRequest> Snapshot()
         {
-            // Snapshot ghi vào AppData thật — dọn để không rò sang lần chạy test sau
-            if (File.Exists(path)) File.Delete(path);
+            Entered.TrySetResult();
+            AllowReturn.Wait(TimeSpan.FromSeconds(5));
+            if (_disposed) throw new ObjectDisposedException(nameof(BlockingQueue));
+            DisposedAtReturn = _disposed;
+            return [];
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            DisposeEntered.TrySetResult();
         }
     }
 
@@ -312,7 +372,7 @@ public class ProxyHostTests : IDisposable
         var feed = new TraceFeed(_log);
         var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
             new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
-            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System));
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
         feed.Publish(new TraceEvent("id1", TraceStage.Received, "m1", null, null, null, null, null,
             DateTimeOffset.Now));
         Assert.Single(feed.Snapshot());
