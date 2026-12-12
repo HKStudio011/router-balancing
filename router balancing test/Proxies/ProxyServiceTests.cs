@@ -684,6 +684,28 @@ public class ProxyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetReverseAssignments_InheritAccountWithStaleJunctions_IsIgnored()
+    {
+        var service = CreateService();
+        var proxy = await AddProxyAsync(port: 9563);
+        var providerId = await AddProviderAsync();
+        var accountId = await AddAccountAsync(providerId);
+        await service.AssignProviderProxiesAsync(providerId, [proxy], ProxyMode.RoundRobin);
+        using (var seed = _factory.CreateDbContext())
+        {
+            var account = await seed.ProviderAccounts.SingleAsync(a => a.Id == accountId);
+            account.AccountProxies.Add(new ProviderAccountProxy { ProxyId = proxy });
+            account.ProxyOverrideEnabled = false;
+            await seed.SaveChangesAsync();
+        }
+
+        var result = await service.GetReverseAssignmentsAsync();
+
+        Assert.Contains(result[proxy], usage => usage.IsProvider);
+        Assert.DoesNotContain(result[proxy], usage => !usage.IsProvider && usage.ScopeId == accountId);
+    }
+
+    [Fact]
     public async Task GetReverseAssignments_ProxyWithoutAssignment_NotPresent()
     {
         var service = CreateService();

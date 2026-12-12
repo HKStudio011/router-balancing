@@ -375,6 +375,7 @@ public sealed class ProxyService : IProxyService
                 Id = acc.Id, Name = acc.Name, IsProvider = false,
                 Mode = acc.ProxyMode,
                 ProxyIds = acc.AccountProxies.Select(x => x.ProxyId).ToList(),
+                ProxyOverrideEnabled = acc.ProxyOverrideEnabled,
             });
         }
         return result;
@@ -398,7 +399,7 @@ public sealed class ProxyService : IProxyService
             })
             .ToListAsync(ct);
         var accountRows = await db.ProviderAccounts.AsNoTracking()
-            .Where(a => a.AccountProxies.Count > 0)
+            .Where(a => a.ProxyOverrideEnabled && a.AccountProxies.Count > 0)
             .Select(a => new
             {
                 a.Id,

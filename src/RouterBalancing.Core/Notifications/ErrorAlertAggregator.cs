@@ -32,6 +32,7 @@ public sealed class ErrorAlertAggregator : IDisposable
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
 
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(AggregationWindowSec);
+    private const int MaxBufferedEntries = 1024;
 
     // Trạng thái cụm: ghi từ thread request (EntryWritten), thread worker (LogAdded) và thread
     // loop flush → đọc/ghi luôn trong _gate. AlertRaised luôn bắn NGOÀI lock để handler UI hay
@@ -43,6 +44,7 @@ public sealed class ErrorAlertAggregator : IDisposable
     private readonly TimeProvider _clock;
     private readonly Func<string, string> _translate;
     private readonly List<LogEntry> _entries = [];
+    private int _totalEntries;
 
     private bool _windowOpen;
     private DateTimeOffset _windowStart;
@@ -130,7 +132,11 @@ public sealed class ErrorAlertAggregator : IDisposable
                 _windowStart = _clock.GetUtcNow();
             }
 
-            _entries.Add(entry);
+            _totalEntries++;
+            // Chỉ giữ sample có giới hạn cho first/last message; Count của alert vẫn tính
+            // mọi entry để burst lớn không làm memory phình vô hạn trước lần flush kế.
+            if (_entries.Count < MaxBufferedEntries) _entries.Add(entry);
+            else _entries[^1] = entry;
         }
     }
 
@@ -169,6 +175,7 @@ public sealed class ErrorAlertAggregator : IDisposable
             // mới, không bị tính trùng vào cụm vừa bắn. Buffer cũng đã xóa nên nếu translator
             // i18n ném (thiếu key) thì cụm đó rơi chứ không bị flush lại mỗi giây.
             _entries.Clear();
+            _totalEntries = 0;
             _windowOpen = false;
         }
 
@@ -290,7 +297,7 @@ public sealed class ErrorAlertAggregator : IDisposable
             }
         }
 
-        return new ClusterSnapshot(_entries.Count, firstAt, lastAt, lastMessage);
+        return new ClusterSnapshot(_totalEntries, firstAt, lastAt, lastMessage);
     }
 
     /// <summary>
