@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Reflection;
 using Microsoft.AspNetCore.Builder;
@@ -327,7 +328,7 @@ public class ProxyHostTests : IDisposable
 
         await Task.WhenAll(readTask, stopTask).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Empty(readTask.Result);
+        Assert.Empty(await readTask);
         Assert.False(queue.DisposedAtReturn);
         Assert.True(queue.Disposed);
     }
@@ -342,9 +343,9 @@ public class ProxyHostTests : IDisposable
         public ManualResetEventSlim AllowReturn { get; } = new(false);
         public event Action? Changed { add { } remove { } }
         public bool Enqueue(ProxyRequest request) => true;
-        public bool Peek(out ProxyRequest? request) { request = null; return false; }
-        public bool Take(string id, out ProxyRequest? request) { request = null; return false; }
-        public bool TryRemove(string id, out ProxyRequest? request) { request = null; return false; }
+        public bool Peek([NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
+        public bool Take(string id, [NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
+        public bool TryRemove(string id, [NotNullWhen(true)] out ProxyRequest? request) { request = null; return false; }
         public bool TryRemoveBatch(IReadOnlyList<string> ids, out IReadOnlyList<ProxyRequest> removed) { removed = []; return true; }
         public bool SetPriority(string id, RequestPriority priority) => true;
         public bool Contains(string id) => false;

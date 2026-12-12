@@ -135,7 +135,8 @@ public static class FreeModelDetector
 
     /// <summary>
     /// reasoning_options → danh sách (spec §5): "toggle" thành literal "toggle" (công tắc think),
-    /// values của option "effort" đầu tiên; cả hai vắng → null. Toggle luôn đứng đầu list.
+    /// values của option "effort" đầu tiên; field vắng/chỉ option lạ → null, mảng rỗng →
+    /// phát biểu không có effort. Toggle luôn đứng đầu list.
     /// </summary>
     private static IReadOnlyList<string>? ThinkEffortsOf(JsonElement item)
     {
@@ -170,7 +171,9 @@ public static class FreeModelDetector
             }
         }
 
-        if (!hasToggle && efforts.Count == 0) return null;
+        // Option lạ không đủ cơ sở để xóa effort đã biết; array rỗng hoặc effort.values rỗng
+        // vẫn là full snapshot rõ ràng và phải trả list rỗng thay vì null.
+        if (!hasToggle && !effortSeen && options.GetArrayLength() > 0) return null;
 
         var result = new List<string>(efforts.Count + (hasToggle ? 1 : 0));
         if (hasToggle) result.Add("toggle");

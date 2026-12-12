@@ -215,6 +215,28 @@ public class ModelMetadataServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task TryFillAsync_CompleteEffortSnapshots_ShrinkClearAndPreserveMissing()
+    {
+        var modelId = await SeedModelAsync();
+        await ServiceWith(new FixedProvider(new ModelMetadata(
+            null, null, true, ["low", "high"], null, null), returnsCompleteFacts: true)).TryFillAsync(modelId);
+        await ServiceWith(new FixedProvider(new ModelMetadata(
+            null, null, true, ["low"], null, null), returnsCompleteFacts: true)).TryFillAsync(modelId);
+
+        Assert.Equal(["low"], (await Reader.ReadAsync(modelId)).Efforts);
+
+        await ServiceWith(new FixedProvider(new ModelMetadata(
+            null, null, true, [], null, null), returnsCompleteFacts: true)).TryFillAsync(modelId);
+        Assert.Empty((await Reader.ReadAsync(modelId)).Efforts);
+
+        await ServiceWith(new FixedProvider(new ModelMetadata(
+            null, null, true, ["medium"], null, null), returnsCompleteFacts: true)).TryFillAsync(modelId);
+        await ServiceWith(new FixedProvider(new ModelMetadata(
+            null, null, true, null, null, null), returnsCompleteFacts: true)).TryFillAsync(modelId);
+        Assert.Equal(["medium"], (await Reader.ReadAsync(modelId)).Efforts);
+    }
+
+    [Fact]
     public async Task TryFillAsync_WhenUserFactExists_DoesNotOverwriteUserValue()
     {
         var modelId = await SeedModelAsync();

@@ -195,8 +195,8 @@ internal static class MetadataPatchMapper
         AddModalities(modalities, ModalityDirection.Input, metadata.InputModalities);
         AddModalities(modalities, ModalityDirection.Output, metadata.OutputModalities);
 
-        var efforts = metadata.ThinkEfforts is null
-            ? new HashSet<string>()
+        IReadOnlySet<string>? efforts = metadata.ThinkEfforts is null
+            ? null
             : new HashSet<string>(metadata.ThinkEfforts, StringComparer.Ordinal);
 
         return new CapabilityPatch(capabilities, modalities, efforts);
