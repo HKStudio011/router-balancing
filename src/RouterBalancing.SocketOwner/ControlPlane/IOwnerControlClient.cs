@@ -14,7 +14,8 @@ public interface IOwnerControlClient
     Task<bool> InvalidateConfigurationAsync(ulong revision, IReadOnlyCollection<string> changedAreas);
     Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default);
+        IReadOnlyCollection<string> areas, string? generationId = null,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Handoff status query dành cho remote Owner client.</summary>

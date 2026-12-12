@@ -86,6 +86,7 @@ message GenerationStatus {
   int64 holding_buffered_bytes = 10;
   uint64 status_revision = 11;
   string release_id = 12;
+  repeated string generation_ids = 13;
 }
 
 message HandoffCommand {

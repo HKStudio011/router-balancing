@@ -50,7 +50,10 @@ public sealed class OwnerControlService : IOwnerControlClient
             }
         }
         if (aggregate is not null)
+        {
             aggregate.ReleaseId = registry.Ingress.ReleaseId;
+            aggregate.GenerationIds.AddRange(generations.Select(generation => generation.Id.ToString()));
+        }
         return aggregate ?? throw new InvalidOperationException("No generation is registered.");
     }
 
@@ -109,10 +112,17 @@ public sealed class OwnerControlService : IOwnerControlClient
 
     /// <summary>Relay và giữ generation tag của trace/monitor/dataset/log/config events.</summary>
     public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default)
+        IReadOnlyCollection<string> areas, string? generationId = null,
+        CancellationToken cancellationToken = default)
     {
         var result = new List<KeeperEvent>();
-        foreach (var generation in registry.Snapshot())
+        var generations = registry.Snapshot();
+        if (!string.IsNullOrEmpty(generationId))
+        {
+            generations = generations.Where(generation =>
+                string.Equals(generation.Id.ToString(), generationId, StringComparison.Ordinal)).ToList();
+        }
+        foreach (var generation in generations)
         {
             var request = new EventsRequest
             {

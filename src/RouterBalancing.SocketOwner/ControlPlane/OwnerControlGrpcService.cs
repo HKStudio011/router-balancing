@@ -67,7 +67,7 @@ public sealed class OwnerControlGrpcService(
         IServerStreamWriter<KeeperEvent> responseStream, ServerCallContext context)
     {
         foreach (var item in await control.WatchEventsAsync(request.AfterEventId,
-                     request.EventAreas.ToArray(), context.CancellationToken))
+                     request.EventAreas.ToArray(), request.GenerationId, context.CancellationToken))
             await responseStream.WriteAsync(item, context.CancellationToken);
     }
 

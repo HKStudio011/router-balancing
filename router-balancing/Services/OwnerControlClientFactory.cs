@@ -293,8 +293,9 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         IReadOnlyCollection<string> changedAreas) =>
         WithClientAsync(client => client.InvalidateConfigurationAsync(revision, changedAreas));
     public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default) =>
-        WithClientAsync(client => client.WatchEventsAsync(afterEventId, areas, cancellationToken), cancellationToken);
+        IReadOnlyCollection<string> areas, string? generationId = null,
+        CancellationToken cancellationToken = default) =>
+        WithClientAsync(client => client.WatchEventsAsync(afterEventId, areas, generationId, cancellationToken), cancellationToken);
     public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
         WithClientAsync(client => client.StopListenerAsync(cancellationToken), cancellationToken);
 

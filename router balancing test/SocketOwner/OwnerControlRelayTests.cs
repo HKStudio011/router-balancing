@@ -29,6 +29,8 @@ public sealed class OwnerControlRelayTests
         var queued = await control.ListQueuedAsync();
 
         Assert.Equal(1, status.InFlightCount);
+        Assert.Equal(new[] { fixture.OldGenerationId.ToString(), fixture.NewGenerationId.ToString() }
+            .Order().ToArray(), status.GenerationIds.Order().ToArray());
         Assert.Equal(2, queued.Requests.Count);
         Assert.Contains(queued.Requests, request => request.Id == oldQueued.Headers.GetValues("X-Request-Id").Single());
         Assert.Contains(queued.Requests, request => request.Id == newQueued.Headers.GetValues("X-Request-Id").Single());
@@ -61,6 +63,24 @@ public sealed class OwnerControlRelayTests
             .Order().ToArray();
         Assert.Equal(expectedGenerations, events.Select(item => item.GenerationId).Distinct().Order().ToArray());
         Assert.All(events, item => Assert.DoesNotContain("secret", item.Payload.ToStringUtf8()));
+    }
+
+    [Fact]
+    public async Task WatchEventsAsync_GenerationId_ReturnsOnlyRequestedGeneration()
+    {
+        await using var fixture = new HandoffProcessFixture(new GatedUpstream(), new GatedUpstream());
+        await fixture.StartAsync();
+        var control = new OwnerControlService(fixture.Registry, fixture.Coordinator);
+        fixture.EventBuses[fixture.OldPipe].Publish("trace", ByteContent("old"));
+        fixture.EventBuses[fixture.NewPipe].Publish("trace", ByteContent("new"));
+
+        var oldEvents = await control.WatchEventsAsync(0, ["trace"], fixture.OldGenerationId.ToString());
+        var newEvents = await control.WatchEventsAsync(0, ["trace"], fixture.NewGenerationId.ToString());
+
+        Assert.All(oldEvents, item => Assert.Equal(fixture.OldGenerationId.ToString(), item.GenerationId));
+        Assert.All(newEvents, item => Assert.Equal(fixture.NewGenerationId.ToString(), item.GenerationId));
+        Assert.NotEmpty(oldEvents);
+        Assert.NotEmpty(newEvents);
     }
 
     private static Google.Protobuf.ByteString ByteContent(string value) =>

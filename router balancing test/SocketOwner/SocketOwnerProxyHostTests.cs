@@ -180,7 +180,8 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         public Task<bool> InvalidateConfigurationAsync(ulong revision,
             IReadOnlyCollection<string> changedAreas) => Task.FromResult(true);
         public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-            IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default) =>
+            IReadOnlyCollection<string> areas, string? generationId = null,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<KeeperEvent>>([]);
         public async Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default)
         {

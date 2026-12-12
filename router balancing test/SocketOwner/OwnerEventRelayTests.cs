@@ -52,7 +52,8 @@ public sealed class OwnerEventRelayTests
         public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new Acknowledgement());
         public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-            IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default)
+            IReadOnlyCollection<string> areas, string? generationId = null,
+            CancellationToken cancellationToken = default)
         {
             _entered.TrySetResult();
             try

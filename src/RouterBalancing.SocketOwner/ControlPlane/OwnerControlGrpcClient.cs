@@ -70,9 +70,10 @@ public sealed class OwnerControlGrpcClient : IOwnerControlClient, IOwnerHandoffC
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
-        IReadOnlyCollection<string> areas, CancellationToken cancellationToken = default)
+        IReadOnlyCollection<string> areas, string? generationId = null,
+        CancellationToken cancellationToken = default)
     {
-        var request = new EventsRequest { AfterEventId = afterEventId };
+        var request = new EventsRequest { AfterEventId = afterEventId, GenerationId = generationId ?? string.Empty };
         request.EventAreas.AddRange(areas);
         var result = new List<KeeperEvent>();
         try
