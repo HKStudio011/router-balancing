@@ -5,6 +5,7 @@ using router_balancing.Platforms.Windows;
 namespace router_balancing_test.Update;
 
 /// <summary>Kiểm tra stable launcher và registered process lifetime của generation.</summary>
+[Collection("SingleInstance")]
 public sealed class GenerationLifetimeTests
 {
     [Fact]
