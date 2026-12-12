@@ -81,8 +81,11 @@ public sealed class SqliteClientKeyRateLimiter(
     private static SqliteTransaction BeginWriteTransaction(RouterBalancingDbContext context)
     {
         context.Database.OpenConnection();
-        var transaction = ((SqliteConnection)context.Database.GetDbConnection())
-            .BeginTransaction(deferred: false);
+        var connection = (SqliteConnection)context.Database.GetDbConnection();
+        // SQLite dùng giá trị này cho cả BEGIN IMMEDIATE: lock contention không được
+        // giữ request thread theo default timeout dài hơn năm giây.
+        connection.DefaultTimeout = 5;
+        var transaction = connection.BeginTransaction(deferred: false);
         context.Database.UseTransaction(transaction);
         return transaction;
     }

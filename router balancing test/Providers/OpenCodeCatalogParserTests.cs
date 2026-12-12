@@ -39,6 +39,19 @@ public class OpenCodeCatalogParserTests
         Assert.Null(model.ThinkEfforts);
     }
 
+    [Theory]
+    [InlineData("""[{"type":"effort"}]""")]
+    [InlineData("""[{"type":"effort","values":"high"}]""")]
+    [InlineData("""[{"type":"effort","values":[1]}]""")]
+    public void ParseOpenCodeCatalog_InvalidEffortValues_ReturnsNullEfforts(string reasoningOptions)
+    {
+        const string prefix = """{"opencode":{"models":{"m":{"cost":{"input":0,"output":0},"reasoning_options":""";
+        var model = Assert.Single(FreeModelDetector.ParseOpenCodeCatalog(
+            prefix + reasoningOptions + "}}}}"));
+
+        Assert.Null(model.ThinkEfforts);
+    }
+
     [Fact]
     public void ParseOpenCodeCatalog_ToggleOption_StoresToggleLiteral()
     {

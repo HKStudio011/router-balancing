@@ -37,7 +37,8 @@ public class ApiKeyMiddlewareTests : IDisposable
     }
 
     private async Task<(int StatusCode, bool NextCalled, string Body, object? KeyId)> InvokeAsync(
-        string path, string? authorization = null, string? apiKeyHeader = null)
+        string path, string? authorization = null, string? apiKeyHeader = null,
+        IClientKeyRateLimiter? limiter = null)
     {
         var context = new DefaultHttpContext();
         context.Request.Path = path;
@@ -52,7 +53,7 @@ public class ApiKeyMiddlewareTests : IDisposable
                 nextCalled = true;
                 return Task.CompletedTask;
             },
-            _cache, _limiter, _keys, _log);
+            _cache, limiter ?? _limiter, _keys, _log);
         await middleware.InvokeAsync(context);
 
         context.Response.Body.Position = 0;
@@ -226,6 +227,19 @@ public class ApiKeyMiddlewareTests : IDisposable
     }
 
     [Fact]
+    public async Task Invoke_WhenRateLimiterThrows_Returns503WithoutCallingNext()
+    {
+        var plaintext = await CreateKeyAsync();
+
+        var (status, nextCalled, body, _) = await InvokeAsync(
+            "/v1/models", apiKeyHeader: plaintext, limiter: new ThrowingRateLimiter());
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
+        Assert.False(nextCalled);
+        Assert.Contains("rate_limit_unavailable", body);
+    }
+
+    [Fact]
     public async Task Invoke_WhenUsageWriteAndErrorLogBothThrow_StillPassesThrough()
     {
         // DB hỏng làm cả RecordRequestAsync lẫn log.Error (Persist) ném: middleware phải
@@ -249,6 +263,13 @@ public class ApiKeyMiddlewareTests : IDisposable
 
         Assert.True(nextCalled);
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+    }
+
+    private sealed class ThrowingRateLimiter : IClientKeyRateLimiter
+    {
+        public (bool Allowed, int RetryAfterSec) TryEnter(long keyId, int? ratePerMinute, int? tokensPerMinute)
+            => throw new IOException("database is locked");
+        public void AddTokens(long keyId, int tokens) => throw new IOException("database is locked");
     }
 
     private sealed class ThrowingRecordRequestKeys : IClientKeyService

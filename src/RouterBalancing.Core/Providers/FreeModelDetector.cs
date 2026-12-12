@@ -161,12 +161,15 @@ public static class FreeModelDetector
             else if (!effortSeen && string.Equals(type, "effort", StringComparison.OrdinalIgnoreCase))
             {
                 effortSeen = true;
-                if (option.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Array)
+                if (!option.TryGetProperty("values", out var values)
+                    || values.ValueKind != JsonValueKind.Array)
+                    return null;
+                foreach (var value in values.EnumerateArray())
                 {
-                    foreach (var value in values.EnumerateArray())
-                    {
-                        if (value.ValueKind == JsonValueKind.String) efforts.Add(value.GetString()!);
-                    }
+                    // values sai kiểu/non-string là unknown, không phải empty snapshot;
+                    // chỉ values=[] thật sự mới được xóa effort cũ của cùng Catalog source.
+                    if (value.ValueKind != JsonValueKind.String) return null;
+                    efforts.Add(value.GetString()!);
                 }
             }
         }

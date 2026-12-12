@@ -119,6 +119,94 @@ public class TraceFeedTests
     }
 
     [Fact]
+    public async Task Publish_SubscriberBlocked_DoesNotHoldRingLock()
+    {
+        var feed = new TraceFeed(new NullLog());
+        var attemptEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowAttempt = new ManualResetEventSlim(false);
+        var delivered = new List<TraceStage>();
+        feed.Published += item =>
+        {
+            if (item.Stage == TraceStage.Attempt)
+            {
+                attemptEntered.TrySetResult();
+                allowAttempt.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (delivered) delivered.Add(item.Stage);
+        };
+        var attempt = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Attempt, "m1", DateTimeOffset.UnixEpoch)));
+        await attemptEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var finished = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Finished, "m1", DateTimeOffset.UnixEpoch)));
+        try
+        {
+            await finished.WaitAsync(TimeSpan.FromMilliseconds(500));
+            Assert.Equal(2, feed.Snapshot().Count);
+        }
+        finally
+        {
+            allowAttempt.Set();
+            await Task.WhenAll(attempt, finished).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal([TraceStage.Attempt, TraceStage.Finished], delivered);
+    }
+
+    [Fact]
+    public void Publish_ReentrantSubscriber_DeliversAfterOuterReturns()
+    {
+        var feed = new TraceFeed(new NullLog());
+        var delivered = new List<string>();
+        var first = Ev("r1", TraceStage.Received, "m1", DateTimeOffset.UnixEpoch);
+        var second = Ev("r2", TraceStage.Received, "m2", DateTimeOffset.UnixEpoch.AddSeconds(1));
+        feed.Published += item =>
+        {
+            if (item.RequestId == "r1")
+            {
+                delivered.Add("outer-enter");
+                feed.Publish(second);
+                delivered.Add("outer-exit");
+            }
+            else
+            {
+                delivered.Add("inner");
+            }
+        };
+
+        feed.Publish(first);
+
+        Assert.Equal(["outer-enter", "outer-exit", "inner"], delivered);
+    }
+
+    [Fact]
+    public async Task PurgeAll_BlockedDelivery_DropsQueuedOldEvents()
+    {
+        var feed = new TraceFeed(new NullLog());
+        var attemptEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowAttempt = new ManualResetEventSlim(false);
+        var delivered = new List<TraceStage>();
+        feed.Published += item =>
+        {
+            if (item.Stage == TraceStage.Attempt)
+            {
+                attemptEntered.TrySetResult();
+                allowAttempt.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (delivered) delivered.Add(item.Stage);
+        };
+        var attempt = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Attempt, "m1", DateTimeOffset.UnixEpoch)));
+        await attemptEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var finished = Task.Run(() => feed.Publish(Ev("r1", TraceStage.Finished, "m1", DateTimeOffset.UnixEpoch)));
+        await finished.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, feed.Snapshot().Count);
+        var purge = Task.Run(feed.PurgeAll);
+        await purge.WaitAsync(TimeSpan.FromSeconds(5));
+        allowAttempt.Set();
+        await Task.WhenAll(attempt, finished).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal([TraceStage.Attempt], delivered);
+        Assert.Empty(feed.Snapshot());
+    }
+
+    [Fact]
     public async Task Publish_FromManyThreads_PreservesAllEvents()
     {
         var feed = new TraceFeed(new NullLog());

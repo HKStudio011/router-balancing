@@ -43,7 +43,21 @@ public sealed class ApiKeyMiddleware(RequestDelegate next, ClientKeyAuthCache ke
             return;
         }
 
-        var (allowed, retryAfterSec) = limiter.TryEnter(match.Id, match.RatePerMinute, match.TokensPerMinute);
+        (bool Allowed, int RetryAfterSec) admission;
+        try
+        {
+            admission = limiter.TryEnter(match.Id, match.RatePerMinute, match.TokensPerMinute);
+        }
+        catch (Exception ex)
+        {
+            // Quota store lỗi không được mở request tùy tiện, cũng không được crash pipeline:
+            // fail-closed bằng một response có chủ đích và không gọi next/upstream.
+            SafeLogError(ex);
+            await RejectAsync(context, StatusCodes.Status503ServiceUnavailable,
+                "Rate limiter unavailable", "server_error", "rate_limit_unavailable");
+            return;
+        }
+        var (allowed, retryAfterSec) = admission;
         if (!allowed)
         {
             context.Response.Headers.RetryAfter = retryAfterSec.ToString();

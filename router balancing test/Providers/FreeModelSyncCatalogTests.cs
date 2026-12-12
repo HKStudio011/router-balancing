@@ -193,6 +193,28 @@ public class FreeModelSyncCatalogTests : IDisposable
         Assert.Equal(CapabilitySource.Endpoint, finalRows.Single(row => row.Level == "endpoint-level").Source);
     }
 
+    [Theory]
+    [InlineData("""[{"type":"effort"}]""")]
+    [InlineData("""[{"type":"effort","values":"high"}]""")]
+    [InlineData("""[{"type":"effort","values":[1]}]""")]
+    public async Task SyncProviderAsync_InvalidEffortValues_PreservesExistingSnapshot(string reasoningOptions)
+    {
+        var providerId = await OpenCodeIdAsync();
+        await ServiceWith(CatalogWithReasoningOptions(
+            """[{"type":"effort","values":["low","high"]}]""")).SyncProviderAsync(providerId);
+        long modelId;
+        using (var db = _db.CreateDbContext())
+        {
+            modelId = await db.Models.Where(model => model.ProviderId == providerId && model.ModelId == "m")
+                .Select(model => model.Id).SingleAsync();
+        }
+
+        await ServiceWith(CatalogWithReasoningOptions(reasoningOptions)).SyncProviderAsync(providerId);
+
+        using var finalDb = _db.CreateDbContext();
+        Assert.Equal(["high", "low"], CatalogEfforts(finalDb, modelId));
+    }
+
     private static string[] CatalogEfforts(RouterBalancingDbContext db, long modelId) =>
         db.ModelReasoningEfforts.AsNoTracking()
             .Where(row => row.ModelId == modelId && row.Source == CapabilitySource.Catalog)

@@ -274,7 +274,8 @@ public sealed class ProxyPool : IProxyPool
                         row.PasswordEncrypted is null ? null : _protector.Unprotect(row.PasswordEncrypted),
                         $"{scheme}://{host}:{row.Port}"));
                 }
-                catch (Exception ex) when (ex is UriFormatException or ArgumentException or CryptographicException)
+                catch (Exception ex) when (ex is UriFormatException or ArgumentException
+                    or CryptographicException or FormatException)
                 {
                     // Lỗi cô lập theo row; DB/read failures vẫn do catch ngoài giữ list cũ.
                     _log.Error($"Bỏ qua proxy {row.Id}: cấu hình không đọc được ({ex.GetType().Name}).");

@@ -257,6 +257,28 @@ public class ProxyPoolTests : IDisposable
     }
 
     [Fact]
+    public async Task Reload_InvalidBase64Credential_SkipsOnlyThatRow()
+    {
+        var malformedId = await AddProxyAsync(port: 8071, username: "user");
+        var validId = await AddProxyAsync(port: 8072);
+        using (var seed = _factory.CreateDbContext())
+        {
+            var row = await seed.OutboundProxies.SingleAsync(proxy => proxy.Id == malformedId);
+            row.PasswordEncrypted = "not-base64-ciphertext";
+            await seed.SaveChangesAsync();
+        }
+        var log = new CapturingLog();
+        var pool = new ProxyPool(_factory, _protector, TimeProvider.System, log);
+
+        var attempt = pool.GetNext();
+
+        Assert.Equal(validId, attempt!.Id);
+        var error = Assert.Single(log.Errors);
+        Assert.Contains(malformedId.ToString(), error);
+        Assert.DoesNotContain("not-base64-ciphertext", error);
+    }
+
+    [Fact]
     public async Task Reload_InitialLoadFails_KeepsRetryingWithoutInvalidate()
     {
         await AddProxyAsync(port: 8041);
