@@ -51,6 +51,29 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public async Task RestoreAsync_PackageContainsDirectoryEntries_RollsBack()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-directories-");
+        await using var server = new PreviousReleaseServer(includeDirectoryEntries: true);
+        try
+        {
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName,
+                new ComponentUpdateManifest { ReleaseId = "failed", ProtocolMajor = 1 });
+
+            Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
+            Assert.Equal("previous-app", File.ReadAllText(
+                Path.Combine(install.FullName, "App", "router-balancing.exe")));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RestoreAsync_MissingPreviousRelease_ReturnsRecoveryRequiredWithoutDeleting()
     {
         var install = Directory.CreateTempSubdirectory("rb-previous-missing-");
@@ -105,16 +128,19 @@ public sealed class PreviousReleaseRecoveryTests
         private readonly HttpListener _listener = new();
         private readonly bool _returnsNotFound;
         private readonly bool _invalidSignature;
+        private readonly bool _includeDirectoryEntries;
         private readonly TestSigningKey _key = new();
         private readonly byte[] _package;
 
-        public PreviousReleaseServer(bool returnsNotFound = false, bool invalidSignature = false)
+        public PreviousReleaseServer(bool returnsNotFound = false, bool invalidSignature = false,
+            bool includeDirectoryEntries = false)
         {
             _returnsNotFound = returnsNotFound;
             _invalidSignature = invalidSignature;
+            _includeDirectoryEntries = includeDirectoryEntries;
             BaseAddress = new Uri($"http://127.0.0.1:{FreePort()}/");
             PublicKeyBase64 = _key.PublicKeyBase64;
-            _package = CreatePackage();
+            _package = CreatePackage(_includeDirectoryEntries);
             _listener.Prefixes.Add(BaseAddress.ToString());
             _listener.Start();
             _ = Task.Run(ServeAsync);
@@ -149,11 +175,16 @@ public sealed class PreviousReleaseRecoveryTests
             }
         }
 
-        private static byte[] CreatePackage()
+        private static byte[] CreatePackage(bool includeDirectoryEntries)
         {
             using var content = new MemoryStream();
             using (var archive = new ZipArchive(content, ZipArchiveMode.Create, true))
             {
+                if (includeDirectoryEntries)
+                {
+                    archive.CreateEntry("App/");
+                    archive.CreateEntry("App/nested/");
+                }
                 var entry = archive.CreateEntry("App/router-balancing.exe");
                 using var writer = new StreamWriter(entry.Open());
                 writer.Write("previous-app");

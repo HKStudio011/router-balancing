@@ -38,6 +38,9 @@ public sealed class PreviousReleaseRecovery(
             {
                 foreach (var entry in archive.Entries)
                 {
+                    // Directory entry không phải payload file; đưa vào SafePayloadPath/
+                    // ExtractToFile sẽ làm cả rollback trả RecoveryRequired dù ZIP hợp lệ.
+                    if (entry.FullName.EndsWith("/", StringComparison.Ordinal)) continue;
                     if (!entry.FullName.StartsWith(componentPrefix, StringComparison.OrdinalIgnoreCase)) continue;
                     var attributes = unchecked((uint)entry.ExternalAttributes);
                     if ((attributes & 0xF0000000) == 0xA0000000)

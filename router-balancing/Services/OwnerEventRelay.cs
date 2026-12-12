@@ -33,7 +33,11 @@ public sealed class OwnerEventRelay : IDisposable
         {
             try
             {
-                var events = await _owner.WatchEventsAsync(0, ["trace", "log"], _cts.Token);
+                // Một global watermark phải là MIN của từng generation: max có thể bỏ event
+                // của generation có sequence nhỏ hơn. Cursor cũ chỉ gây replay có chọn lọc,
+                // không bao giờ làm mất event; local filter dưới đây loại duplicate.
+                var afterEventId = _cursors.Count == 0 ? 0 : _cursors.Values.Min();
+                var events = await _owner.WatchEventsAsync(afterEventId, ["trace", "log"], _cts.Token);
                 foreach (var item in events.OrderBy(e => e.EventId)
                              .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
                 {
