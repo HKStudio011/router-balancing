@@ -13,9 +13,28 @@ public sealed class SqliteClientKeyRateLimiter(
     IDbContextFactory<RouterBalancingDbContext> db, TimeProvider time) : IClientKeyRateLimiter
 {
     private static readonly TimeSpan WindowLength = TimeSpan.FromSeconds(60);
+    private const int MaxTransactionAttempts = 5;
 
     /// <inheritdoc />
     public (bool Allowed, int RetryAfterSec) TryEnter(long keyId, int? ratePerMinute, int? tokensPerMinute)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return TryEnterOnce(keyId, ratePerMinute, tokensPerMinute);
+            }
+            catch (SqliteException ex) when (IsBusy(ex) && attempt < MaxTransactionAttempts)
+            {
+                // Chỉ retry lock/database-busy bằng context mới. Các lỗi schema/IO khác
+                // vẫn đi failure policy của caller, không retry mù đến timeout vô hạn.
+                Thread.Sleep(25 * attempt);
+            }
+        }
+    }
+
+    private (bool Allowed, int RetryAfterSec) TryEnterOnce(
+        long keyId, int? ratePerMinute, int? tokensPerMinute)
     {
         using var context = db.CreateDbContext();
         using var transaction = BeginWriteTransaction(context);
@@ -43,6 +62,22 @@ public sealed class SqliteClientKeyRateLimiter(
 
     /// <inheritdoc />
     public void AddTokens(long keyId, int tokens)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                AddTokensOnce(keyId, tokens);
+                return;
+            }
+            catch (SqliteException ex) when (IsBusy(ex) && attempt < MaxTransactionAttempts)
+            {
+                Thread.Sleep(25 * attempt);
+            }
+        }
+    }
+
+    private void AddTokensOnce(long keyId, int tokens)
     {
         using var context = db.CreateDbContext();
         using var transaction = BeginWriteTransaction(context);
@@ -82,13 +117,15 @@ public sealed class SqliteClientKeyRateLimiter(
     {
         context.Database.OpenConnection();
         var connection = (SqliteConnection)context.Database.GetDbConnection();
-        // SQLite dùng giá trị này cho cả BEGIN IMMEDIATE: lock contention không được
-        // giữ request thread theo default timeout dài hơn năm giây.
-        connection.DefaultTimeout = 5;
+        // SQLite dùng giá trị này cho cả BEGIN IMMEDIATE: mỗi attempt có giới hạn,
+        // tổng cộng tối đa năm attempts với backoff nhỏ trước khi trả lỗi cho caller.
+        connection.DefaultTimeout = 2;
         var transaction = connection.BeginTransaction(deferred: false);
         context.Database.UseTransaction(transaction);
         return transaction;
     }
+
+    private static bool IsBusy(SqliteException ex) => ex.SqliteErrorCode is 5 or 6;
 
     private static int RetryAfterSec(DateTimeOffset now, ClientKeyRateWindow window)
     {
