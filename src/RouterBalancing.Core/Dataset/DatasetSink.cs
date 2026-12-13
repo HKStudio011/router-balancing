@@ -717,11 +717,24 @@ public sealed class DatasetSink : IDatasetSink, IAsyncDisposable
 
     private static StreamWriter OpenWriter(string path)
     {
-        // FileShare.Read cho phép reader đồng thời; reader trên Windows phải cho phép Write của
-        // handle này (FileShare.ReadWrite). Append giữ dữ liệu các phiên chạy trước.
-        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
-        // UTF8Encoding(false) = không BOM; AutoFlush giữ invariant counter tăng sau khi ghi stream.
-        return new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        // Hai sink độc lập có thể mở cùng file trong lúc old writer chưa dispose. Chỉ retry
+        // IOException có giới hạn trên writer thread: old writer được cơ hội nhả file, còn
+        // lỗi dai dẳng vẫn đi nhánh retain/disable thay vì treo hoặc drop record.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                // FileShare.Read cho phép reader đồng thời; reader trên Windows phải cho phép Write của
+                // handle này (FileShare.ReadWrite). Append giữ dữ liệu các phiên chạy trước.
+                var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+                // UTF8Encoding(false) = không BOM; AutoFlush giữ invariant counter tăng sau khi ghi stream.
+                return new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            }
+            catch (IOException) when (attempt < 99)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     /// <summary>
