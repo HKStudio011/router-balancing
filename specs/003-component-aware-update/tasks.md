@@ -54,7 +54,7 @@
 
 ## Phase 5: User Story 2 — Component-aware update
 
-- [ ] T021 [US2] Implement App-only planner/executor trong `RouterBalancing.Updater/`: chỉ App đóng/copy/start/check; Owner/Keeper PID và public socket không đổi.
+- [X] T021 [US2] Implement App-only planner/executor trong `RouterBalancing.Updater/`: chỉ App đóng/copy/start/check; Owner/Keeper PID và public socket không đổi. Executor prevalidate candidate/non-App hashes + disk manifest, stage/swap App và stable manifest, capture process identity ngay sau spawn, rollback readiness/move failures và chỉ kill exact App (không process tree). Independent review Critical/Important đã fix có regression coverage; related suites 53/53, executor 13/13, full serial suite 2065 total/2042 passed/0 failed/23 skipped. Production package/signature wiring thuộc T028+ và full acceptance thuộc T038.
 - [ ] T022 [US2] Tích hợp Keeper-only plan với `GenerationUpdateService`: candidate handoff, drain, Dataset drain, pre-commit candidate rollback và retire đúng PID.
 - [ ] T023 [US2] Implement Owner-only planned disconnect: chặn ingress, drain, stop/start Owner, reconnect Keeper, restore public listener hoặc `RecoveryRequired`.
 - [ ] T024 [US2] Implement combined ordering theo compatibility: backend sẵn sàng trước, App cuối cùng, không thay component ngoài manifest.

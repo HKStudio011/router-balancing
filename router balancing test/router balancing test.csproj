@@ -77,6 +77,7 @@
     <Compile Include="..\RouterBalancing.Updater\LegacyMigrationRollback.cs" Link="Update\LegacyMigrationRollback.cs" />
     <Compile Include="..\RouterBalancing.Updater\LegacyMigrationProcessEnvironment.cs" Link="Update\LegacyMigrationProcessEnvironment.cs" />
     <Compile Include="..\RouterBalancing.Updater\MigrationOwnerHealth.cs" Link="Update\MigrationOwnerHealth.cs" />
+    <Compile Include="..\RouterBalancing.Updater\ComponentUpdateExecutor.cs" Link="Update\ComponentUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\OwnerOutputBuffer.cs" Link="Update\OwnerOutputBuffer.cs" />
     <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
     <Content Include="..\scripts\publish-legacy-bridge.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-legacy-bridge.ps1" />
