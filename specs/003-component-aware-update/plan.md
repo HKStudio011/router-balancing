@@ -105,9 +105,23 @@ router balancing test/
 
 - Tạo isolated acceptance fixture với fake provider, real prompt/response assertions và process/file evidence.
 - Viết RED cho fresh-extract startup, App-only backend lifetime, dataset sau update/restart, Start with Windows và forced startup failure.
-- Chứng minh interactive UI readiness trên môi trường acceptance; trên ephemeral runner dùng RDP loopback theo `interactive-acceptance.md` để tạo standard-user session và scheduled task `/IT`, `/RL LIMITED`, hoặc dùng Windows VM tương tác. Không hạ tiêu chí xuống process health hoặc chấp nhận credential-only process cho CDP/DOM evidence.
+- Interactive UI readiness và Windows-logon được người dùng defer từ 2026-12-14; không tiếp tục scheduled-task helper trong Windows Sandbox. Khi resume, dùng external interactive Windows VM hoặc ephemeral autologon được duyệt riêng theo `interactive-acceptance.md`; không hạ tiêu chí xuống process health hoặc chấp nhận credential-only process cho CDP/DOM evidence. Các noninteractive tasks tiếp tục nhưng deferral vẫn chặn release.
 - Layout spike cho component manifest, extracted package updater/supervisor và migration guard cleanup: root entry point, App payload, Owner/Keeper paths, cách chạy updater từ staging và cách gỡ guard mà không phá apphost/startup.
 - **Gate:** không implement production change nếu chưa reproduce hoặc chưa có cleanup strategy khả thi.
+
+### T010 guard-cleanup spike — quyết định 2026-12-14
+
+**Kết luận: khả thi mà không tạo stable launcher mới.** Giữ nguyên root single-file `router-balancing.exe`, `router-balancing.runtimeconfig.json` và `hostfxr.dll`; không thay root apphost bằng App apphost vì managed payload/runtimeconfig của App nằm dưới `App`. Sau cleanup, `StableLaunchResolver` đọc current root `App`/`Owner`, còn `OwnerControlClientFactory` start current root Owner khi launch/role runtime cũ đã được dọn.
+
+T033 phải triển khai cleanup theo chuỗi an toàn sau:
+
+1. Prevalidate current root payload và stable manifest candidate trước thay đổi. Dừng và chờ đúng nested App/Owner/Keeper PIDs; không xóa payload đang chạy.
+2. Giữ DB/settings/dataset và persistent data khác. Chỉ dọn ephemeral `owner-launch.json` cùng role/epoch runtime cũ để App root không attach hoặc start lại Owner nested.
+3. Sau khi processes đã dừng, quarantine `LegacyMigration`, `LegacyBackup`, `LegacyRecovery.ps1/.cmd`, `legacy-migration.json`, generated `router-balancing-launcher.cmd`/`start-current-generation.ps1` và nested `Generations`; giữ quarantine cho tới khi root readiness thành công. Không xóa vĩnh viễn trước readiness.
+4. Ghi stable `bundle.json` từ migration manifest sau khi loại migration-owned entries và hash mọi file còn lại. Final disk/manifest phải pass `GenerationPackageInspector.ValidateCurrentPayload`; không giữ nested generation, journal hoặc unlisted launcher trong stable layout.
+5. Start root App và xác nhận readiness trước khi xóa quarantine/kết thúc cleanup. Failure phải khôi phục quarantine/runtime phù hợp và trả `RecoveryRequired`; không ghi cleanup Committed hoặc tạo migration loop.
+
+Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop` chứng minh final layout: hai lần start đều chỉ vào root App, không migration command, root apphost/persistent DB không đổi và manifest/disk hợp lệ. Focused resolver/bootstrap/Owner factory suites: 45/45 PASS.
 
 ### Phase 1 — Manifest, package và startup
 

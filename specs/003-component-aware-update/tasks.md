@@ -18,9 +18,9 @@
 - [X] T005 [US1] Viết RED fresh-extract: root entry start được App/Owner/Keeper, UI sẵn sàng và fake request thành công trên AppData sạch. Baseline FAIL đúng vì generation-only thiếu root `router-balancing.exe`; full suite 1845/0/21.
 - [X] T006 [US2] Viết RED component matrix: App-only giữ backend, Keeper-only dùng handoff, Owner-only reconnect, component ngoài manifest không bị đụng. Baseline FAIL vì `ComponentUpdateManifest`/planner chưa tồn tại.
 - [ ] T007 [US4] Viết RED Dataset Export: enabled/custom path và prompt/response trước/trong/sau update/restart đúng một lần, drain trước Keeper retire.
-- [ ] T008 [US4] Viết RED Start with Windows: `startWithWindows=true` trước update, registry trỏ entry tồn tại và đăng xuất→đăng nhập mở App + fake request.
+- [ ] T008 [US4] Viết RED Start with Windows: `startWithWindows=true` trước update, registry trỏ entry tồn tại và đăng xuất→đăng nhập mở App + fake request. **DEFERRED 2026-12-14 cùng T020 theo quyết định của người dùng; không phải PASS.**
 - [X] T009 [US3] Viết RED forced startup failure sau copy: previous-tag được tải/verify, failed payload bị dọn và released `v1.12.4` mở lại + request thành công. Contract RED vì `PreviousReleaseRecovery` chưa tồn tại; thêm missing/invalid-signature cases.
-- [ ] T010 [US3] Layout/process spike chứng minh cách gỡ migration guard mà không phá apphost/entry point; ghi quyết định vào `plan.md` hoặc dừng design nếu không khả thi.
+- [X] T010 [US3] Layout/process spike chứng minh cách gỡ migration guard mà không phá apphost/entry point; ghi quyết định vào `plan.md` hoặc dừng design nếu không khả thi. **Khả thi:** giữ root single-file apphost, dừng nested processes, clean ephemeral launch/role runtime, quarantine migration payload tới root readiness và ghi stable `bundle.json` khớp disk. Spike test hai lần start chỉ vào root App, persistent DB/manifest hợp lệ; focused 45/45 và full serial suite 2052 total/2029 passed/0 failed/23 skipped. T033 triển khai theo decision 2026-12-14.
 - [X] T011 [P] [US2] Viết contract tests cho `ComponentUpdateManifest`: changed components, hashes, protocol compatibility, entry/readiness fields và reject thiếu payload. Cùng `ComponentUpdatePlannerTests` với T006, RED vì contract chưa tồn tại.
 - [X] T012 [P] [US5] Viết contract tests cho shared update progress/outcome: mọi phase có timestamp, terminal state và không secret/prompt body. `UpdateProgressReporter` 4/4 PASS.
 
@@ -30,9 +30,9 @@
 - [X] T014 [US1] Implement `scripts/publish-component-package.ps1`: một package, đủ root/dependency entry points, không outer+nested+LegacyBackup; thêm package smoke tests. RED missing script → GREEN 2/2; full suite 1862/0/23.
 - [X] T015 [US1] Implement start/attach dependency resolver trong `router-balancing/Services/OwnerControlClientFactory.cs` và Owner/Keeper launch path; fresh state không cần `owner-launch.json`. Current payload inspector/root resolver focused xanh; legacy-hop regression xanh; full suite 1869/0/23.
 - [X] T016 [US1] Tách persistent data và runtime role/epoch/named-pipe state; invalid runtime không chặn khởi động, persistent failure có actionable error thay vì loading vô hạn. Runtime override, malformed role recovery và legacy compatibility focused xanh; full suite 1869/0/23.
-- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset. Interactive harness theo `interactive-acceptance.md`: RDP loopback + scheduled task `/IT`, `/RL LIMITED`, logoff/khôi phục settings; không fallback credential-only. One-time desktop run 48052823208 đã mở WebView/CDP nhưng kẹt `Loading...`; nguyên nhân vẫn chưa được chứng minh. Claim `autostart` đã bị rút vì attribute có từ initial MAUI template; cần runtime console/network/component evidence. Chưa PASS, runner đã được gỡ sau khi thu evidence.
+- [ ] T017 [US1] Chạy fresh-extract + second-start + corrupted-runtime acceptance; PASS UI/request và giữ DB/settings/dataset. **DEFERRED 2026-12-14 theo quyết định của người dùng; không phải PASS và vẫn chặn release.** Không tiếp tục scheduled-task helper trong Windows Sandbox sau ba hướng thất bại; runner thử nghiệm được archive ngoài repo. Chi tiết evidence và lựa chọn khi resume nằm trong `interactive-acceptance.md`. Root cause `Loading...` vẫn chưa được chứng minh.
 
-**Checkpoint:** Chưa đạt T017 thì dừng, không làm selective updater.
+**Checkpoint:** Người dùng quyết định defer T017 vào 2026-12-14 và cho phép tiếp tục các noninteractive tasks; defer không được tính là đạt acceptance và vẫn chặn release.
 
 ## Phase 3A: Full-project remediation trước khi mở rộng updater
 
@@ -48,9 +48,9 @@
 
 - [X] T018 [US4] Implement bounded Dataset writer drain trước Keeper shutdown/retire trong `DatasetSink.cs`/lifecycle; timeout phải log và không giả drain thành công. `DrainDataset` chạy sau seal/public-writer drain và trước activation; processing timeout/pending remainder không được accepted, RPC deadline và failed resume đều fail closed. Dispose có final drain + post-wait pending log. DatasetSink 57/57, DatasetHandoff 3/3, GenerationLifetime 4/4 và affected handoff suites PASS; clean CI 48838613743 PASS. Legacy acceptance ghi dataset trước graceful old-process exit.
 - [X] T019 [US4] Chạy Dataset update/restart acceptance: request khi UI đóng, append không overwrite, không duplicate/mất record và giữ enabled/custom path. Acceptance 48838613811 Dataset PASS với bốn request ID/record khác nhau trước/trong/sau update/restart, `requestsWithAppUiClosed=true`, `inFlightUpdateWindowObserved=true`, parent-wait + graceful old-App exit, `datasetLastWriteUtc <= oldProcessExitUtc`; final oracle đọc và kiểm tra prompt/completion từng ID đúng một lần. Workflow tổng chỉ còn chặn tại fresh-install `InstallRdpSessionHost` cần interactive VM; T017/T020 vẫn mở.
-- [ ] T020 [US4] Sửa startup entry/registry contract trong `StartupRegistration.cs`/package launcher và chứng minh Windows logon mở App + fake request.
+- [ ] T020 [US4] Sửa startup entry/registry contract trong `StartupRegistration.cs`/package launcher và chứng minh Windows logon mở App + fake request. **DEFERRED 2026-12-14 theo quyết định của người dùng; không phải PASS và vẫn chặn release.**
 
-**Checkpoint:** Dataset và Windows-logon phải đạt độc lập trước khi mở rộng component updater.
+**Checkpoint:** Dataset đã đạt. Người dùng defer Windows-logon vào 2026-12-14 và cho phép mở rộng component updater bằng noninteractive tests; Windows-logon vẫn chưa đạt và tiếp tục chặn release.
 
 ## Phase 5: User Story 2 — Component-aware update
 
@@ -98,6 +98,7 @@
 4. Owner T023 phải đạt trước combined T024 và migration matrix cuối.
 5. Guard cleanup spike T010 là blocker cho T030–T033; package updater T028–T029 cũng phải chứng minh supervisor trước khi bỏ installed/shadow updater.
 6. T038–T042 chỉ sau khi mọi story checkpoint có evidence; release là quyết định riêng của người dùng.
+7. T010 được ưu tiên tiếp theo sau deferral. T008/T017/T020 được defer theo quyết định người dùng ngày 2026-12-14, cho phép noninteractive implementation tiếp tục nhưng không được đánh dấu PASS; mọi gate bị defer phải được hoàn tất trước release.
 
 ## Parallel Opportunities
 

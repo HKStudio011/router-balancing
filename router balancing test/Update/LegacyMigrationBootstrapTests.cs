@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using RouterBalancing.LegacyMigrationBootstrap;
+using RouterBalancing.SocketOwner.Generations;
 
 namespace router_balancing_test.Update;
 
@@ -146,6 +147,106 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Empty(runner.RunCommands);
         var start = Assert.Single(runner.StartCommands);
         Assert.Equal(Path.Combine(generation, "App", "router-balancing.exe"), start.FileName);
+    }
+
+    [Fact]
+    public async Task StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop()
+    {
+        var installRoot = Directory.CreateDirectory(Path.Combine(_root, "install")).FullName;
+        var rootEntry = Path.Combine(installRoot, "router-balancing.exe");
+        var rootEntryBytes = new byte[] { 0x4d, 0x5a, 0x01 };
+        File.WriteAllBytes(rootEntry, rootEntryBytes);
+        var rootApp = Path.Combine(installRoot, "App", "router-balancing.exe");
+        Directory.CreateDirectory(Path.Combine(installRoot, "App"));
+        Directory.CreateDirectory(Path.Combine(installRoot, "Owner"));
+        Directory.CreateDirectory(Path.Combine(installRoot, "Keeper"));
+        File.WriteAllText(rootApp, "root-app");
+        File.WriteAllText(Path.Combine(installRoot, "Owner", "RouterBalancing.SocketOwner.exe"), "root-owner");
+        File.WriteAllText(Path.Combine(installRoot, "Keeper", "RouterBalancing.Keeper.exe"), "root-keeper");
+        foreach (var relative in new[]
+        {
+            "App/hostfxr.dll", "App/router-balancing.runtimeconfig.json",
+            "Keeper/hostfxr.dll", "Keeper/RouterBalancing.Keeper.runtimeconfig.json",
+            "router-balancing.runtimeconfig.json", "hostfxr.dll",
+        })
+        {
+            File.WriteAllText(Path.Combine(installRoot, relative), relative);
+        }
+        var generations = Path.Combine(installRoot, "Generations");
+        var nested = Path.Combine(generations, "1.13.5-legacy");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), JsonSerializer.Serialize(new
+        {
+            ownerExecutablePath = Path.Combine(nested, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = nested,
+        }));
+        Directory.CreateDirectory(Path.Combine(_state, "runtime"));
+        File.WriteAllText(Path.Combine(_state, "runtime", "owner-epoch"), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(Path.Combine(installRoot, "LegacyMigration"));
+        Directory.CreateDirectory(Path.Combine(installRoot, "LegacyBackup"));
+        File.WriteAllText(Path.Combine(installRoot, "LegacyMigration", "metadata.json"), "{}");
+        foreach (var relative in new[]
+        {
+            "legacy-migration.json", "router-balancing-launcher.cmd", "start-current-generation.ps1",
+            "LegacyRecovery.ps1", "LegacyRecovery.cmd",
+        })
+        {
+            File.WriteAllText(Path.Combine(installRoot, relative), relative);
+        }
+        var persistentDatabase = Path.Combine(_state, "router-balancing.db");
+        File.WriteAllText(persistentDatabase, "user-database");
+
+        // T010 spike: cleanup chỉ chạy sau khi nested processes đã dừng; persistent data không thuộc runtime cleanup.
+        File.Delete(Path.Combine(_state, "owner-launch.json"));
+        Directory.Delete(Path.Combine(_state, "runtime"), recursive: true);
+        Directory.Delete(generations, recursive: true);
+        Directory.Delete(Path.Combine(installRoot, "LegacyMigration"), recursive: true);
+        Directory.Delete(Path.Combine(installRoot, "LegacyBackup"), recursive: true);
+        foreach (var relative in new[]
+        {
+            "legacy-migration.json", "router-balancing-launcher.cmd", "start-current-generation.ps1",
+            "LegacyRecovery.ps1", "LegacyRecovery.cmd",
+        })
+        {
+            File.Delete(Path.Combine(installRoot, relative));
+        }
+        var stableFiles = Directory.EnumerateFiles(installRoot, "*", SearchOption.AllDirectories)
+            .Select(path => new
+            {
+                path = Path.GetRelativePath(installRoot, path).Replace('\\', '/'),
+                sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant(),
+            }).ToArray();
+        File.WriteAllText(Path.Combine(installRoot, "bundle.json"), JsonSerializer.Serialize(new
+        {
+            releaseId = "1.13.5",
+            runtimeIdentifier = "win-x64",
+            protocolMajor = 1,
+            protocolMinorMinimum = 0,
+            protocolMinorMaximum = 0,
+            appEntryPoint = "App/router-balancing.exe",
+            keeperEntryPoint = "Keeper/RouterBalancing.Keeper.exe",
+            files = stableFiles,
+        }));
+        var validated = GenerationPackageInspector.ValidateCurrentPayload(installRoot);
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(installRoot, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var firstExit = await orchestrator.RunAsync(CancellationToken.None);
+        var secondExit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal("1.13.5", validated.ReleaseId);
+        Assert.Equal(0, firstExit);
+        Assert.Equal(0, secondExit);
+        Assert.Empty(runner.RunCommands);
+        Assert.Equal(2, runner.StartCommands.Count);
+        Assert.All(runner.StartCommands, start => Assert.Equal(rootApp, start.FileName));
+        Assert.Equal(rootEntryBytes, File.ReadAllBytes(rootEntry));
+        Assert.Equal("user-database", File.ReadAllText(persistentDatabase));
+        Assert.False(Directory.Exists(generations));
+        Assert.False(Directory.Exists(Path.Combine(installRoot, "LegacyMigration")));
+        Assert.False(Directory.Exists(Path.Combine(installRoot, "LegacyBackup")));
+        GenerationPackageInspector.ValidateCurrentPayload(installRoot);
     }
 
     [Fact]
