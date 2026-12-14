@@ -1,4 +1,9 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Handoff;
 
 namespace RouterBalancing.SocketOwner.Generations;
@@ -9,14 +14,70 @@ public sealed class GenerationUpdateService(
     GenerationHandoffCoordinator coordinator,
     GenerationProcessRegistry processes,
     Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
-    int publicPort = 5280)
+    int publicPort = 5280,
+    string? currentPayloadRoot = null)
 {
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
+    };
     private readonly SemaphoreSlim _prepareGate = new(1, 1);
     private Task _completion = Task.CompletedTask;
     private readonly int _publicPort = publicPort;
+    private readonly string _currentPayloadRoot = currentPayloadRoot ?? ResolveCurrentPayloadRoot();
 
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
     public Task Completion => _completion;
+
+    /// <summary>Validate Keeper-only manifest rồi dùng full Owner-controlled handoff hiện có.</summary>
+    public async Task PrepareKeeperOnlyAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(request);
+        var actions = ComponentUpdatePlanner.Build(manifest).Actions;
+        if (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
+            || actions[0].Component != ComponentKind.Keeper)
+            throw new InvalidDataException("Only a Keeper-only plan is accepted.");
+        if (request.ReleaseId != manifest.ReleaseId)
+            throw new InvalidDataException("Handoff release does not match the component manifest.");
+        foreach (var kind in Enum.GetValues<ComponentKind>())
+        {
+            if (manifest.Components.Count(component => component.Kind == kind) != 1)
+                throw new InvalidDataException("Every component must have exactly one manifest entry.");
+        }
+        ValidateDiskManifest(request.FinalDirectory, manifest);
+        var bundle = GenerationBundleManifestLoader.LoadAndValidate(
+            request.FinalDirectory, request.ReleaseId, "win-x64");
+        var current = GenerationBundleManifestLoader.LoadAndValidate(
+            _currentPayloadRoot, ReadReleaseId(_currentPayloadRoot), "win-x64");
+        foreach (var component in manifest.Components)
+        {
+            var prefix = ComponentPrefix(component.Kind);
+            var bundleFiles = bundle.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            if (!SameFiles(component.Files, bundleFiles))
+                throw new InvalidDataException($"Component files do not match the bundle: {component.Kind}.");
+            if (!component.Changed)
+            {
+                if (component.Files.Count == 0)
+                    throw new InvalidDataException($"Unchanged component has no evidence: {component.Kind}.");
+                var currentFiles = current.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                if (!SameFiles(component.Files, currentFiles))
+                    throw new InvalidDataException($"Unchanged component file set differs from current payload: {component.Kind}.");
+                foreach (var file in component.Files)
+                {
+                    var currentPath = GenerationBundleManifestLoader.SafePayloadPath(_currentPayloadRoot, file.Path);
+                    if (!File.Exists(currentPath) || !HashFile(currentPath).Equals(file.Sha256,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException($"Unchanged component differs from current payload: {component.Kind}.");
+                    }
+                }
+            }
+        }
+        await PrepareAsync(request, cancellationToken);
+    }
 
     /// <summary>Revalidate, launch new Keeper rồi bắt đầu handoff; updater không activate trực tiếp.</summary>
     public async Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default)
@@ -60,6 +121,93 @@ public sealed class GenerationUpdateService(
         {
             _prepareGate.Release();
             throw;
+        }
+    }
+
+    private static string ResolveCurrentPayloadRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        return directory.Name.Equals("Owner", StringComparison.OrdinalIgnoreCase) && directory.Parent is not null
+            ? directory.Parent.FullName
+            : directory.FullName;
+    }
+
+    private static string ReadReleaseId(string root)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
+        return document.RootElement.GetProperty("releaseId").GetString()
+            ?? throw new InvalidDataException("Current bundle has no release identity.");
+    }
+
+    private static string ComponentPrefix(ComponentKind kind) => kind switch
+    {
+        ComponentKind.App => "App/",
+        ComponentKind.Owner => "Owner/",
+        ComponentKind.Keeper => "Keeper/",
+        _ => throw new InvalidDataException("Unknown component kind."),
+    };
+
+    private static string HashFile(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private static bool SameFiles(IEnumerable<ComponentFile> expected,
+        IEnumerable<GenerationBundleFile> actual)
+    {
+        var expectedArray = expected.ToArray();
+        var actualArray = actual.ToArray();
+        if (expectedArray.Length != actualArray.Length
+            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
+            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
+            return false;
+        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
+            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool SameFiles(IEnumerable<ComponentFile> expected,
+        IEnumerable<ComponentFile> actual)
+    {
+        var expectedArray = expected.ToArray();
+        var actualArray = actual.ToArray();
+        if (expectedArray.Length != actualArray.Length
+            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
+            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
+            return false;
+        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
+            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void ValidateDiskManifest(string candidateDirectory, ComponentUpdateManifest planned)
+    {
+        ComponentUpdateManifest? disk;
+        try
+        {
+            disk = JsonSerializer.Deserialize<ComponentUpdateManifest>(File.ReadAllText(
+                Path.Combine(candidateDirectory, "component-manifest.json")), ManifestJsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Candidate component manifest is invalid.", ex);
+        }
+        if (disk is null || disk.ReleaseId != planned.ReleaseId
+            || disk.ProtocolMajor != planned.ProtocolMajor
+            || disk.ProtocolMinorMinimum != planned.ProtocolMinorMinimum
+            || disk.ProtocolMinorMaximum != planned.ProtocolMinorMaximum
+            || disk.Components.Count != planned.Components.Count)
+        {
+            throw new InvalidDataException("Candidate component manifest does not match the plan.");
+        }
+        foreach (var expected in planned.Components)
+        {
+            var matching = disk.Components.Where(component => component.Kind == expected.Kind).ToArray();
+            if (matching.Length != 1) throw new InvalidDataException("Candidate component identities are invalid.");
+            var actual = matching[0];
+            if (actual.Changed != expected.Changed || actual.Version != expected.Version
+                || !SameFiles(expected.Files, actual.Files))
+            {
+                throw new InvalidDataException("Candidate component manifest does not match the plan.");
+            }
         }
     }
 

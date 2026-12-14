@@ -78,33 +78,50 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
 
     internal async Task StartAsync()
     {
-        using (var db = _db.CreateFactory().CreateDbContext())
-        {
-            db.Providers.Add(new Provider
-            {
-                Name = "handoff-provider",
-                BaseUrl = "https://api.openai.com",
-                Type = ProviderType.OpenAI,
-                MaxConcurrent = 1,
-                Models = { new Model { ModelId = "m1", Enabled = true } },
-                Accounts =
-                {
-                    new ProviderAccount
-                    {
-                        Name = "a1",
-                        Enabled = true,
-                        ApiKeyEncrypted = _protector.Protect("sk-live"),
-                    },
-                },
-            });
-            db.SaveChanges();
-        }
-
+        await SeedProviderAsync();
         _apps.Add(await StartKeeperAsync(OldPipe, OldUpstream));
         await Registry.RegisterAsync(OldGenerationId, OldPipe);
         _apps.Add(await StartKeeperAsync(NewPipe, NewUpstream));
         await Coordinator.PrepareAsync(OldGenerationId, NewGenerationId, NewPipe);
+        await StartPublicOwnerAsync();
+    }
 
+    /// <summary>Start chỉ old generation để test package entry point điều phối handoff thật.</summary>
+    internal async Task StartOldOnlyAsync()
+    {
+        await SeedProviderAsync();
+        _apps.Add(await StartKeeperAsync(OldPipe, OldUpstream));
+        await Registry.RegisterAsync(OldGenerationId, OldPipe);
+        await StartPublicOwnerAsync();
+    }
+
+    internal string DataDirectory => Path.GetDirectoryName(_db.DbPath)!;
+
+    private async Task SeedProviderAsync()
+    {
+        using var db = _db.CreateFactory().CreateDbContext();
+        db.Providers.Add(new Provider
+        {
+            Name = "handoff-provider",
+            BaseUrl = "https://api.openai.com",
+            Type = ProviderType.OpenAI,
+            MaxConcurrent = 1,
+            Models = { new Model { ModelId = "m1", Enabled = true } },
+            Accounts =
+            {
+                new ProviderAccount
+                {
+                    Name = "a1",
+                    Enabled = true,
+                    ApiKeyEncrypted = _protector.Protect("sk-live"),
+                },
+            },
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task StartPublicOwnerAsync()
+    {
         var ownerBuilder = WebApplication.CreateSlimBuilder();
         ownerBuilder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(FreePort(),
             listen => listen.Protocols = _useHttp2 ? HttpProtocols.Http2 : HttpProtocols.Http1AndHttp2));
