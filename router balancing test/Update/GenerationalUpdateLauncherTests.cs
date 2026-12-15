@@ -15,6 +15,39 @@ public sealed class GenerationalUpdateLauncherTests
 
         await Assert.ThrowsAsync<TimeoutException>(() =>
             GenerationalUpdateLauncher.WaitForCommitAsync(owner, TimeSpan.FromMilliseconds(50)));
+        Assert.Equal(1, owner.CancelCalls);
+    }
+
+    [Fact]
+    public async Task WaitForCommitAsync_CancelNotAccepted_ReportsConfirmationFailure()
+    {
+        var owner = new PendingOwner(cancelAccepted: false);
+
+        var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+            GenerationalUpdateLauncher.WaitForCommitAsync(owner, TimeSpan.FromMilliseconds(50)));
+
+        Assert.Contains("not accepted", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task WaitForCommitAsync_RollbackFailure_ReportsRecoveryRequired()
+    {
+        var owner = new PendingOwner(stateAfterCancel: "RecoveryRequired");
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            GenerationalUpdateLauncher.WaitForCommitAsync(owner, TimeSpan.FromMilliseconds(50)));
+
+        Assert.Contains("RecoveryRequired", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WaitForCommitAsync_CommittedDuringCancellation_ReturnsCommittedSnapshot()
+    {
+        var owner = new PendingOwner(stateAfterCancel: "Committed");
+
+        var snapshot = await GenerationalUpdateLauncher.WaitForCommitAsync(owner, TimeSpan.FromMilliseconds(50));
+
+        Assert.Equal("Committed", snapshot.State);
     }
 
     [Fact]
@@ -46,13 +79,21 @@ public sealed class GenerationalUpdateLauncherTests
         Assert.True(process.HasExited);
     }
 
-    private sealed class PendingOwner(bool hangHandoff = false) : IOwnerHandoffClient
+    private sealed class PendingOwner(bool hangHandoff = false, bool cancelAccepted = true,
+        string stateAfterCancel = "Aborted") : IOwnerHandoffClient
     {
         public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new GenerationStatus());
+        public int CancelCalls { get; private set; }
         public Task<HandoffSnapshot> GetHandoffAsync(CancellationToken cancellationToken = default) => hangHandoff
+            && CancelCalls == 0
             ? new TaskCompletionSource<HandoffSnapshot>().Task
-            : Task.FromResult(new HandoffSnapshot { State = "Preparing" });
+            : Task.FromResult(new HandoffSnapshot { State = CancelCalls == 0 ? "Preparing" : stateAfterCancel });
+        public Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default)
+        {
+            CancelCalls++;
+            return Task.FromResult(new Acknowledgement { Accepted = cancelAccepted });
+        }
         public Task RegisterAsync(Guid generationId, string pipeName) => Task.CompletedTask;
         public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new QueuedList());

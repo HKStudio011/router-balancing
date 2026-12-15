@@ -465,6 +465,101 @@ public sealed class HandoffRollbackTests
         Assert.Equal(HandoffLifecycleState.Aborted, fixture.Coordinator.Current!.State);
     }
 
+    [Fact]
+    public async Task CutoverCancellation_WithHoldingRequest_CompletesOnOldGeneration()
+    {
+        var oldUpstream = new GatedUpstream();
+        var newUpstream = new GatedUpstream();
+        await using var fixture = new Processes.HandoffProcessFixture(oldUpstream, newUpstream);
+        await fixture.StartAsync();
+        using var oldAdmission = fixture.Registry.Admit(0);
+        using var cancellation = new CancellationTokenSource();
+        var cutover = fixture.Coordinator.CutoverAsync(cancellation.Token);
+        for (var attempt = 0; attempt < 100 && fixture.Registry.Ingress.Id != fixture.NewGenerationId; attempt++)
+            await Task.Delay(10);
+        Assert.Equal(fixture.NewGenerationId, fixture.Registry.Ingress.Id);
+        using var response = await fixture.StreamClient.SendAsync(new HttpRequestMessage(HttpMethod.Post,
+            "/v1/chat/completions")
+        {
+            Content = new StringContent("{\"model\":\"m1\",\"messages\":[{\"role\":\"user\"}],\"stream\":true}",
+                System.Text.Encoding.UTF8, "application/json"),
+        }, HttpCompletionOption.ResponseHeadersRead).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cutover.WaitAsync(TimeSpan.FromSeconds(2)));
+        await fixture.Coordinator.RollbackAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        oldAdmission.Dispose();
+        oldUpstream.Release();
+        var body = await response.Content.ReadAsStringAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Contains("{\"x\":1}", body);
+        Assert.Equal(1, oldUpstream.Calls);
+        Assert.Equal(0, newUpstream.Calls);
+        Assert.Equal(fixture.OldGenerationId, fixture.Registry.Current.Id);
+        Assert.Equal(fixture.OldGenerationId, fixture.Registry.Ingress.Id);
+    }
+
+    [Fact]
+    public async Task RollbackSnapshot_WhenWriterHeld_WaitsForCleanup()
+    {
+        await using var fixture = new Processes.HandoffProcessFixture(new GatedUpstream(), new GatedUpstream());
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        using var newAdmission = fixture.Registry.Admit(0);
+        Assert.Equal(fixture.NewGenerationId, newAdmission.Generation.Id);
+        newAdmission.MarkSubmissionCompleted();
+        await fixture.Coordinator.RollbackAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        using var processes = new GenerationProcessRegistry();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes);
+
+        var snapshot = updates.WaitForRollbackCleanupIfAbortedAsync(
+            fixture.Coordinator.Current!.HandoffId, fixture.NewGenerationId);
+        await Task.Delay(50);
+        Assert.False(snapshot.IsCompleted);
+        newAdmission.Dispose();
+        await Task.Delay(100);
+        await snapshot;
+        Assert.False(fixture.Registry.Contains(fixture.NewGenerationId));
+    }
+
+    [Fact]
+    public async Task RollbackSnapshot_OlderHandoff_DoesNotRetireNewerCandidate()
+    {
+        await using var fixture = new Processes.HandoffProcessFixture(new GatedUpstream(), new GatedUpstream());
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        await fixture.Coordinator.RollbackAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var handoffA = fixture.Coordinator.Current!;
+        var nextGeneration = Guid.NewGuid();
+        var nextPipe = Guid.NewGuid().ToString("N");
+        await fixture.StartAdditionalKeeperAsync(nextPipe, new GatedUpstream());
+        await fixture.Coordinator.PrepareAsync(fixture.OldGenerationId, nextGeneration, nextPipe);
+        var directory = Directory.CreateTempSubdirectory("rb-old-snapshot-");
+        using var processes = new GenerationProcessRegistry();
+        var launch = GenerationProcessSupervisor.CreateLaunch(nextGeneration, directory.FullName);
+        launch.StartInfo.FileName = "pwsh";
+        launch.StartInfo.ArgumentList.Clear();
+        launch.StartInfo.ArgumentList.Add("-NoProfile");
+        launch.StartInfo.ArgumentList.Add("-Command");
+        launch.StartInfo.ArgumentList.Add("while ($true) { Start-Sleep -Seconds 1 }");
+        var running = await GenerationProcessSupervisor.StartAsync(launch);
+        processes.Register(running);
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes);
+        try
+        {
+            await updates.WaitForRollbackCleanupIfAbortedAsync(handoffA.HandoffId, handoffA.NewGenerationId);
+
+            Assert.True(processes.Contains(nextGeneration, running.ProcessId, running.StartedUtcTicks));
+            using var process = Process.GetProcessById(running.ProcessId);
+            Assert.False(process.HasExited);
+        }
+        finally
+        {
+            await processes.RetireAllAsync();
+            if (Directory.Exists(directory.FullName)) Directory.Delete(directory.FullName, recursive: true);
+        }
+    }
+
     private sealed class CancelDuringWithdrawalQueue : IRequestQueue
     {
         private readonly RequestQueue _inner = new();

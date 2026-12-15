@@ -97,6 +97,9 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
 
     internal string DataDirectory => Path.GetDirectoryName(_db.DbPath)!;
 
+    internal async Task StartAdditionalKeeperAsync(string pipe, IUpstreamClient upstream) =>
+        _apps.Add(await StartKeeperAsync(pipe, upstream));
+
     private async Task SeedProviderAsync()
     {
         using var db = _db.CreateFactory().CreateDbContext();

@@ -63,6 +63,11 @@ public sealed class OwnerControlGrpcClient : IOwnerControlClient, IOwnerHandoffC
     public Task<Acknowledgement> PrepareHandoffAsync(PrepareHandoffRequest request) =>
         _client.PrepareHandoffAsync(request).ResponseAsync;
 
+    /// <summary>Yêu cầu controlled rollback trước activation; không cancel process Owner.</summary>
+    public Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default) =>
+        NormalizeCancellationAsync(_client.CancelHandoffAsync(new Google.Protobuf.WellKnownTypes.Empty(),
+            cancellationToken: cancellationToken).ResponseAsync, cancellationToken);
+
     /// <summary>Drain Owner và lấy reconnect metadata cho Owner-only update.</summary>
     public async Task<GenerationBootstrap> PrepareOwnerUpdateAsync(CancellationToken cancellationToken = default)
     {

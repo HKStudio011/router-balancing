@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using RouterBalancing.SocketOwner.Generations;
 using router_balancing.Platforms.Windows;
 
@@ -89,6 +90,106 @@ public sealed class GenerationLifetimeTests
             errors.Dispose();
             if (Directory.Exists(directory.FullName)) DeleteDirectoryWithRetry(directory.FullName);
         }
+    }
+
+    [Fact]
+    public async Task RetireAsync_ConcurrentCallers_WaitForSameProcessStop()
+    {
+        var directory = Directory.CreateTempSubdirectory("rb-lifetime-concurrent-");
+        GenerationProcessHandle? running = null;
+        try
+        {
+            var launch = GenerationProcessSupervisor.CreateLaunch(Guid.NewGuid(), directory.FullName);
+            launch.StartInfo.FileName = "pwsh";
+            launch.StartInfo.ArgumentList.Clear();
+            launch.StartInfo.ArgumentList.Add("-NoProfile");
+            launch.StartInfo.ArgumentList.Add("-Command");
+            launch.StartInfo.ArgumentList.Add("while ($true) { Start-Sleep -Seconds 1 }");
+            using var registry = new GenerationProcessRegistry();
+            running = await GenerationProcessSupervisor.StartAsync(launch);
+            registry.Register(running);
+
+            var first = registry.RetireAsync(running.GenerationId, TimeSpan.FromMilliseconds(300));
+            var second = registry.RetireAsync(running.GenerationId, TimeSpan.FromMilliseconds(300));
+            await Task.Delay(50);
+
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
+        }
+        finally
+        {
+            if (running is not null)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(running.ProcessId);
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                }
+                catch (ArgumentException) { }
+            }
+            if (Directory.Exists(directory.FullName)) DeleteDirectoryWithRetry(directory.FullName);
+        }
+    }
+
+    [Fact]
+    public async Task RetireAllAsync_ConcurrentRetirement_WaitsForSameProcessStop()
+    {
+        var directory = Directory.CreateTempSubdirectory("rb-lifetime-retire-all-");
+        GenerationProcessHandle? running = null;
+        try
+        {
+            var launch = GenerationProcessSupervisor.CreateLaunch(Guid.NewGuid(), directory.FullName);
+            launch.StartInfo.FileName = "pwsh";
+            launch.StartInfo.ArgumentList.Clear();
+            launch.StartInfo.ArgumentList.Add("-NoProfile");
+            launch.StartInfo.ArgumentList.Add("-Command");
+            launch.StartInfo.ArgumentList.Add("while ($true) { Start-Sleep -Seconds 1 }");
+            using var registry = new GenerationProcessRegistry();
+            running = await GenerationProcessSupervisor.StartAsync(launch);
+            registry.Register(running);
+
+            var retirement = registry.RetireAsync(running.GenerationId, TimeSpan.FromMilliseconds(300));
+            var retireAll = registry.RetireAllAsync();
+            await Task.Delay(50);
+
+            Assert.False(retirement.IsCompleted);
+            Assert.False(retireAll.IsCompleted);
+            await Task.WhenAll(retirement, retireAll).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(await WaitForExitByPidAsync(running.ProcessId));
+        }
+        finally
+        {
+            if (running is not null)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(running.ProcessId);
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                }
+                catch (ArgumentException) { }
+            }
+            if (Directory.Exists(directory.FullName)) DeleteDirectoryWithRetry(directory.FullName);
+        }
+    }
+
+    [Fact]
+    public async Task RetireAsync_Failure_RemainsVisibleToLaterCallers()
+    {
+        using var registry = new GenerationProcessRegistry();
+        var generationId = Guid.NewGuid();
+        var current = Process.GetCurrentProcess();
+        var handle = (GenerationProcessHandle)Activator.CreateInstance(typeof(GenerationProcessHandle),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, [generationId, current], null)!;
+        current.Dispose();
+        registry.Register(handle);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            registry.RetireAsync(generationId, TimeSpan.FromMilliseconds(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            registry.RetireAsync(generationId, TimeSpan.FromMilliseconds(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => registry.RetireAllAsync());
     }
 
     [Fact]

@@ -97,7 +97,40 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
-            throw new TimeoutException("Handoff did not commit before the deadline.");
+            try
+            {
+                var acknowledgement = await owner.CancelHandoffAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                return await WaitForCancellationOutcomeAsync(owner, acknowledgement.Accepted);
+            }
+            catch (Exception ex) when (ex is not TimeoutException && ex is not InvalidOperationException)
+            {
+                throw new TimeoutException("Handoff timed out and cancellation could not be confirmed.", ex);
+            }
+        }
+    }
+
+    private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCancellationOutcomeAsync(
+        IOwnerHandoffClient owner, bool accepted)
+    {
+        using var confirmation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (true)
+            {
+                var snapshot = await owner.GetHandoffAsync(confirmation.Token).WaitAsync(confirmation.Token);
+                if (snapshot.State == "Committed") return snapshot;
+                if (!accepted) throw new TimeoutException("Handoff cancellation was not accepted by Owner.");
+                if (snapshot.State == "Aborted")
+                    throw new TimeoutException("Handoff did not commit before the deadline and was rolled back.");
+                if (snapshot.State is "Faulted" or "RecoveryRequired")
+                    throw new InvalidOperationException($"Handoff rollback failed: {snapshot.State} {snapshot.FailureReason}");
+                await Task.Delay(50, confirmation.Token);
+            }
+        }
+        catch (OperationCanceledException) when (confirmation.IsCancellationRequested)
+        {
+            throw new TimeoutException("Handoff rollback could not be confirmed before the confirmation deadline.");
         }
     }
 

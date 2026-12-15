@@ -142,6 +142,7 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 
 - Implement manifest planner/executor cho App-only: backend/PIDs/socket giữ nguyên.
 - Keeper-only: reuse `GenerationUpdateService`/handoff, candidate rollback trước commit và dataset drain trước retire.
+- **T026 cancellation protocol:** handoff có Owner-owned timeout (mặc định 2 phút) và authenticated `CancelHandoff` cho Updater. Hai tín hiệu chỉ đi vào controlled rollback trước activation; committed handoff không cancel ngược. Cancellation được truyền qua pre-commit RPC và kiểm tra ngay trước `CommitActivation`. Đánh dấu ingress cutover ngay sau khi đổi registry ingress để mọi failure sau đó đều withdraw Holding requests. Launcher timeout phải báo cancel cho Owner và confirm terminal `Aborted`/failure thay vì chỉ nhận ACK; remote `Aborted` snapshot được đọc trước và chỉ được trả sau writer detach + candidate retirement đúng `handoffId`/generation trong snapshot; mọi retirement caller await cùng per-generation stop/dispose task, `RetireAllAsync` cover cả in-flight/failed tasks và faulted task được giữ làm terminal error. Snapshot fallback vẫn giữ generation IDs sau unregistration. Owner timeout tự rollback kể cả khi launcher biến mất.
 - Component-scoped copy/delete/cleanup và previous-release recovery.
 - **Gate:** App-only và Keeper-only success/failure matrix đạt; component ngoài manifest không bị ảnh hưởng.
 

@@ -18,6 +18,7 @@ service OwnerControlService {
   rpc InvalidateConfiguration(routerbalancing.keeper.v1.ConfigurationRevision) returns (routerbalancing.keeper.v1.Acknowledgement);
   rpc WatchEvents(routerbalancing.keeper.v1.EventsRequest) returns (stream routerbalancing.keeper.v1.KeeperEvent);
   rpc PrepareHandoff(PrepareHandoffRequest) returns (routerbalancing.keeper.v1.Acknowledgement);
+  rpc CancelHandoff(google.protobuf.Empty) returns (routerbalancing.keeper.v1.Acknowledgement);
   rpc BeginOwnerUpdate(google.protobuf.Empty) returns (GetOwnerReconnectResponse);
   rpc ResumeOwnerUpdate(google.protobuf.Empty) returns (routerbalancing.keeper.v1.Acknowledgement);
   rpc Shutdown(routerbalancing.keeper.v1.HandoffCommand) returns (routerbalancing.keeper.v1.Acknowledgement);

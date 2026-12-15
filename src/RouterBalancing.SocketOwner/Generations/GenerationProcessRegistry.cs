@@ -64,6 +64,7 @@ public sealed class GenerationProcessRegistry : IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<Guid, GenerationProcessHandle> _processes = [];
+    private readonly Dictionary<Guid, Task> _retirements = [];
 
     /// <summary>Đăng ký một process cho generation duy nhất.</summary>
     public void Register(GenerationProcessHandle process)
@@ -84,14 +85,34 @@ public sealed class GenerationProcessRegistry : IDisposable
                 && process.ProcessId == processId && process.StartedUtcTicks == startedUtcTicks;
     }
 
-    /// <summary>Retire đúng process identity/start-time đã đăng ký.</summary>
-    public async Task RetireAsync(Guid generationId, TimeSpan? gracefulTimeout = null)
+    /// <summary>Retire đúng process identity/start-time; mọi caller await cùng stop/dispose task.</summary>
+    public Task RetireAsync(Guid generationId, TimeSpan? gracefulTimeout = null)
     {
-        GenerationProcessHandle? process;
         lock (_sync)
         {
-            _processes.Remove(generationId, out process);
+            if (_retirements.TryGetValue(generationId, out var existing)) return existing;
+            _processes.Remove(generationId, out var process);
+            var retirement = RetireCoreAsync(process, gracefulTimeout);
+            _retirements.Add(generationId, retirement);
+            return AwaitRetirementAsync(generationId, retirement);
         }
+    }
+
+    private async Task AwaitRetirementAsync(Guid generationId, Task retirement)
+    {
+        await retirement;
+        lock (_sync)
+        {
+            if (_retirements.TryGetValue(generationId, out var current)
+                && ReferenceEquals(current, retirement))
+            {
+                _retirements.Remove(generationId);
+            }
+        }
+    }
+
+    private static async Task RetireCoreAsync(GenerationProcessHandle? process, TimeSpan? gracefulTimeout)
+    {
         if (process is not null)
         {
             try { await process.StopIfIdentityMatchesAsync(gracefulTimeout); }
@@ -103,7 +124,7 @@ public sealed class GenerationProcessRegistry : IDisposable
     public async Task RetireAllAsync(TimeSpan? gracefulTimeout = null)
     {
         Guid[] generationIds;
-        lock (_sync) generationIds = _processes.Keys.ToArray();
+        lock (_sync) generationIds = _processes.Keys.Concat(_retirements.Keys).Distinct().ToArray();
         foreach (var generationId in generationIds)
             await RetireAsync(generationId, gracefulTimeout);
     }

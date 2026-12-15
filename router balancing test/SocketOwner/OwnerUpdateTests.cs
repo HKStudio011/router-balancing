@@ -26,6 +26,25 @@ public sealed class OwnerUpdateTests
     }
 
     [Fact]
+    public async Task PrepareOwnerUpdateAsync_CancellationDuringDrain_ResumesSameGenerationWithoutDroppingLease()
+    {
+        await using var fixture = new Processes.HandoffProcessFixture(
+            new Keeper.GatedUpstream(), new Keeper.GatedUpstream());
+        await fixture.StartAsync();
+        var control = new OwnerControlService(fixture.Registry);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var admission = fixture.Registry.Admit(0);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            control.PrepareOwnerUpdateAsync(cancellation.Token));
+
+        admission.Dispose();
+        using var nextAdmission = fixture.Registry.Admit(0);
+        Assert.Equal(fixture.OldGenerationId, nextAdmission.Generation.Id);
+        Assert.Same(fixture.Registry.Current, nextAdmission.Generation);
+    }
+
+    [Fact]
     public async Task PrepareOwnerUpdateAsync_WaitsForPublicWriterLease()
     {
         await using var fixture = new Processes.HandoffProcessFixture(

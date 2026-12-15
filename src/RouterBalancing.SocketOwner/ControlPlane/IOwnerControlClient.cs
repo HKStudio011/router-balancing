@@ -23,4 +23,5 @@ public interface IOwnerHandoffClient
 {
     Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> GetHandoffAsync(
         CancellationToken cancellationToken = default);
+    Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default);
 }

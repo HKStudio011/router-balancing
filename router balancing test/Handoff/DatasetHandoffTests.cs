@@ -81,6 +81,27 @@ public sealed class DatasetHandoffTests
     }
 
     [Fact]
+    public async Task Activate_CancellationDuringDatasetDrain_DoesNotCommit()
+    {
+        await using var fixture = new Processes.HandoffProcessFixture(
+            new GatedUpstream(validChatResponse: true), new GatedUpstream(validChatResponse: true),
+            datasetSink: new HangingDrainSink());
+        await fixture.StartAsync();
+        await fixture.Coordinator.CutoverAsync();
+        using var cancellation = new CancellationTokenSource();
+        var activation = fixture.Coordinator.ActivateAsync(cancellation.Token);
+        await WaitUntilAsync(() => fixture.Coordinator.Current!.State == HandoffLifecycleState.Activating);
+
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            activation.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        Assert.Null(fixture.Coordinator.Current!.ActivationCommittedAt);
+        Assert.NotEqual(HandoffLifecycleState.Committed, fixture.Coordinator.Current.State);
+        Assert.Equal(0, fixture.NewUpstream.Calls);
+    }
+
+    [Fact]
     public async Task Activate_DatasetDrainBeforeNewWriter_PreservesBothRecordsWithoutSharingFailure()
     {
         var oldUpstream = new GatedUpstream(validChatResponse: true);

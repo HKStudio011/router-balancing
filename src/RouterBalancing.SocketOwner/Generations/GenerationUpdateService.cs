@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Handoff;
@@ -15,7 +16,8 @@ public sealed class GenerationUpdateService(
     GenerationProcessRegistry processes,
     Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
     int publicPort = 5280,
-    string? currentPayloadRoot = null)
+    string? currentPayloadRoot = null,
+    TimeSpan? handoffTimeout = null)
 {
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
@@ -26,6 +28,9 @@ public sealed class GenerationUpdateService(
     private Task _completion = Task.CompletedTask;
     private readonly int _publicPort = publicPort;
     private readonly string _currentPayloadRoot = currentPayloadRoot ?? ResolveCurrentPayloadRoot();
+    private readonly TimeSpan _handoffTimeout = handoffTimeout ?? TimeSpan.FromMinutes(2);
+    private readonly object _handoffSync = new();
+    private CancellationTokenSource? _handoffCancellation;
 
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
     public Task Completion => _completion;
@@ -36,6 +41,25 @@ public sealed class GenerationUpdateService(
         await Completion.WaitAsync(cancellationToken);
         if (coordinator.Current?.State is not HandoffLifecycleState.Committed)
             throw new InvalidOperationException("Keeper handoff did not reach committed readiness.");
+    }
+
+    /// <summary>Yêu cầu controlled rollback trước activation; committed handoff không bị hủy ngược.</summary>
+    public Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_handoffSync)
+        {
+            var handoff = coordinator.Current;
+            if (_handoffCancellation is null || handoff is null || handoff.ActivationCommittedAt is not null
+                || handoff.State is HandoffLifecycleState.Committed or HandoffLifecycleState.Aborted
+                or HandoffLifecycleState.RollingBack or HandoffLifecycleState.RecoveryRequired
+                or HandoffLifecycleState.Faulted)
+            {
+                return Task.FromResult(new Acknowledgement { Accepted = false });
+            }
+            _handoffCancellation.Cancel();
+            return Task.FromResult(new Acknowledgement { Accepted = true });
+        }
     }
 
     /// <summary>Ghi launch record stable-root chỉ sau khi final bundle khớp signed candidate.</summary>
@@ -154,8 +178,18 @@ public sealed class GenerationUpdateService(
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
         var handoff = coordinator.Current
             ?? throw new InvalidOperationException("Handoff session was not initialized.");
-        _completion = RunHandoffAsync(oldId, newId, handoff, launchRequest, CancellationToken.None);
-        _ = _completion.ContinueWith(_ => _prepareGate.Release());
+        var handoffCancellation = new CancellationTokenSource();
+        lock (_handoffSync) _handoffCancellation = handoffCancellation;
+        _completion = RunHandoffAsync(oldId, newId, handoff, launchRequest, handoffCancellation.Token);
+        _ = _completion.ContinueWith(_ =>
+        {
+            lock (_handoffSync)
+            {
+                if (ReferenceEquals(_handoffCancellation, handoffCancellation)) _handoffCancellation = null;
+            }
+            handoffCancellation.Dispose();
+            _prepareGate.Release();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         await Task.CompletedTask;
         }
         catch
@@ -295,6 +329,16 @@ public sealed class GenerationUpdateService(
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
     }
 
+    /// <summary>Snapshot Aborted chỉ được đọc sau writer detach và candidate retirement.</summary>
+    public async Task WaitForRollbackCleanupIfAbortedAsync(Guid handoffId, Guid generationId,
+        CancellationToken cancellationToken = default)
+    {
+        if (coordinator.Current?.HandoffId == handoffId)
+            await coordinator.WaitForAbortedCleanupAsync().WaitAsync(cancellationToken);
+        // Prepare handoff mới đã chờ cleanup coordinator cũ; chỉ retire đúng identity từ snapshot.
+        await processes.RetireAsync(generationId).WaitAsync(cancellationToken);
+    }
+
     /// <summary>Chờ withdrawn detach khỏi public streams rồi mới dừng đúng candidate process.</summary>
     public async Task RetireAbortedAsync(Guid generationId)
     {
@@ -306,20 +350,22 @@ public sealed class GenerationUpdateService(
         PrepareHandoffRequest launchRequest,
         CancellationToken cancellationToken)
     {
+        using var deadline = new CancellationTokenSource(_handoffTimeout);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            await coordinator.CutoverAsync();
+            await coordinator.CutoverAsync(operation.Token);
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                operation.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    await coordinator.ActivateAsync();
+                    await coordinator.ActivateAsync(operation.Token);
                     break;
                 }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("quiescence", StringComparison.Ordinal))
                 {
-                    await Task.Delay(50, cancellationToken);
+                    await Task.Delay(50, operation.Token);
                 }
             }
             if (handoff.State != HandoffLifecycleState.Committed)

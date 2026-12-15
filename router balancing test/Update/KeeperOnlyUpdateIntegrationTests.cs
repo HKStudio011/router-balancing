@@ -144,6 +144,60 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
         }
     }
 
+    [Theory(Explicit = true)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KeeperHandoff_CancelOrTimeout_RollsBackAndCompletesOriginalRequest(bool explicitCancel)
+    {
+        using var key = new TestSigningKey();
+        await using var fixture = new Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream());
+        using var processes = new GenerationProcessRegistry();
+        var candidate = await CreateRealCandidateAsync(key);
+        var previous = CaptureEnvironment();
+        try
+        {
+            ConfigureEnvironment(fixture, key);
+            InitializeCandidateDatabase();
+            await fixture.StartOldOnlyAsync();
+            var clientKey = await fixture.CreateClientKeyAsync();
+            var originalResponse = SendAsync(fixture, clientKey);
+            await fixture.OldUpstream.Entered.WaitAsync(TimeSpan.FromSeconds(10));
+            var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
+                currentPayloadRoot: candidate.Current, handoffTimeout: TimeSpan.FromMilliseconds(200));
+            await updates.PrepareKeeperOnlyAsync(candidate.Manifest, candidate.Request, CancellationToken.None);
+
+            if (explicitCancel) await updates.CancelHandoffAsync();
+            await updates.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(HandoffLifecycleState.Aborted, fixture.Coordinator.Current!.State);
+            Assert.Equal(fixture.OldGenerationId, fixture.Registry.Current.Id);
+            Assert.Equal(fixture.OldGenerationId, fixture.Registry.Ingress.Id);
+            Assert.False(IsProcessRunning(candidate.KeeperExecutable));
+            var oldStatus = await fixture.Registry.Current.Control.GetStatusAsync(
+                new RouterBalancing.Contracts.Keeper.V1.StatusRequest
+                {
+                    GenerationId = fixture.OldGenerationId.ToString(),
+                });
+            fixture.OldUpstream.Release();
+            try
+            {
+                Assert.False(string.IsNullOrWhiteSpace(await originalResponse.WaitAsync(TimeSpan.FromSeconds(10))));
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    $"Original response did not complete after rollback: {oldStatus}", ex);
+            }
+        }
+        finally
+        {
+            fixture.OldUpstream.Release();
+            await processes.RetireAllAsync();
+            RestoreEnvironment(previous);
+        }
+    }
+
     private async Task<RealCandidate> CreateRealCandidateAsync(TestSigningKey key)
     {
         var current = CreateLayout("old-keeper");

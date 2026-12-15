@@ -2,6 +2,7 @@ using Grpc.Core;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.SocketOwner.Handoff;
 using OwnerControlGrpc = RouterBalancing.Contracts.Owner.V1.OwnerControlService;
 
 namespace RouterBalancing.SocketOwner.ControlPlane;
@@ -19,6 +20,11 @@ public sealed class OwnerControlGrpcService(
     public override async Task<HandoffSnapshot> GetHandoff(StatusRequest request, ServerCallContext context)
     {
         var snapshot = await control.GetHandoffAsync();
+        if (snapshot.State == HandoffLifecycleState.Aborted)
+        {
+            await updates.WaitForRollbackCleanupIfAbortedAsync(snapshot.HandoffId,
+                Guid.Parse(snapshot.New.GenerationId), context.CancellationToken);
+        }
         return new HandoffSnapshot
         {
             HandoffId = snapshot.HandoffId.ToString(),
@@ -100,6 +106,9 @@ public sealed class OwnerControlGrpcService(
         await updates.StopListenerAsync();
         return new Acknowledgement { Accepted = true };
     }
+
+    public override Task<Acknowledgement> CancelHandoff(Google.Protobuf.WellKnownTypes.Empty request,
+        ServerCallContext context) => updates.CancelHandoffAsync(context.CancellationToken);
 
     public override async Task<Acknowledgement> PrepareHandoff(PrepareHandoffRequest request,
         ServerCallContext context)

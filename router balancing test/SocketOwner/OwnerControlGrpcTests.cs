@@ -55,11 +55,20 @@ public sealed class OwnerControlGrpcTests
                 var updaterStatus = await updater.GetStatusAsync();
                 var error = await Assert.ThrowsAsync<RpcException>(() => ui.PrepareHandoffAsync(
                     new PrepareHandoffRequest()));
+                var cancelError = await Assert.ThrowsAsync<RpcException>(() => ui.CancelHandoffAsync());
+                var updaterCancel = await updater.CancelHandoffAsync();
 
+                Assert.Equal(StatusCode.PermissionDenied, cancelError.StatusCode);
+                Assert.False(updaterCancel.Accepted);
                 Assert.Equal("current", uiStatus.ReleaseId);
                 Assert.True(uiStatus.DispatchAllowed);
                 Assert.True(updaterStatus.DispatchAllowed);
                 Assert.Equal(StatusCode.PermissionDenied, error.StatusCode);
+                await fixture.Coordinator.CutoverAsync();
+                await fixture.Coordinator.RollbackAsync();
+                var aborted = await updater.GetHandoffAsync();
+                Assert.Equal("Aborted", aborted.State);
+                Assert.Equal(fixture.NewGenerationId.ToString(), aborted.New.GenerationId);
             }
         }
         finally
