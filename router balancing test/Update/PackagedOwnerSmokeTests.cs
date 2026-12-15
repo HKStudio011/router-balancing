@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.ControlPlane;
 
 namespace router_balancing_test.Update;
@@ -17,6 +18,14 @@ public sealed class PackagedOwnerSmokeTests
     {
         if (IsElevated())
             Assert.Skip("Packaged updater smoke requires an unelevated process.");
+        await SelfUpdateCore();
+    }
+
+    [Fact(Explicit = true)]
+    public async Task Supervisor_SelfUpdate_UsesIncludedUpdatersAcrossThreeReleases() => await SelfUpdateCore();
+
+    private static async Task SelfUpdateCore()
+    {
         var root = Directory.CreateTempSubdirectory("rb-packaged-owner-");
         var ownerProcess = default(Process);
         try
@@ -32,6 +41,7 @@ public sealed class PackagedOwnerSmokeTests
             await Publish("src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj", owner);
             await Publish("router-balancing/router-balancing.csproj", app,
                 "-f", "net10.0-windows10.0.19041.0", "-p:UseMonoRuntime=false");
+            WriteComponentManifest(release, "smoke-a", allChanged: false);
             WriteManifest(release, "smoke-a");
             var zip = Path.Combine(root.FullName, "smoke-a.zip");
             ZipFile.CreateFromDirectory(release, zip);
@@ -77,34 +87,104 @@ public sealed class PackagedOwnerSmokeTests
 
             var derivative = Path.Combine(root.FullName, "package-source", "smoke-b");
             CopyDirectory(release, derivative);
+            await Publish("RouterBalancing.Updater/RouterBalancing.Updater.csproj",
+                Path.Combine(derivative, "App"), "-p:Version=1.0.1");
             File.Delete(Path.Combine(derivative, "bundle.json"));
+            WriteComponentManifest(derivative, "smoke-b", allChanged: true);
             WriteManifest(derivative, "smoke-b");
             var updateZip = Path.Combine(root.FullName, "smoke-b.zip");
             ZipFile.CreateFromDirectory(derivative, updateZip);
             var updateSignature = updateZip + ".sig";
             File.WriteAllText(updateSignature, key.SignToBase64(File.ReadAllBytes(updateZip)));
-            await RunUpdaterAsync(app, derivative, updateZip, updateSignature, key,
-                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"));
+            var updaterAHash = HashFile(Path.Combine(app, "RouterBalancing.Updater.exe"));
+            var updaterBHash = HashFile(Path.Combine(derivative, "App", "RouterBalancing.Updater.exe"));
+            await RunUpdaterAsync(app, "smoke-b", updateZip, updateSignature, key,
+                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"), release);
 
             var committed = await WaitForCommitAsync(client, status.GenerationId);
             Assert.Equal("Committed", committed.State);
             Assert.NotEqual(status.GenerationId, committed.DispatchOwnerGenerationId);
             Assert.False(ownerProcess.HasExited);
+
+            var derivativeC = Path.Combine(root.FullName, "package-source", "smoke-c");
+            CopyDirectory(derivative, derivativeC);
+            await Publish("RouterBalancing.Updater/RouterBalancing.Updater.csproj",
+                Path.Combine(derivativeC, "App"), "-p:Version=1.0.2");
+            File.Delete(Path.Combine(derivativeC, "bundle.json"));
+            WriteComponentManifest(derivativeC, "smoke-c", allChanged: true);
+            WriteManifest(derivativeC, "smoke-c");
+            var updateCZip = Path.Combine(root.FullName, "smoke-c.zip");
+            ZipFile.CreateFromDirectory(derivativeC, updateCZip);
+            var updateCSignature = updateCZip + ".sig";
+            File.WriteAllText(updateCSignature, key.SignToBase64(File.ReadAllBytes(updateCZip)));
+            var updaterCHash = HashFile(Path.Combine(derivativeC, "App", "RouterBalancing.Updater.exe"));
+            Assert.NotEqual(updaterAHash, updaterBHash);
+            Assert.NotEqual(updaterBHash, updaterCHash);
+            var updatedApp = Path.Combine(root.FullName, "Generations", "smoke-b", "App");
+            await RunUpdaterAsync(updatedApp, "smoke-c", updateCZip, updateCSignature, key,
+                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"),
+                Path.Combine(root.FullName, "Generations", "smoke-b"));
+
+            var committedC = await WaitForCommitAsync(client, committed.DispatchOwnerGenerationId);
+            Assert.Equal("Committed", committedC.State);
+            Assert.NotEqual(committed.DispatchOwnerGenerationId, committedC.DispatchOwnerGenerationId);
+            Assert.False(ownerProcess.HasExited);
         }
         finally
         {
+            StopProcessesUnder(root.FullName);
             if (ownerProcess is { HasExited: false })
             {
                 ownerProcess.Kill(entireProcessTree: true);
                 await ownerProcess.WaitForExitAsync();
             }
             ownerProcess?.Dispose();
-            root.Delete(recursive: true);
+            if (Environment.GetEnvironmentVariable("RB_KEEP_EVIDENCE") != "1")
+                await StopAndDeleteWithRetryAsync(root.FullName);
+            else Console.WriteLine($"EvidenceRoot={root.FullName}");
         }
     }
 
-    private static async Task RunUpdaterAsync(string app, string source, string zip, string signature,
-        TestSigningKey key, string generationsRoot, string roleDirectory)
+    private static void StopProcessesUnder(string root)
+    {
+        var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                var path = process.MainModule?.FileName;
+                if (path?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true && !process.HasExited)
+                {
+                    process.Kill();
+                    process.WaitForExit(30_000);
+                }
+            }
+            catch { }
+            finally { process.Dispose(); }
+        }
+    }
+
+    private static async Task StopAndDeleteWithRetryAsync(string root)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            StopProcessesUnder(root);
+            try
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(250);
+            }
+        }
+        throw new InvalidOperationException("Could not clean packaged smoke processes/files.");
+    }
+
+    private static async Task RunUpdaterAsync(string app, string releaseId, string zip, string signature,
+        TestSigningKey key, string generationsRoot, string roleDirectory, string currentPayloadRoot)
     {
         var start = new ProcessStartInfo
         {
@@ -114,7 +194,7 @@ public sealed class PackagedOwnerSmokeTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        start.ArgumentList.Add("--generation");
+        start.ArgumentList.Add("--supervise");
         start.ArgumentList.Add("--zip");
         start.ArgumentList.Add(zip);
         start.ArgumentList.Add("--signature");
@@ -122,18 +202,28 @@ public sealed class PackagedOwnerSmokeTests
         start.ArgumentList.Add("--public-key");
         start.ArgumentList.Add(key.PublicKeyBase64);
         start.ArgumentList.Add("--release-id");
-        start.ArgumentList.Add("smoke-b");
+        start.ArgumentList.Add(releaseId);
         start.ArgumentList.Add("--staging-root");
         start.ArgumentList.Add(Path.Combine(generationsRoot, "staging"));
         start.ArgumentList.Add("--generations-root");
         start.ArgumentList.Add(generationsRoot);
         start.ArgumentList.Add("--owner-role-directory");
         start.ArgumentList.Add(roleDirectory);
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = Path.GetDirectoryName(roleDirectory)!;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = Path.GetDirectoryName(roleDirectory)!;
+        start.ArgumentList.Add("--current-payload-root");
+        start.ArgumentList.Add(currentPayloadRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start Updater.");
         await process.WaitForExitAsync();
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Updater failed: {await process.StandardError.ReadToEndAsync()}");
-        _ = source;
+        {
+            var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
+            var outcome = File.Exists(outcomePath) ? File.ReadAllText(outcomePath) : "missing-outcome";
+            var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
+            var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
+            throw new InvalidOperationException(
+                $"Updater failed: {await process.StandardError.ReadToEndAsync()}\nOutcome={outcome}\nJournal={journal}");
+        }
     }
 
     private static async Task<HandoffSnapshot> WaitForCommitAsync(OwnerControlGrpcClient client,
@@ -221,6 +311,34 @@ public sealed class PackagedOwnerSmokeTests
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Publish failed: {project}\n{await process.StandardError.ReadToEndAsync()}");
     }
+
+    private static void WriteComponentManifest(string root, string releaseId, bool allChanged)
+    {
+        var manifest = new ComponentUpdateManifest
+        {
+            ReleaseId = releaseId,
+            ProtocolMajor = 1,
+            ProtocolMinorMinimum = 0,
+            ProtocolMinorMaximum = 0,
+        };
+        Add(ComponentKind.App);
+        Add(ComponentKind.Owner);
+        Add(ComponentKind.Keeper);
+        File.WriteAllText(Path.Combine(root, "component-manifest.json"), JsonSerializer.Serialize(manifest));
+
+        void Add(ComponentKind kind)
+        {
+            var directory = Path.Combine(root, kind.ToString());
+            var prefix = kind + "/";
+            var files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .Select(path => new ComponentFile(prefix + Path.GetRelativePath(directory, path).Replace('\\', '/'),
+                    HashFile(path))).ToList();
+            manifest.Components.Add(new ComponentPayload(kind, allChanged, releaseId, files));
+        }
+    }
+
+    private static string HashFile(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static void WriteManifest(string release, string releaseId)
     {

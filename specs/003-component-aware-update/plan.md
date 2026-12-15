@@ -158,7 +158,7 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 
 ### Phase 5 — Package updater và migration từ released `v1.12.4`
 
-- Implement supervisor tải/verify/extract package rồi start included updater từ staging; không dùng installed/shadow updater cho các update từ runtime mới.
+- Implement supervisor độc lập với App process (`RouterBalancing.Updater.exe --supervise`) để verify/extract package rồi start included updater từ staging; không dùng installed/shadow updater làm update engine. Supervisor chạy từ verified package staging (không phụ thuộc App payload đang restore), sở hữu normal commit/start và crash recovery. App không kill supervisor theo timeout; restart App mới chờ exact old-App PID/start-time. Previous recovery chỉ restore component prefix và metadata đúng release, xóa failed component manifest khi previous không có manifest tương ứng. T029 chứng minh self-update A→B→C và App-only crash recovery bằng previous package + exact-PID stop + normal start/owned health; Owner/Keeper rollback dùng chung implementation ở T032.
 - Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced updater crash được supervisor phát hiện và gọi recovery.
 - Precheck previous-tag/release/signature trước khi App cũ thoát. Rollback source là current release tag của app đang chạy, resolve trực tiếp `/releases/tags/{tag}`; không chọn release cũ hơn hoặc fallback khi thiếu ZIP/signature.
 - Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.

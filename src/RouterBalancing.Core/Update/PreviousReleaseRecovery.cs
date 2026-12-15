@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
@@ -34,8 +35,14 @@ public sealed class PreviousReleaseRecovery(
             var componentRoot = Path.Combine(staging.FullName, "payload");
             var componentPrefix = ComponentPrefix(component);
             var extracted = 0;
+            string? previousBundle = null;
+            string? previousComponentManifest = null;
             using (var archive = ZipFile.OpenRead(packagePath))
             {
+                previousBundle = ReadText(archive.GetEntry("bundle.json"));
+                previousComponentManifest = ReadText(archive.GetEntry("component-manifest.json"));
+                if (!ReleaseMetadataMatches(previousTag, previousBundle, previousComponentManifest))
+                    return ComponentUpdateOutcome.RecoveryRequired;
                 foreach (var entry in archive.Entries)
                 {
                     // Directory entry không phải payload file; đưa vào SafePayloadPath/
@@ -54,11 +61,17 @@ public sealed class PreviousReleaseRecovery(
             if (extracted == 0) return ComponentUpdateOutcome.RecoveryRequired;
 
             var root = Path.GetFullPath(installRoot);
-            foreach (var file in failedManifest.Components
-                         .Where(item => item.Kind == component)
-                         .SelectMany(item => item.Files))
+            if (failedManifest.Components.Where(item => item.Kind == component)
+                .SelectMany(item => item.Files)
+                .Any(file => !file.Path.StartsWith(componentPrefix, StringComparison.OrdinalIgnoreCase)))
             {
-                var stale = GenerationBundleManifestLoader.SafePayloadPath(root, file.Path);
+                return ComponentUpdateOutcome.RecoveryRequired;
+            }
+            var stalePaths = failedManifest.Components.Where(item => item.Kind == component)
+                .SelectMany(item => item.Files)
+                .Select(file => GenerationBundleManifestLoader.SafePayloadPath(root, file.Path)).ToArray();
+            foreach (var stale in stalePaths)
+            {
                 if (File.Exists(stale)) File.Delete(stale);
             }
             foreach (var directory in Directory.EnumerateDirectories(componentRoot, "*", SearchOption.AllDirectories))
@@ -69,6 +82,12 @@ public sealed class PreviousReleaseRecovery(
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.Copy(file, destination, overwrite: true);
             }
+            if (previousBundle is not null)
+                File.WriteAllText(Path.Combine(root, "bundle.json"), previousBundle);
+            if (previousComponentManifest is not null)
+                File.WriteAllText(Path.Combine(root, "component-manifest.json"), previousComponentManifest);
+            else if (File.Exists(Path.Combine(root, "component-manifest.json")))
+                File.Delete(Path.Combine(root, "component-manifest.json"));
             return await readinessProbe() ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -83,6 +102,42 @@ public sealed class PreviousReleaseRecovery(
                 // Temp không được dùng làm rollback source nên không cần giữ lại; System temp dọn phần còn lại.
             }
         }
+    }
+
+    private static bool ReleaseMetadataMatches(string previousTag, string? bundle, string? componentManifest)
+    {
+        var expected = previousTag.TrimStart('v');
+        try
+        {
+            if (bundle is not null)
+            {
+                using var document = JsonDocument.Parse(bundle);
+                var releaseId = document.RootElement.TryGetProperty("releaseId", out var camel)
+                    ? camel.GetString()
+                    : document.RootElement.GetProperty("ReleaseId").GetString();
+                if (!string.Equals(releaseId, expected, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            if (componentManifest is not null)
+            {
+                using var document = JsonDocument.Parse(componentManifest);
+                var releaseId = document.RootElement.TryGetProperty("releaseId", out var camel)
+                    ? camel.GetString()
+                    : document.RootElement.GetProperty("ReleaseId").GetString();
+                if (!string.Equals(releaseId, expected, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadText(ZipArchiveEntry? entry)
+    {
+        if (entry is null) return null;
+        using var reader = new StreamReader(entry.Open());
+        return reader.ReadToEnd();
     }
 
     private async Task<bool> DownloadAsync(string previousTag, string assetName,

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.Core.Update;
 
@@ -43,6 +44,145 @@ public sealed class PreviousReleaseRecoveryTests
             Assert.False(File.Exists(failedFile));
             Assert.Equal("/v1.12.4/router-balancing-v1.12.4-win.zip", server.ZipPath);
             Assert.Equal("/v1.12.4/router-balancing-v1.12.4-win.zip.sig", server.SignaturePath);
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_RestoresPreviousManifestsWhenPresent()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-manifest-");
+        await using var server = new PreviousReleaseServer(includeManifest: true);
+        try
+        {
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName,
+                new ComponentUpdateManifest { ReleaseId = "failed", ProtocolMajor = 1 });
+
+            Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
+            Assert.Equal("1.12.4", JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(install.FullName, "bundle.json"))).RootElement.GetProperty("releaseId").GetString());
+            Assert.Equal("1.12.4", JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(install.FullName, "component-manifest.json"))).RootElement.GetProperty("releaseId").GetString());
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_MissingPreviousManifest_DeletesFailedManifest()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-missing-manifest-");
+        await using var server = new PreviousReleaseServer();
+        try
+        {
+            File.WriteAllText(Path.Combine(install.FullName, "component-manifest.json"), "failed");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName,
+                new ComponentUpdateManifest { ReleaseId = "failed", ProtocolMajor = 1 });
+
+            Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
+            Assert.False(File.Exists(Path.Combine(install.FullName, "component-manifest.json")));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_MismatchedPreviousRelease_ReturnsRecoveryRequired()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-wrong-release-");
+        await using var server = new PreviousReleaseServer(includeManifest: true, manifestReleaseId: "1.12.3");
+        try
+        {
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName,
+                new ComponentUpdateManifest { ReleaseId = "failed", ProtocolMajor = 1 });
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_ManifestPathOutsideComponent_DoesNotDeleteOtherComponents()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-prefix-guard-");
+        await using var server = new PreviousReleaseServer();
+        try
+        {
+            var owner = Path.Combine(install.FullName, "Owner", "owner.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(owner)!);
+            File.WriteAllText(owner, "owner-current");
+            var failedManifest = new ComponentUpdateManifest
+            {
+                ReleaseId = "failed",
+                ProtocolMajor = 1,
+                Components =
+                {
+                    new ComponentPayload(ComponentKind.App, true, "failed",
+                        [new ComponentFile("Owner/owner.dll", new string('a', 64))]),
+                },
+            };
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName, failedManifest);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("owner-current", File.ReadAllText(owner));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_MalformedLaterPath_DoesNotDeleteEarlierValidFiles()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-atomic-paths-");
+        await using var server = new PreviousReleaseServer();
+        try
+        {
+            var valid = Path.Combine(install.FullName, "App", "valid.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(valid)!);
+            File.WriteAllText(valid, "keep");
+            var failedManifest = new ComponentUpdateManifest
+            {
+                ReleaseId = "failed",
+                ProtocolMajor = 1,
+                Components =
+                {
+                    new ComponentPayload(ComponentKind.App, true, "failed",
+                    [
+                        new ComponentFile("App/valid.dll", new string('a', 64)),
+                        new ComponentFile("App/../escape.dll", new string('b', 64)),
+                    ]),
+                },
+            };
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName, failedManifest);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("keep", File.ReadAllText(valid));
         }
         finally
         {
@@ -129,18 +269,23 @@ public sealed class PreviousReleaseRecoveryTests
         private readonly bool _returnsNotFound;
         private readonly bool _invalidSignature;
         private readonly bool _includeDirectoryEntries;
+        private readonly bool _includeManifest;
+        private readonly string _manifestReleaseId;
         private readonly TestSigningKey _key = new();
         private readonly byte[] _package;
 
         public PreviousReleaseServer(bool returnsNotFound = false, bool invalidSignature = false,
-            bool includeDirectoryEntries = false)
+            bool includeDirectoryEntries = false, bool includeManifest = false,
+            string manifestReleaseId = "1.12.4")
         {
             _returnsNotFound = returnsNotFound;
             _invalidSignature = invalidSignature;
             _includeDirectoryEntries = includeDirectoryEntries;
+            _includeManifest = includeManifest;
+            _manifestReleaseId = manifestReleaseId;
             BaseAddress = new Uri($"http://127.0.0.1:{FreePort()}/");
             PublicKeyBase64 = _key.PublicKeyBase64;
-            _package = CreatePackage(_includeDirectoryEntries);
+            _package = CreatePackage(_includeDirectoryEntries, _includeManifest, _manifestReleaseId);
             _listener.Prefixes.Add(BaseAddress.ToString());
             _listener.Start();
             _ = Task.Run(ServeAsync);
@@ -175,7 +320,7 @@ public sealed class PreviousReleaseRecoveryTests
             }
         }
 
-        private static byte[] CreatePackage(bool includeDirectoryEntries)
+        private static byte[] CreatePackage(bool includeDirectoryEntries, bool includeManifest, string releaseId)
         {
             using var content = new MemoryStream();
             using (var archive = new ZipArchive(content, ZipArchiveMode.Create, true))
@@ -186,8 +331,14 @@ public sealed class PreviousReleaseRecoveryTests
                     archive.CreateEntry("App/nested/");
                 }
                 var entry = archive.CreateEntry("App/router-balancing.exe");
-                using var writer = new StreamWriter(entry.Open());
-                writer.Write("previous-app");
+                using (var writer = new StreamWriter(entry.Open())) writer.Write("previous-app");
+                if (includeManifest)
+                {
+                    using (var writer = new StreamWriter(archive.CreateEntry("bundle.json").Open()))
+                        writer.Write($"{{\"releaseId\":\"{releaseId}\"}}");
+                    using (var writer = new StreamWriter(archive.CreateEntry("component-manifest.json").Open()))
+                        writer.Write($"{{\"releaseId\":\"{releaseId}\"}}");
+                }
             }
             return content.ToArray();
         }

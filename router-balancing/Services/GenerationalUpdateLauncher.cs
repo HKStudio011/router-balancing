@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -162,41 +163,46 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             ?? throw new InvalidOperationException("Generation directory has no parent.");
         var stagingRoot = Path.Combine(generationsRoot, "staging");
         var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot);
+        var start = new ProcessStartInfo
+        {
+            FileName = prepared.ExecutablePath,
+            WorkingDirectory = prepared.WorkingDirectory,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("--supervise");
+        start.ArgumentList.Add("--zip");
+        start.ArgumentList.Add(zipPath);
+        start.ArgumentList.Add("--signature");
+        start.ArgumentList.Add(zipPath + ".sig");
+        start.ArgumentList.Add("--public-key");
+        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add("--release-id");
+        start.ArgumentList.Add(releaseId);
+        start.ArgumentList.Add("--staging-root");
+        start.ArgumentList.Add(stagingRoot);
+        start.ArgumentList.Add("--generations-root");
+        start.ArgumentList.Add(generationsRoot);
+        start.ArgumentList.Add("--owner-role-directory");
+        start.ArgumentList.Add(settings.RoleDirectory);
+        start.ArgumentList.Add("--current-payload-root");
+        start.ArgumentList.Add(settings.GenerationDirectory);
+        using var currentApp = Process.GetCurrentProcess();
+        start.ArgumentList.Add("--old-app-pid");
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        start.ArgumentList.Add("--old-app-started-utc-ticks");
+        start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
         Process? process = null;
         try
         {
-            var start = new ProcessStartInfo
-            {
-                FileName = prepared.ExecutablePath,
-                WorkingDirectory = prepared.WorkingDirectory,
-                UseShellExecute = false,
-            };
-            start.ArgumentList.Add("--generation");
-            start.ArgumentList.Add("--zip");
-            start.ArgumentList.Add(zipPath);
-            start.ArgumentList.Add("--signature");
-            start.ArgumentList.Add(zipPath + ".sig");
-            start.ArgumentList.Add("--public-key");
-            start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
-            start.ArgumentList.Add("--release-id");
-            start.ArgumentList.Add(releaseId);
-            start.ArgumentList.Add("--staging-root");
-            start.ArgumentList.Add(stagingRoot);
-            start.ArgumentList.Add("--generations-root");
-            start.ArgumentList.Add(generationsRoot);
-            start.ArgumentList.Add("--owner-role-directory");
-            start.ArgumentList.Add(settings.RoleDirectory);
             process = Process.Start(start)
-                ?? throw new InvalidOperationException("Generation updater could not be started.");
-            await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
+                ?? throw new InvalidOperationException("Generation updater supervisor could not be started.");
+            await process.WaitForExitAsync();
             if (process.ExitCode != 0) return false;
-            var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
-            using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
-            var committed = await WaitForCommitAsync(owner);
-            var finalDirectory = Path.Combine(generationsRoot, releaseId);
-            StartApplicationAfterCurrentExit(finalDirectory);
-            _ = committed;
-            return true;
+            var outcome = Path.Combine(settings.RoleDirectory, "supervised-update-result.json");
+            if (!File.Exists(outcome)) return false;
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outcome));
+            var state = document.RootElement.GetProperty("state").GetString();
+            return state is "Committed" or "RolledBack";
         }
         finally
         {

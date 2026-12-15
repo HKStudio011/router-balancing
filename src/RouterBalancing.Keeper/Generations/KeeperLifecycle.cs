@@ -304,11 +304,19 @@ public sealed class KeeperLifecycle
 
     private void Track(HandoffCommand command)
     {
-        if (_handoffId is null)
+        if (_handoffId is not null && command.HandoffEpoch > _handoffEpoch
+            && State == GenerationStatus.Types.State.Sealed)
         {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                "A sealed generation must reactivate before a newer handoff."));
+        }
+        if (_handoffId is null || command.HandoffEpoch > _handoffEpoch)
+        {
+            // Update kế tiếp là handoff mới, không phải replay của handoff trước đó.
             _handoffId = command.HandoffId;
             _handoffEpoch = command.HandoffEpoch;
             _commandRevision = command.CommandRevision;
+            _certificate = null;
             return;
         }
         if (_handoffId != command.HandoffId || _handoffEpoch != command.HandoffEpoch

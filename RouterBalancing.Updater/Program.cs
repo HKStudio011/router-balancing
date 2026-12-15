@@ -11,6 +11,9 @@ if (!OperatingSystem.IsWindows())
     return 1;
 }
 
+if (args.Length > 0 && args[0] == "--supervise")
+    return await SupervisedUpdateRunner.RunAsync(args);
+
 if (args.Length > 0 && args[0] == "--migrate-legacy")
     return await RunLegacyMigration(args);
 
