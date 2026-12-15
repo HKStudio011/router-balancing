@@ -226,6 +226,9 @@ public class UpdateCheckServiceTests
             return NextRelease;
         }
 
+        public Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReleaseInfo?>(new("v9.9.7", "https://example.invalid/previous", null, []));
+
         public bool IsUpdateAvailable(ReleaseInfo release) => NewerAvailable;
 
         public Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,

@@ -198,13 +198,38 @@ public sealed class UpdateCoordinator : IDisposable
         {
         Changed?.Invoke();
 
+        ReleaseInfo? previousRelease;
+        try
+        {
+            previousRelease = await _updates.CheckPreviousReleaseAsync(cts.Token);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            ReleaseDrainAndReset(runId);
+            return;
+        }
+        if (cts.IsCancellationRequested)
+        {
+            ReleaseDrainAndReset(runId);
+            return;
+        }
+        if (previousRelease is null)
+        {
+            Fail(UpdateError.InstallFailed, "Update aborted: previous release ZIP or signature is unavailable.", runId);
+            return;
+        }
+
         if (_generationalUpdater is not null)
         {
             await RunGenerationalUpdateAsync(release, cts, runId);
             return;
         }
 
-        _gate.BeginDrain();
+        if (!TryBeginDrain(runId, cts))
+        {
+            ReleaseDrainAndReset(runId);
+            return;
+        }
 
         // Seed lỗi (DI hỏng, host dừng giữa chừng) không được thoát ra ngoài —
         // nếu không UpdateInProgress kẹt true + gate đóng vĩnh viễn, không có Failed nào báo UI
@@ -350,7 +375,11 @@ public sealed class UpdateCoordinator : IDisposable
                 return;
             }
             if (cts.IsCancellationRequested) return;
-            lock (_sync) _isFinalizing = true;
+            if (!TryBeginFinalization(runId, cts))
+            {
+                ReleaseDrainAndReset(runId);
+                return;
+            }
             Changed?.Invoke();
             if (await _generationalUpdater!.PrepareAsync(zipPath, release.TagName.TrimStart('v')))
             {
@@ -495,6 +524,28 @@ public sealed class UpdateCoordinator : IDisposable
 
         Failed?.Invoke(error);
         ReleaseDrainAndReset(runId);
+    }
+
+    /// <summary>Chỉ mở drain khi run còn active và chưa bị hủy, trong cùng lock với state.</summary>
+    private bool TryBeginDrain(int runId, CancellationTokenSource cancellation)
+    {
+        lock (_sync)
+        {
+            if (!_updateInProgress || _runId != runId || cancellation.IsCancellationRequested) return false;
+            _gate.BeginDrain();
+            return true;
+        }
+    }
+
+    /// <summary>Chỉ chuyển sang finalization khi run còn active và chưa bị hủy.</summary>
+    private bool TryBeginFinalization(int runId, CancellationTokenSource cancellation)
+    {
+        lock (_sync)
+        {
+            if (!_updateInProgress || _runId != runId || cancellation.IsCancellationRequested) return false;
+            _isFinalizing = true;
+            return true;
+        }
     }
 
     /// <summary>

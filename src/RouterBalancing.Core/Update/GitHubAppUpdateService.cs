@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RouterBalancing.Core.Engine;
 
 namespace RouterBalancing.Core.Update;
@@ -16,6 +17,7 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     private const string RepoName = "router-balancing";
     private const string UpdaterFileName = "RouterBalancing.Updater.exe";
     private const string UpdateFolderName = "RouterBalancing_Update";
+    private static readonly Regex ReleaseTagPattern = new(@"^v\d+\.\d+\.\d+$", RegexOptions.Compiled);
 
     private readonly HttpClient _http;
     private readonly TimeSpan _downloadIdleTimeout;
@@ -96,6 +98,57 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
             // Mất mạng/JSON hỏng → null để UpdateCoordinator bỏ qua lần kiểm tra này thay vì crash app.
             return null;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var previousTag = CurrentReleaseTag();
+            if (previousTag is null) return null;
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/tags/{previousTag}");
+            request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (!response.IsSuccessStatusCode) return null;
+            var previous = JsonSerializer.Deserialize<ReleaseInfo>(
+                await response.Content.ReadAsStringAsync(cancellationToken));
+            if (previous is null || previous.TagName != previousTag) return null;
+            var assetName = $"router-balancing-{previous.TagName}-win.zip";
+            var package = previous.Assets.SingleOrDefault(asset => asset.Name == assetName);
+            var signature = previous.Assets.SingleOrDefault(asset => asset.Name == assetName + ".sig");
+            if (package is null || signature is null) return null;
+            return await AssetIsAvailableAsync(package, cancellationToken)
+                && await AssetIsAvailableAsync(signature, cancellationToken)
+                ? previous
+                : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private string? CurrentReleaseTag()
+    {
+        var version = CurrentVersion.Trim().TrimStart('v');
+        var parts = version.Split('.');
+        if (parts.Length == 4 && parts[^1] == "0") version = string.Join('.', parts[..3]);
+        var tag = "v" + version;
+        return ReleaseTagPattern.IsMatch(tag) ? tag : null;
+    }
+
+    private async Task<bool> AssetIsAvailableAsync(ReleaseAsset asset, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, asset.BrowserDownloadUrl);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        return response.IsSuccessStatusCode;
     }
 
     /// <inheritdoc />

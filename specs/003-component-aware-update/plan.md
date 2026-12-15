@@ -160,7 +160,7 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 
 - Implement supervisor tải/verify/extract package rồi start included updater từ staging; không dùng installed/shadow updater cho các update từ runtime mới.
 - Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced updater crash được supervisor phát hiện và gọi recovery.
-- Precheck previous-tag/release/signature trước khi App cũ thoát.
+- Precheck previous-tag/release/signature trước khi App cũ thoát. Rollback source là current release tag của app đang chạy, resolve trực tiếp `/releases/tags/{tag}`; không chọn release cũ hơn hoặc fallback khi thiếu ZIP/signature.
 - Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.
 - Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify owned health/request/settings/dataset. Previous stable không cần UI/CDP evidence; interactive UI acceptance vẫn riêng.
 - Hoàn thiện cleanup guard theo spike; không giữ migration loop/staging sau success.

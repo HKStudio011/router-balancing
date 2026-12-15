@@ -65,7 +65,7 @@
 
 ## Phase 6: User Story 3 — Package updater và migration từ released `v1.12.4`
 
-- [ ] T027 [US3] Implement previous-release precheck trước App cũ thoát; thiếu previous ZIP/signature thì không update.
+- [X] T027 [US3] Implement previous-release precheck trước App cũ thoát: resolve đúng current release tag qua `/releases/tags/{tag}`, HEAD-check cả ZIP/signature và fail closed khi thiếu rollback source; không fallback sang release cũ hơn. Legacy/generational precheck cancellation và finalization transition đều atomic, không đóng drain hoặc gọi Prepare sau cancel. Independent review Ready: Yes; focused 7/7, update services/coordinator suites 59/59, full serial suite 2125 total/2094 passed/0 failed/31 skipped.
 - [ ] T028 [US3] Implement package updater supervisor: verify signature/manifest/hash trước khi extract, chạy included updater từ staging và không dùng installed/shadow updater cho các update từ runtime mới.
 - [ ] T029 [US3] Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced included-updater crash được supervisor phát hiện và gọi previous-release recovery.
 - [ ] T030 [US3] Implement migration guard success path trong `src/RouterBalancing.LegacyMigrationBootstrap/`: start/check App mới và chỉ commit sau readiness.

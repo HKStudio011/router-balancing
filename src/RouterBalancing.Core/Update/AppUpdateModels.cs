@@ -41,6 +41,11 @@ public interface IAppUpdateService
     Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Resolve release tương ứng <see cref="CurrentVersion"/> làm rollback source và xác nhận cả ZIP + signature còn khả dụng.
+    /// </summary>
+    Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Có bản mới hơn <see cref="CurrentVersion"/> không — so tag đã strip 'v' và pad số 0.
     /// </summary>
     bool IsUpdateAvailable(ReleaseInfo release);

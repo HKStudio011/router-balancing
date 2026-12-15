@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
@@ -32,6 +33,9 @@ public class GitHubAppUpdateServiceTests
 
     private static ReleaseInfo Release(string tag, params ReleaseAsset[] assets) =>
         new(tag, $"https://github.com/HKStudio011/router-balancing/releases/tag/{tag}", null, [.. assets]);
+
+    private static ReleaseAsset Asset(string name) =>
+        new(name, $"https://github.com/HKStudio011/router-balancing/releases/download/{name.Split("-win")[0]}/{name}");
 
     [Fact]
     public async Task CheckForUpdatesAsync_ReturnsRelease_WhenSuccess()
@@ -67,6 +71,53 @@ public class GitHubAppUpdateServiceTests
         var service = ServiceWith(new JsonHandler("<html>gateway timeout</html>"));
 
         Assert.Null(await service.CheckForUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_ReturnsCurrentReleaseWithZipAndSignature()
+    {
+        var current = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"),
+            Asset("router-balancing-v1.12.4-win.zip.sig"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(current));
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        var release = await service.CheckPreviousReleaseAsync();
+
+        Assert.NotNull(release);
+        Assert.Equal("v1.12.4", release.TagName);
+        Assert.Equal(2, handler.AssetRequests.Count);
+        Assert.All(handler.AssetRequests, request => Assert.Equal(HttpMethod.Head, request.Method));
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_MissingSignature_ReturnsNullInsteadOfFallingBack()
+    {
+        var previous = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(previous));
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_CurrentTagMissing_ReturnsNull()
+    {
+        var handler = new PreviousReleaseHandler("{}", releaseMissing: true);
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_AssetUnavailable_ReturnsNull()
+    {
+        var previous = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"),
+            Asset("router-balancing-v1.12.4-win.zip.sig"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(previous),
+            failSignature: true);
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
     }
 
     [Fact]
@@ -642,6 +693,31 @@ public class GitHubAppUpdateServiceTests
     }
 
     // ===== HTTP doubles (pattern FreeModelSyncServiceTests) =====
+
+    private sealed class PreviousReleaseHandler(string releasesJson, bool releaseMissing = false,
+        bool failSignature = false) : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, string Url)> AssetRequests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var url = request.RequestUri!.ToString();
+            if (url.Contains("/releases/tags/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(releaseMissing
+                    ? HttpStatusCode.NotFound
+                    : HttpStatusCode.OK)
+                {
+                    Content = new StringContent(releasesJson),
+                });
+            }
+            AssetRequests.Add((request.Method, url));
+            var status = failSignature && url.EndsWith(".sig", StringComparison.Ordinal)
+                ? HttpStatusCode.NotFound
+                : HttpStatusCode.OK;
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
 
     private sealed class JsonHandler(string json) : HttpMessageHandler
     {

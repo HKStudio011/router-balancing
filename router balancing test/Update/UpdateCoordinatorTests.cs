@@ -66,6 +66,75 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpdateAsync_MissingPreviousRelease_FailsBeforeDownloadOrInstall()
+    {
+        using var fixtures = CreateFixtures();
+        fixtures.Updates.PreviousRelease = null;
+        UpdateError? failure = null;
+        fixtures.Coordinator.Failed += error => failure = error;
+
+        await fixtures.Coordinator.StartUpdateAsync(Release());
+
+        Assert.Equal(UpdateError.InstallFailed, failure);
+        Assert.Equal(0, fixtures.Updates.DownloadCalls);
+        Assert.Equal(0, fixtures.Updates.InstallCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelDuringPrecheck_DoesNotStartDownloadOrDrain()
+    {
+        using var fixtures = CreateFixtures();
+        fixtures.Updates.BlockPrecheckUntilCancellation = true;
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.PrecheckStarted.Task;
+
+        fixtures.Coordinator.CancelUpdate();
+        await update;
+
+        Assert.Equal(0, fixtures.Updates.DownloadCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Gate.IsDraining);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelBeforeGenerationalContinuation_DoesNotPrepareOrDrain()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        fixtures.Updates.PrecheckGate = new TaskCompletionSource<ReleaseInfo?>();
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.PrecheckStarted.Task;
+
+        fixtures.Coordinator.CancelUpdate();
+        fixtures.Updates.PrecheckGate.SetResult(fixtures.Updates.PreviousRelease);
+        await update;
+
+        Assert.Equal(0, launcher.PrepareCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Gate.IsDraining);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelBeforeGenerationalFinalization_DoesNotPrepare()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        var package = Path.Combine(_directory, "app-9.9.9.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.DownloadStarted;
+
+        fixtures.Updates.CompleteDownload(package);
+        fixtures.Coordinator.CancelUpdate();
+        await update;
+
+        Assert.Equal(0, launcher.PrepareCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Coordinator.IsFinalizing);
+    }
+
+    [Fact]
     public async Task StartUpdateAsync_WhenDownloadFails_ResumesDrainAndRaisesFailed()
     {
         var diagnostics = new List<string>();
@@ -523,6 +592,20 @@ public class UpdateCoordinatorTests : IDisposable
         public bool InstallResult { get; set; } = true;
 
         public int InstallCalls => Volatile.Read(ref _installCalls);
+
+        public ReleaseInfo? PreviousRelease { get; set; } = new("v9.9.7", "https://example.invalid/previous", null, []);
+
+        public TaskCompletionSource PrecheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ReleaseInfo?>? PrecheckGate { get; set; }
+        public bool BlockPrecheckUntilCancellation { get; set; }
+
+        public async Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default)
+        {
+            PrecheckStarted.TrySetResult();
+            if (BlockPrecheckUntilCancellation) await Task.Delay(Timeout.Infinite, cancellationToken);
+            if (PrecheckGate is not null) return await PrecheckGate.Task;
+            return PreviousRelease;
+        }
 
         public Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<ReleaseInfo?>(null);
