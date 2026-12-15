@@ -63,6 +63,22 @@ public sealed class OwnerControlGrpcClient : IOwnerControlClient, IOwnerHandoffC
     public Task<Acknowledgement> PrepareHandoffAsync(PrepareHandoffRequest request) =>
         _client.PrepareHandoffAsync(request).ResponseAsync;
 
+    /// <summary>Drain Owner và lấy reconnect metadata cho Owner-only update.</summary>
+    public async Task<GenerationBootstrap> PrepareOwnerUpdateAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await _client.BeginOwnerUpdateAsync(new Google.Protobuf.WellKnownTypes.Empty(),
+            cancellationToken: cancellationToken);
+        if (!Guid.TryParse(response.GenerationId, out var generationId))
+            throw new InvalidDataException("Owner reconnect generation identity is invalid.");
+        return new GenerationBootstrap(response.PipeName, generationId, response.Capability,
+            response.ProcessStartedUtcTicks, ReleaseId: response.ReleaseId);
+    }
+
+    /// <summary>Mở lại admission khi update bị hủy trước khi Owner process dừng.</summary>
+    public Task<Acknowledgement> ResumeOwnerUpdateAsync(CancellationToken cancellationToken = default) =>
+        NormalizeCancellationAsync(_client.ResumeOwnerUpdateAsync(new Google.Protobuf.WellKnownTypes.Empty(),
+            cancellationToken: cancellationToken).ResponseAsync, cancellationToken);
+
     /// <inheritdoc/>
     public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
         NormalizeCancellationAsync(_client.ShutdownAsync(new HandoffCommand(),

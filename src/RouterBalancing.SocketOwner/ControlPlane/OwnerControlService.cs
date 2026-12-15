@@ -24,6 +24,41 @@ public sealed class OwnerControlService : IOwnerControlClient
         (coordinator ?? throw new InvalidOperationException("No handoff coordinator is configured."))
         .GetObservabilityAsync();
 
+    /// <summary>Chặn admission và drain writers trước Owner-only update, rồi trả reconnect metadata.</summary>
+    public async Task<GenerationBootstrap> PrepareOwnerUpdateAsync(CancellationToken cancellationToken = default)
+    {
+        var current = registry.Current;
+        registry.PauseIngress();
+        try
+        {
+            foreach (var generation in registry.Snapshot())
+            {
+                await registry.WaitForSubmissionsAsync(generation.Id, cancellationToken);
+                await registry.WaitForPublicWritersAsync(generation.Id, cancellationToken);
+            }
+            var status = await GetStatusAsync(cancellationToken);
+            if (status.PendingCount != 0 || status.InFlightCount != 0
+                || status.UnsettledResponseCount != 0 || status.SchedulerActivityCount != 0)
+            {
+                throw new InvalidOperationException("Owner has not reached a quiescent update point.");
+            }
+            return current.Reconnect
+                ?? throw new InvalidOperationException("Current generation has no reconnect metadata.");
+        }
+        catch
+        {
+            registry.ResumeIngress();
+            throw;
+        }
+    }
+
+    /// <summary>Mở lại admission nếu Owner update bị hủy trước khi process dừng.</summary>
+    public Task ResumeOwnerUpdateAsync()
+    {
+        registry.ResumeIngress();
+        return Task.CompletedTask;
+    }
+
     /// <summary>Đăng ký generation và handshake.</summary>
     public Task RegisterAsync(Guid generationId, string pipeName) => registry.RegisterAsync(generationId, pipeName);
 

@@ -3,6 +3,10 @@ using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Readiness;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.SocketOwner.ControlPlane;
+using RouterBalancing.Updater;
 using router_balancing.Services;
 
 namespace router_balancing_test.Update;
@@ -101,6 +105,271 @@ public sealed class OwnerRestartSmokeTests
         Mark(fixture, "TestCompleted");
     }
 
+    [Fact(Explicit = true)]
+    public async Task OwnerRestart_AttachExistingKeeper_PreservesKeeperPid()
+    {
+        using var fixture = new LegacyReleasedFixture(deleteOnDispose: false);
+        using var key = new TestSigningKey();
+        var release = Path.Combine(fixture.InstallRoot, "Generations", "attach-a");
+        var app = Path.Combine(release, "App");
+        var keeper = Path.Combine(release, "Keeper");
+        var owner = Path.Combine(release, "Owner");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(keeper);
+        Directory.CreateDirectory(owner);
+        await Publish("src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj", keeper);
+        await Publish("src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj", owner);
+        await Publish("router-balancing/router-balancing.csproj", app,
+            "-f", "net10.0-windows10.0.19041.0", "-p:UseMonoRuntime=false");
+        WriteManifest(release, "attach-a");
+        var zip = Path.Combine(fixture.Root, "attach-a.zip");
+        ZipFile.CreateFromDirectory(release, zip);
+        var signature = zip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
+        var port = FreePort();
+        var ownerExe = Path.Combine(owner, "RouterBalancing.SocketOwner.exe");
+        Process? attached = null;
+        Process? keeperProcess = null;
+        try
+        {
+            var initialStart = fixture.CreateProcess(ownerExe);
+            initialStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+            AddArguments(initialStart, "--generation-dir", release, "--package", zip,
+                "--signature", signature, "--public-key", key.PublicKeyBase64, "--port", port.ToString());
+            using var initialOwner = Process.Start(initialStart)
+                ?? throw new InvalidOperationException("Cannot start initial Owner.");
+            fixture.Track(initialOwner);
+            await WaitForHealthAsync(initialOwner, port);
+            keeperProcess = Process.GetProcesses().Single(process =>
+            {
+                try
+                {
+                    return string.Equals(process.MainModule?.FileName,
+                        Path.Combine(keeper, "RouterBalancing.Keeper.exe"), StringComparison.OrdinalIgnoreCase);
+                }
+                catch
+                {
+                    return false;
+                }
+            });
+            var keeperPid = keeperProcess.Id;
+            var roles = new OwnerRoleBootstrap(Path.Combine(fixture.StateDirectory, "runtime"));
+            using var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Updater));
+            var reconnect = await client.PrepareOwnerUpdateAsync();
+
+            initialOwner.Kill();
+            await initialOwner.WaitForExitAsync();
+            Assert.False(keeperProcess.HasExited);
+
+            var attachStart = fixture.CreateProcess(ownerExe);
+            attachStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+            attachStart.RedirectStandardInput = true;
+            AddArguments(attachStart, "--generation-dir", release, "--package", zip,
+                "--signature", signature, "--public-key", key.PublicKeyBase64, "--port", port.ToString(),
+                "--attach-keeper", "true");
+            attached = Process.Start(attachStart)
+                ?? throw new InvalidOperationException("Cannot start attached Owner.");
+            fixture.Track(attached);
+            await GenerationReconnect.WriteAsync(attached.StandardInput.BaseStream, reconnect);
+            attached.StandardInput.Close();
+            await WaitForHealthAsync(attached, port);
+            using var restartedClient = new OwnerControlGrpcClient(
+                await roles.ReadCurrentAsync(OwnerRole.Ui));
+            var status = await restartedClient.GetStatusAsync();
+
+            Assert.Equal(reconnect.GenerationId.ToString(), status.GenerationId);
+            Assert.True(status.DispatchAllowed);
+            Assert.Equal(keeperPid, keeperProcess.Id);
+            Assert.False(keeperProcess.HasExited);
+        }
+        finally
+        {
+            if (attached is not null)
+            {
+                if (!attached.HasExited) attached.Kill();
+                attached.Dispose();
+            }
+            if (keeperProcess is not null)
+            {
+                if (!keeperProcess.HasExited) keeperProcess.Kill();
+                keeperProcess.Dispose();
+            }
+        }
+    }
+
+    [Fact(Explicit = true)]
+    public async Task OwnerUpdateExecutor_ApplyCandidate_PreservesKeeperPidAndSocket()
+    {
+        using var fixture = new LegacyReleasedFixture(deleteOnDispose: false);
+        using var key = new TestSigningKey();
+        var release = Path.Combine(fixture.InstallRoot, "Generations", "owner-update-a");
+        var app = Path.Combine(release, "App");
+        var keeper = Path.Combine(release, "Keeper");
+        var owner = Path.Combine(release, "Owner");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(keeper);
+        Directory.CreateDirectory(owner);
+        await Publish("src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj", keeper);
+        await Publish("src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj", owner);
+        await Publish("router-balancing/router-balancing.csproj", app,
+            "-f", "net10.0-windows10.0.19041.0", "-p:UseMonoRuntime=false");
+        File.WriteAllText(Path.Combine(release, "router-balancing.exe"), "root");
+        File.WriteAllText(Path.Combine(release, "router-balancing.runtimeconfig.json"), "same");
+        File.WriteAllText(Path.Combine(release, "hostfxr.dll"), "same");
+        WriteManifest(release, "owner-update-a");
+        var initialZip = Path.Combine(fixture.Root, "initial-owner.zip");
+        ZipFile.CreateFromDirectory(release, initialZip);
+        File.WriteAllText(initialZip + ".sig", key.SignToBase64(File.ReadAllBytes(initialZip)));
+        var candidate = Path.Combine(fixture.InstallRoot, "Generations", "1.14.0");
+        CopyDirectory(release, candidate);
+        File.WriteAllText(Path.Combine(candidate, "Owner", "update-marker.txt"), "owner-candidate");
+        WriteManifest(candidate, "1.14.0");
+        WriteComponentManifest(candidate, "1.14.0");
+        WriteManifest(candidate, "1.14.0");
+        var zip = Path.Combine(fixture.Root, "owner-update-a.zip");
+        ZipFile.CreateFromDirectory(candidate, zip);
+        var signature = zip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
+        var port = FreePort();
+        var ownerExe = Path.Combine(owner, "RouterBalancing.SocketOwner.exe");
+        Process? initialOwner = null;
+        Process? keeperProcess = null;
+        Process? startedOwner = null;
+        var ownedProcesses = new List<Process>();
+        try
+        {
+            var initialStart = fixture.CreateProcess(ownerExe);
+            initialStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+            AddArguments(initialStart, "--generation-dir", release, "--package", initialZip,
+                "--signature", initialZip + ".sig", "--public-key", key.PublicKeyBase64, "--port", port.ToString());
+            initialOwner = Process.Start(initialStart)
+                ?? throw new InvalidOperationException("Cannot start initial Owner.");
+            fixture.Track(initialOwner);
+            ownedProcesses.Add(initialOwner);
+            await WaitForHealthAsync(initialOwner, port);
+            keeperProcess = FindSingleProcess(Path.Combine(keeper, "RouterBalancing.Keeper.exe"));
+            ownedProcesses.Add(keeperProcess);
+            var keeperPid = keeperProcess.Id;
+            var roles = new OwnerRoleBootstrap(Path.Combine(fixture.StateDirectory, "runtime"));
+            using var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Updater));
+            var ownerIdentity = new ComponentProcessIdentity(initialOwner.Id,
+                initialOwner.StartTime.ToUniversalTime().Ticks, ownerExe);
+            var executor = new OwnerUpdateExecutor(release, port,
+                async (start, reconnect, capture, ct) =>
+                {
+                    var pid = await ComponentUpdateProcess.StartOwnerAndWaitAsync(start, reconnect, capture, ct);
+                    startedOwner = Process.GetProcessById(pid);
+                    ownedProcesses.Add(startedOwner);
+                    return pid;
+                },
+                ComponentUpdateProcess.StopAsync,
+                ct => client.PrepareOwnerUpdateAsync(ct),
+                () => client.ResumeOwnerUpdateAsync(),
+                async _ =>
+                {
+                    var liveOwner = startedOwner ?? initialOwner
+                        ?? throw new InvalidOperationException("No Owner process was captured.");
+                    using var liveKeeper = FindSingleProcess(Path.Combine(keeper, "RouterBalancing.Keeper.exe"));
+                    using var statusClient = new OwnerControlGrpcClient(
+                        await roles.ReadCurrentAsync(OwnerRole.Ui));
+                    var status = await statusClient.GetStatusAsync();
+                    var socket = LegacyProcessReadiness.GetListeningPorts(liveOwner.Id).Contains(port)
+                        ? $"127.0.0.1:{port}" : "missing";
+                    return new ComponentBackendEvidence(liveOwner.Id, liveKeeper.Id, socket, status.DispatchAllowed);
+                },
+                dataDirectory: fixture.StateDirectory,
+                runtimeDirectory: fixture.StateDirectory);
+
+            var outcome = await executor.ExecuteOwnerOnlyAsync(CreateOwnerManifest(candidate, "1.14.0"),
+                candidate, ownerIdentity, CancellationToken.None);
+
+            Assert.True(outcome == ComponentUpdateOutcome.Committed, executor.LastError?.ToString());
+            Assert.True(initialOwner.HasExited);
+            Assert.NotNull(startedOwner);
+            Assert.False(startedOwner.HasExited);
+            Assert.Equal(ownerExe, startedOwner.MainModule?.FileName);
+            Assert.Contains(port, LegacyProcessReadiness.GetListeningPorts(startedOwner.Id));
+            Assert.Equal("owner-candidate", File.ReadAllText(Path.Combine(release, "Owner", "update-marker.txt")));
+            Assert.Equal(keeperPid, keeperProcess.Id);
+            Assert.False(keeperProcess.HasExited);
+            using var restartedClient = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui));
+            Assert.True((await restartedClient.GetStatusAsync()).DispatchAllowed);
+        }
+        finally
+        {
+            foreach (var process in ownedProcesses)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill();
+                        if (!process.WaitForExit(30_000))
+                            throw new TimeoutException($"Tracked test process {process.Id} did not exit.");
+                    }
+                }
+                catch (InvalidOperationException) { }
+                finally { process.Dispose(); }
+            }
+        }
+    }
+
+    private static Process FindSingleProcess(string executable)
+    {
+        return Process.GetProcesses().Single(process =>
+        {
+            try
+            {
+                return string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        });
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+    }
+
+    private static void WriteComponentManifest(string root, string releaseId)
+    {
+        File.WriteAllText(Path.Combine(root, "component-manifest.json"),
+            JsonSerializer.Serialize(CreateOwnerManifest(root, releaseId)));
+    }
+
+    private static ComponentUpdateManifest CreateOwnerManifest(string root, string releaseId)
+    {
+        using var bundle = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
+        var files = bundle.RootElement.GetProperty("files").EnumerateArray()
+            .Select(file => new ComponentFile(file.GetProperty("path").GetString()!,
+                file.GetProperty("sha256").GetString()!)).ToArray();
+        var manifest = new ComponentUpdateManifest
+        {
+            ReleaseId = releaseId,
+            ProtocolMajor = 1,
+            ProtocolMinorMinimum = 0,
+            ProtocolMinorMaximum = 0,
+        };
+        manifest.Components.Add(new ComponentPayload(ComponentKind.App, false, "1.13.5",
+            files.Where(file => file.Path.StartsWith("App/", StringComparison.Ordinal)).ToList()));
+        manifest.Components.Add(new ComponentPayload(ComponentKind.Owner, true, releaseId,
+            files.Where(file => file.Path.StartsWith("Owner/", StringComparison.Ordinal)).ToList()));
+        manifest.Components.Add(new ComponentPayload(ComponentKind.Keeper, false, "1.13.5",
+            files.Where(file => file.Path.StartsWith("Keeper/", StringComparison.Ordinal)).ToList()));
+        return manifest;
+    }
+
     private static void TrackProcessesUnder(LegacyReleasedFixture fixture)
     {
         foreach (var process in Process.GetProcesses())
@@ -154,6 +423,7 @@ public sealed class OwnerRestartSmokeTests
     private static void WriteManifest(string release, string releaseId)
     {
         var files = Directory.EnumerateFiles(release, "*", SearchOption.AllDirectories)
+            .Where(path => !path.Equals(Path.Combine(release, "bundle.json"), StringComparison.OrdinalIgnoreCase))
             .Select(path => new GenerationBundleFile(Path.GetRelativePath(release, path).Replace('\\', '/'),
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant()))
             .ToArray();
@@ -168,7 +438,8 @@ public sealed class OwnerRestartSmokeTests
             KeeperEntryPoint = "Keeper/RouterBalancing.Keeper.exe",
             Files = files,
         };
-        File.WriteAllText(Path.Combine(release, "bundle.json"), JsonSerializer.Serialize(manifest));
+        File.WriteAllText(Path.Combine(release, "bundle.json"), JsonSerializer.Serialize(manifest,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
     }
 
     private static async Task WaitForHealthAsync(Process owner, int port)

@@ -71,6 +71,29 @@ public sealed class OwnerControlGrpcService(
             await responseStream.WriteAsync(item, context.CancellationToken);
     }
 
+    /// <summary>Planned Owner update: chặn admission, drain và trả reconnect metadata.</summary>
+    public override async Task<GetOwnerReconnectResponse> BeginOwnerUpdate(Google.Protobuf.WellKnownTypes.Empty request,
+        ServerCallContext context)
+    {
+        var reconnect = await control.PrepareOwnerUpdateAsync(context.CancellationToken);
+        return new GetOwnerReconnectResponse
+        {
+            GenerationId = reconnect.GenerationId.ToString(),
+            PipeName = reconnect.PipeName,
+            Capability = reconnect.Capability,
+            ProcessStartedUtcTicks = reconnect.ProcessStartedUtcTicks,
+            ReleaseId = reconnect.ReleaseId,
+        };
+    }
+
+    /// <summary>Mở lại admission khi update bị hủy trước khi Owner process dừng.</summary>
+    public override async Task<Acknowledgement> ResumeOwnerUpdate(Google.Protobuf.WellKnownTypes.Empty request,
+        ServerCallContext context)
+    {
+        await control.ResumeOwnerUpdateAsync();
+        return new Acknowledgement { Accepted = true };
+    }
+
     /// <summary>Operator stop: retire registered processes rồi dừng Owner listener.</summary>
     public override async Task<Acknowledgement> Shutdown(HandoffCommand request, ServerCallContext context)
     {

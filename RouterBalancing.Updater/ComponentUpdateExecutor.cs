@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Runtime.Versioning;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Contracts.Updates;
 
@@ -13,7 +14,8 @@ namespace RouterBalancing.Updater;
 public sealed record ComponentProcessIdentity(int ProcessId, long StartedUtcTicks, string ExecutablePath);
 
 /// <summary>Backend evidence phải giữ nguyên trong App-only update.</summary>
-public sealed record ComponentBackendEvidence(int OwnerProcessId, int KeeperProcessId, string PublicSocket);
+public sealed record ComponentBackendEvidence(int OwnerProcessId, int KeeperProcessId, string PublicSocket,
+    bool DispatchAllowed = true);
 
 /// <summary>Exact-process operations cho component updater.</summary>
 public static class ComponentUpdateProcess
@@ -46,6 +48,35 @@ public static class ComponentUpdateProcess
         }
     }
 
+    /// <summary>Attach Owner vào Keeper hiện có và chờ public listener của đúng Owner PID.</summary>
+    [SupportedOSPlatform("windows")]
+    public static async Task<int> StartOwnerAndWaitAsync(ProcessStartInfo start, GenerationBootstrap reconnect,
+        Action<ComponentProcessIdentity> captureIdentity, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        ArgumentNullException.ThrowIfNull(reconnect);
+        ArgumentNullException.ThrowIfNull(captureIdentity);
+        start.RedirectStandardInput = true;
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("Socket Owner could not be started.");
+        try
+        {
+            captureIdentity(new ComponentProcessIdentity(process.Id,
+                process.StartTime.ToUniversalTime().Ticks,
+                process.MainModule?.FileName ?? start.FileName));
+            await GenerationReconnect.WriteAsync(process.StandardInput.BaseStream, reconnect);
+            process.StandardInput.Close();
+            await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), cancellationToken);
+            return process.Id;
+        }
+        catch
+        {
+            if (!process.HasExited) process.Kill();
+            await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            throw;
+        }
+    }
+
     /// <summary>Dừng đúng App identity; identity lệch làm update fail closed và không kill process khác.</summary>
     public static async Task StopAsync(ComponentProcessIdentity identity, CancellationToken cancellationToken)
     {
@@ -63,8 +94,10 @@ public static class ComponentUpdateProcess
                     StringComparison.OrdinalIgnoreCase);
             if (!identityMatches) throw new InvalidDataException("App process identity does not match.");
             // App-only: Owner/Keeper là descendants cần sống tiếp, không kill cả process tree.
-            process.Kill();
-            await process.WaitForExitAsync(cancellationToken);
+            try { process.Kill(); }
+            catch (InvalidOperationException) when (process.HasExited) { return; }
+            // Sau Kill phải chờ exact process exit kể cả cancellation để rollback không start trùng listener.
+            await process.WaitForExitAsync(CancellationToken.None);
         }
     }
 }

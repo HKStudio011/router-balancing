@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
 using RouterBalancing.SocketOwner.PublicHttp;
+using RouterBalancing.Contracts.Generations;
 
 if (!OperatingSystem.IsWindows())
 {
@@ -48,15 +49,27 @@ try
     using var registry = new GenerationClientRegistry();
     using var processes = new GenerationProcessRegistry();
     var generationId = Guid.NewGuid();
-    var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
-        initializeStorage: true, releaseId: releaseId);
-    StartupTrace("KeeperStarting");
-    initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
-    StartupTrace("KeeperStarted");
-    processes.Register(initialKeeper);
-    await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
-        launch.ReleaseId, launch.ProcessStartedUtcTicks);
-    StartupTrace("KeeperRegistered");
+    if (values.TryGetValue("--attach-keeper", out var attachValue) && bool.Parse(attachValue))
+    {
+        StartupTrace("KeeperAttaching");
+        var reconnect = await GenerationReconnect.ReadAsync(Console.OpenStandardInput());
+        generationId = reconnect.GenerationId;
+        await registry.RegisterAsync(generationId, reconnect.PipeName, reconnect.Capability,
+            reconnect.ReleaseId, reconnect.ProcessStartedUtcTicks);
+        StartupTrace("KeeperAttached");
+    }
+    else
+    {
+        var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
+            initializeStorage: true, releaseId: releaseId);
+        StartupTrace("KeeperStarting");
+        initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
+        StartupTrace("KeeperStarted");
+        processes.Register(initialKeeper);
+        await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
+            launch.ReleaseId, launch.ProcessStartedUtcTicks);
+        StartupTrace("KeeperRegistered");
+    }
     var coordinator = new GenerationHandoffCoordinator(registry,
         new HandoffJournal(Path.Combine(RuntimeDataDirectory(), "handoff-journal.json")));
     await coordinator.RecoverAsync();
