@@ -62,6 +62,75 @@ public sealed class GenerationalUpdateLauncherTests
     }
 
     [Fact]
+    public void SupervisorStaging_Cleanup_DeletesOnlyPreparedDirectoryAndDoesNotThrow()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-cleanup-").FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(root, "package-a")).FullName;
+        var sibling = Directory.CreateDirectory(Path.Combine(root, "package-b")).FullName;
+        File.WriteAllText(Path.Combine(staging, "payload.dll"), "payload");
+        File.WriteAllText(Path.Combine(sibling, "keep.dll"), "keep");
+        try
+        {
+            GenerationalUpdateLauncher.CleanupSupervisorStaging(staging);
+            GenerationalUpdateLauncher.CleanupSupervisorStaging(staging);
+
+            Assert.False(Directory.Exists(staging));
+            Assert.True(File.Exists(Path.Combine(sibling, "keep.dll")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SupervisorStaging_CleanupFailure_DoesNotThrow()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-cleanup-lock-").FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(root, "package-a")).FullName;
+        var lockedPath = Path.Combine(staging, "payload.dll");
+        using var locked = new FileStream(lockedPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            GenerationalUpdateLauncher.CleanupSupervisorStaging(staging);
+
+            Assert.True(Directory.Exists(staging));
+        }
+        finally
+        {
+            locked.Dispose();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SupervisorStaging_LiveUpdater_IsRetainedUntilConfirmedExit()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-live-").FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(root, "package-a")).FullName;
+        var start = new ProcessStartInfo { FileName = "pwsh", UseShellExecute = false };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add("Start-Sleep -Seconds 30");
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start updater fixture.");
+        try
+        {
+            GenerationalUpdateLauncher.CleanupSupervisorStagingIfExited(process, staging);
+            Assert.True(Directory.Exists(staging));
+
+            process.Kill();
+            await process.WaitForExitAsync();
+            GenerationalUpdateLauncher.CleanupSupervisorStagingIfExited(process, staging);
+            Assert.False(Directory.Exists(staging));
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WaitForProcessExitAsync_Timeout_StopsExactProcessAndThrows()
     {
         var start = new ProcessStartInfo

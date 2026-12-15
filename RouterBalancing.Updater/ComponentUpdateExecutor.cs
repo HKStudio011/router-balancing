@@ -86,15 +86,20 @@ public static class ComponentUpdateProcess
         catch (ArgumentException) { return; }
         using (process)
         {
-            if (process.HasExited) return;
-            var executable = process.MainModule?.FileName;
-            var identityMatches = process.StartTime.ToUniversalTime().Ticks == identity.StartedUtcTicks
-                && !string.IsNullOrWhiteSpace(executable)
-                && string.Equals(Path.GetFullPath(executable), Path.GetFullPath(identity.ExecutablePath),
-                    StringComparison.OrdinalIgnoreCase);
-            if (!identityMatches) throw new InvalidDataException("App process identity does not match.");
-            // App-only: Owner/Keeper là descendants cần sống tiếp, không kill cả process tree.
-            try { process.Kill(); }
+            try
+            {
+                if (process.HasExited) return;
+                var executable = process.MainModule?.FileName;
+                // Natural exit giữa identity read: MainModule có thể null; process sống thiếu path vẫn reject.
+                if (executable is null && process.HasExited) return;
+                var identityMatches = process.StartTime.ToUniversalTime().Ticks == identity.StartedUtcTicks
+                    && !string.IsNullOrWhiteSpace(executable)
+                    && string.Equals(Path.GetFullPath(executable), Path.GetFullPath(identity.ExecutablePath),
+                        StringComparison.OrdinalIgnoreCase);
+                if (!identityMatches) throw new InvalidDataException("App process identity does not match.");
+                // App-only: Owner/Keeper là descendants cần sống tiếp, không kill cả process tree.
+                process.Kill();
+            }
             catch (InvalidOperationException) when (process.HasExited) { return; }
             // Sau Kill phải chờ exact process exit kể cả cancellation để rollback không start trùng listener.
             await process.WaitForExitAsync(CancellationToken.None);

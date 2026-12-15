@@ -198,7 +198,17 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
         var identity = new ComponentProcessIdentity(app.Id,
             process.StartTime.ToUniversalTime().Ticks, app.ExePath);
 
-        await ComponentUpdateProcess.StopAsync(identity, CancellationToken.None);
+        try
+        {
+            await ComponentUpdateProcess.StopAsync(identity, CancellationToken.None);
+        }
+        catch (InvalidDataException ex)
+        {
+            using var actual = Process.GetProcessById(app.Id);
+            throw new InvalidDataException(
+                $"Expected ticks={identity.StartedUtcTicks}, exe={identity.ExecutablePath}; " +
+                $"actual ticks={actual.StartTime.ToUniversalTime().Ticks}, exe={actual.MainModule?.FileName}", ex);
+        }
 
         Assert.True(app.WaitForExit(5000));
     }

@@ -160,33 +160,73 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             await File.ReadAllTextAsync(_launchSettingsPath));
         var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
-        var updater = Path.Combine(AppContext.BaseDirectory, "RouterBalancing.Updater.exe");
-        var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
-        start.ArgumentList.Add("--generation");
-        start.ArgumentList.Add("--zip");
-        start.ArgumentList.Add(zipPath);
-        start.ArgumentList.Add("--signature");
-        start.ArgumentList.Add(zipPath + ".sig");
-        start.ArgumentList.Add("--public-key");
-        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
-        start.ArgumentList.Add("--release-id");
-        start.ArgumentList.Add(releaseId);
-        start.ArgumentList.Add("--staging-root");
-        start.ArgumentList.Add(Path.Combine(generationsRoot, "staging"));
-        start.ArgumentList.Add("--generations-root");
-        start.ArgumentList.Add(generationsRoot);
-        start.ArgumentList.Add("--owner-role-directory");
-        start.ArgumentList.Add(settings.RoleDirectory);
-        using var process = Process.Start(start)
-            ?? throw new InvalidOperationException("Generation updater could not be started.");
-        await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
-        if (process.ExitCode != 0) return false;
-        var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
-        using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
-        var committed = await WaitForCommitAsync(owner);
-        var finalDirectory = Path.Combine(generationsRoot, releaseId);
-        StartApplicationAfterCurrentExit(finalDirectory);
-        _ = committed;
-        return true;
+        var stagingRoot = Path.Combine(generationsRoot, "staging");
+        var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot);
+        Process? process = null;
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = prepared.ExecutablePath,
+                WorkingDirectory = prepared.WorkingDirectory,
+                UseShellExecute = false,
+            };
+            start.ArgumentList.Add("--generation");
+            start.ArgumentList.Add("--zip");
+            start.ArgumentList.Add(zipPath);
+            start.ArgumentList.Add("--signature");
+            start.ArgumentList.Add(zipPath + ".sig");
+            start.ArgumentList.Add("--public-key");
+            start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+            start.ArgumentList.Add("--release-id");
+            start.ArgumentList.Add(releaseId);
+            start.ArgumentList.Add("--staging-root");
+            start.ArgumentList.Add(stagingRoot);
+            start.ArgumentList.Add("--generations-root");
+            start.ArgumentList.Add(generationsRoot);
+            start.ArgumentList.Add("--owner-role-directory");
+            start.ArgumentList.Add(settings.RoleDirectory);
+            process = Process.Start(start)
+                ?? throw new InvalidOperationException("Generation updater could not be started.");
+            await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
+            if (process.ExitCode != 0) return false;
+            var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
+            using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
+            var committed = await WaitForCommitAsync(owner);
+            var finalDirectory = Path.Combine(generationsRoot, releaseId);
+            StartApplicationAfterCurrentExit(finalDirectory);
+            _ = committed;
+            return true;
+        }
+        finally
+        {
+            CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
+            process?.Dispose();
+        }
+    }
+
+    internal static void CleanupSupervisorStagingIfExited(Process? process, string stagingDirectory)
+    {
+        bool exited;
+        try { exited = process is null || process.HasExited; }
+        catch (InvalidOperationException) { exited = false; }
+        if (exited)
+        {
+            CleanupSupervisorStaging(stagingDirectory);
+            return;
+        }
+        Console.Error.WriteLine("Supervisor staging retained because the updater has not exited.");
+    }
+
+    internal static void CleanupSupervisorStaging(string stagingDirectory)
+    {
+        try
+        {
+            if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Supervisor staging cleanup failed: {ex.Message}");
+        }
     }
 }
