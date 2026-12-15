@@ -130,16 +130,32 @@ public sealed class ComponentUpdateExecutor
     }
 
     /// <summary>Swap App sau prevalidation; restore App/manifest cũ nếu candidate không sẵn sàng.</summary>
-    public async Task<ComponentUpdateOutcome> ExecuteAppOnlyAsync(ComponentUpdateManifest manifest,
-        string candidateRoot, ComponentProcessIdentity app, CancellationToken cancellationToken)
+    public Task<ComponentUpdateOutcome> ExecuteAppOnlyAsync(ComponentUpdateManifest manifest,
+        string candidateRoot, ComponentProcessIdentity app, CancellationToken cancellationToken) =>
+        ExecuteAppCoreAsync(manifest, candidateRoot, app, cancellationToken, combined: false);
+
+    /// <summary>Chạy App cuối trong combined plan sau khi stable backend đã khớp final candidate.</summary>
+    public Task<ComponentUpdateOutcome> ExecuteCombinedAppAsync(ComponentUpdateManifest manifest,
+        string candidateRoot, ComponentProcessIdentity app, CancellationToken cancellationToken) =>
+        ExecuteAppCoreAsync(manifest, candidateRoot, app, cancellationToken, combined: true);
+
+    private async Task<ComponentUpdateOutcome> ExecuteAppCoreAsync(ComponentUpdateManifest manifest,
+        string candidateRoot, ComponentProcessIdentity app, CancellationToken cancellationToken, bool combined)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentException.ThrowIfNullOrEmpty(candidateRoot);
         ArgumentNullException.ThrowIfNull(app);
         var candidateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateRoot));
-        var action = ComponentUpdatePlanner.Build(manifest).Actions.Single();
-        if (action.Kind != ComponentUpdateActionKind.ApplyApp || action.Component != ComponentKind.App)
-            throw new InvalidDataException("Executor only accepts an App-only plan.");
+        var actions = ComponentUpdatePlanner.Build(manifest).Actions;
+        if ((!combined && (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.ApplyApp
+                || actions[0].Component != ComponentKind.App))
+            || (combined && (actions.Count < 2 || actions[^1].Kind != ComponentUpdateActionKind.ApplyApp
+                || actions[^1].Component != ComponentKind.App)))
+        {
+            throw new InvalidDataException(combined
+                ? "Executor only accepts App as the last action of a combined plan."
+                : "Executor only accepts an App-only plan.");
+        }
 
         var candidate = GenerationBundleManifestLoader.LoadAndValidate(
             candidateDirectory, manifest.ReleaseId, "win-x64");

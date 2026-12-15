@@ -299,10 +299,22 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
         Process? child = null;
         try
         {
-            for (var attempt = 0; attempt < 100 && !File.Exists(childIdPath); attempt++)
-                await Task.Delay(50);
-            Assert.True(File.Exists(childIdPath), "Backend child did not start.");
-            child = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(childIdPath)));
+            var childPid = 0;
+            for (var attempt = 0; attempt < 100 && childPid == 0; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(childIdPath))
+                        int.TryParse(await File.ReadAllTextAsync(childIdPath), out childPid);
+                }
+                catch (IOException)
+                {
+                    // Set-Content có thể chưa nhả handle sau khi File.Exists đã thành công.
+                }
+                if (childPid == 0) await Task.Delay(50);
+            }
+            Assert.True(childPid > 0, "Backend child did not start or publish a readable PID.");
+            child = Process.GetProcessById(childPid);
             var identity = new ComponentProcessIdentity(parent.Id,
                 parent.StartTime.ToUniversalTime().Ticks, parent.MainModule!.FileName!);
 

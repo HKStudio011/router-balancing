@@ -19,8 +19,10 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("rb-keeper-integration-").FullName;
 
-    [Fact(Explicit = true)]
-    public async Task PrepareKeeperOnlyAsync_RealHandoff_DrainsDatasetAndCommits()
+    [Theory(Explicit = true)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrepareKeeperAsync_RealHandoff_DrainsDatasetAndCommits(bool combined)
     {
         using var key = new TestSigningKey();
         await using var fixture = new Processes.HandoffProcessFixture(
@@ -41,10 +43,30 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
             var requestId = await SendAsync(fixture, clientKey);
             await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory, requestId,
                 TimeSpan.FromSeconds(10));
+            var launchRecord = Path.Combine(Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")!,
+                "owner-launch.json");
             var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
                 currentPayloadRoot: candidate.Current);
-            await updates.PrepareKeeperOnlyAsync(candidate.Manifest, candidate.Request, CancellationToken.None);
-            await updates.Completion.WaitAsync(TimeSpan.FromSeconds(60));
+            if (combined)
+            {
+                var app = candidate.Manifest.Components.Single(component => component.Kind == ComponentKind.App);
+                candidate.Manifest.Components[0] = app with { Changed = true, Version = "1.14.0" };
+                File.WriteAllText(Path.Combine(candidate.Request.FinalDirectory, "component-manifest.json"),
+                    System.Text.Json.JsonSerializer.Serialize(candidate.Manifest));
+                WriteBundle(candidate.Request.FinalDirectory, "1.14.0");
+                File.Delete(candidate.Request.PackagePath);
+                ZipFile.CreateFromDirectory(candidate.Request.FinalDirectory, candidate.Request.PackagePath);
+                File.WriteAllText(candidate.Request.SignaturePath,
+                    key.SignToBase64(File.ReadAllBytes(candidate.Request.PackagePath)));
+                Directory.CreateDirectory(Path.GetDirectoryName(launchRecord)!);
+                File.WriteAllText(launchRecord, "previous-launch-record");
+                await updates.PrepareCombinedKeeperAsync(candidate.Manifest, candidate.Request, CancellationToken.None);
+            }
+            else
+            {
+                await updates.PrepareKeeperOnlyAsync(candidate.Manifest, candidate.Request, CancellationToken.None);
+            }
+            await updates.WaitForCommittedHandoffAsync().WaitAsync(TimeSpan.FromSeconds(60));
 
             var handoff = fixture.Coordinator.Current!;
             Assert.Equal(HandoffLifecycleState.Committed, handoff.State);
@@ -55,6 +77,20 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
                 DatasetPaths.FileName(DateOnly.FromDateTime(DateTime.UtcNow)));
             Assert.True(File.GetLastWriteTimeUtc(dailyFile) <= handoff.ActivationCommittedAt);
             Assert.True(IsProcessRunning(candidate.KeeperExecutable));
+            if (combined)
+            {
+                Assert.Equal("previous-launch-record", File.ReadAllText(launchRecord));
+                await Assert.ThrowsAsync<InvalidDataException>(() => updates.FinalizeCombinedLaunchAsync(candidate.Request));
+                Assert.Equal("previous-launch-record", File.ReadAllText(launchRecord));
+                Directory.Delete(candidate.Current, recursive: true);
+                CopyDirectory(candidate.Request.FinalDirectory, candidate.Current);
+                await updates.FinalizeCombinedLaunchAsync(candidate.Request);
+                using var record = System.Text.Json.JsonDocument.Parse(File.ReadAllText(launchRecord));
+                Assert.Equal(candidate.Current, record.RootElement.GetProperty("generationDirectory").GetString());
+                Assert.Equal(Path.Combine(candidate.Current, "Owner", "RouterBalancing.SocketOwner.exe"),
+                    record.RootElement.GetProperty("ownerExecutablePath").GetString());
+                Assert.True(record.RootElement.GetProperty("currentPayload").GetBoolean());
+            }
         }
         finally
         {
@@ -261,6 +297,19 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
     private static void RestoreEnvironment(IReadOnlyDictionary<string, string?> previous)
     {
         foreach (var pair in previous) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
     }
 
     private string NewTempDirectory(string name)

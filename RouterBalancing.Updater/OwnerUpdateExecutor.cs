@@ -265,7 +265,7 @@ public sealed class OwnerUpdateExecutor
         before.KeeperProcessId == after.KeeperProcessId
         && before.PublicSocket == after.PublicSocket && after.DispatchAllowed;
 
-    private static void ValidateDiskManifest(string candidateDirectory, ComponentUpdateManifest planned)
+    internal static void ValidateDiskManifest(string candidateDirectory, ComponentUpdateManifest planned)
     {
         ComponentUpdateManifest? disk;
         try

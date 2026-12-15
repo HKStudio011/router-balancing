@@ -13,8 +13,10 @@ namespace router_balancing_test.Update;
 
 public sealed class OwnerRestartSmokeTests
 {
-    [Fact(Explicit = true)]
-    public async Task OwnerRestart_CamelCaseLaunchRecord_RestartsOwnerAndReturnsStatus()
+    [Theory(Explicit = true)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnerRestart_LaunchRecord_RestartsOwnerAndReturnsStatus(bool currentPayload)
     {
         using var fixture = new LegacyReleasedFixture(deleteOnDispose: false);
         using var key = new TestSigningKey();
@@ -30,20 +32,28 @@ public sealed class OwnerRestartSmokeTests
         await Publish("router-balancing/router-balancing.csproj", app,
             "-f", "net10.0-windows10.0.19041.0", "-p:UseMonoRuntime=false");
         Mark(fixture, "Published");
+        File.WriteAllText(Path.Combine(release, "router-balancing.exe"), "root-entry");
         WriteManifest(release, "restart-a");
         var zip = Path.Combine(fixture.Root, "restart-a.zip");
         ZipFile.CreateFromDirectory(release, zip);
         var signature = zip + ".sig";
         File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
         var port = FreePort();
-        var ownerExe = Path.Combine(owner, "RouterBalancing.SocketOwner.exe");
+        var launchRoot = release;
+        if (currentPayload)
+        {
+            launchRoot = Path.Combine(fixture.InstallRoot, "stable-install");
+            CopyDirectory(release, launchRoot);
+        }
+        var ownerExe = Path.Combine(launchRoot, "Owner", "RouterBalancing.SocketOwner.exe");
         var ownerStart = fixture.CreateProcess(ownerExe);
-        ownerStart.WorkingDirectory = owner;
+        ownerStart.WorkingDirectory = Path.GetDirectoryName(ownerExe);
         ownerStart.RedirectStandardOutput = false;
         ownerStart.RedirectStandardError = false;
         ownerStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
-        AddArguments(ownerStart, "--generation-dir", release, "--package", zip,
+        AddArguments(ownerStart, "--generation-dir", launchRoot, "--package", zip,
             "--signature", signature, "--public-key", key.PublicKeyBase64, "--port", port.ToString());
+        if (currentPayload) AddArguments(ownerStart, "--current-payload", "true");
         using var ownerProcess = Process.Start(ownerStart)
             ?? throw new InvalidOperationException("Cannot start initial Owner.");
         fixture.Track(ownerProcess);
@@ -54,7 +64,8 @@ public sealed class OwnerRestartSmokeTests
         File.WriteAllText(launchSettingsPath, JsonSerializer.Serialize(new
         {
             ownerExecutablePath = ownerExe,
-            generationDirectory = release,
+            generationDirectory = launchRoot,
+            currentPayload,
             packagePath = zip,
             signaturePath = signature,
             publicKeyBase64 = key.PublicKeyBase64,

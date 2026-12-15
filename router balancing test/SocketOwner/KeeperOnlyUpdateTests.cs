@@ -44,6 +44,35 @@ public sealed class KeeperOnlyUpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task PrepareCombinedKeeperAsync_PendingAppChange_ReachesTrustedPackageVerification()
+    {
+        var fixture = CreateFixture();
+        var appPath = Path.Combine(fixture.Candidate, "App", "router-balancing.exe");
+        File.WriteAllText(appPath, "new-app");
+        var app = fixture.Manifest.Components.Single(component => component.Kind == ComponentKind.App);
+        app = app with
+        {
+            Changed = true,
+            Version = "1.14.0",
+            Files = app.Files.Select(file => file.Path == "App/router-balancing.exe"
+                ? file with { Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(appPath))).ToLowerInvariant() }
+                : file).ToList(),
+        };
+        fixture.Manifest.Components[0] = app;
+        File.WriteAllText(Path.Combine(fixture.Candidate, "component-manifest.json"), JsonSerializer.Serialize(fixture.Manifest));
+        WriteBundle(fixture.Candidate, "1.14.0");
+        using var registry = new GenerationClientRegistry();
+        using var processes = new GenerationProcessRegistry();
+        var updates = new GenerationUpdateService(registry, new GenerationHandoffCoordinator(registry), processes,
+            currentPayloadRoot: fixture.Current);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => updates.PrepareCombinedKeeperAsync(
+            fixture.Manifest, fixture.Request, CancellationToken.None));
+
+        Assert.Contains("signature", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task PrepareKeeperOnlyAsync_UnchangedHashMismatch_IsRejectedBeforeHandoff()
     {
         var fixture = CreateFixture();

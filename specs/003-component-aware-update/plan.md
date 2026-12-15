@@ -150,6 +150,9 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 - Chặn ingress, drain, stop/start Owner, reconnect Keeper và mở lại listener sau readiness.
 - Owner failure phải restore Owner cũ hoặc báo `RecoveryRequired`; không giả public health.
 - Combined update xử lý backend trước, App cuối cùng, chỉ component được khai báo.
+- **T024 mixed-payload protocol (đã chốt với người dùng):** Keeper combined handoff chạy từ final candidate; không launch từ intermediate staging. Nếu Owner thay đổi, tạo intermediate package có Owner mới nhưng App/Keeper disk cũ để tái sử dụng Owner-only executor mà không ghi final manifest sớm. Sau backend commit, swap stable Keeper bằng backup/restore và ghi bundle khớp mixed disk; App luôn chạy cuối từ final candidate và ghi final combined manifest. Mỗi intermediate/final disk state phải qua hash validation.
+- Combined Keeper handoff không ghi `owner-launch.json` tới candidate. Giữ launch record cũ trong toàn bộ mixed state; chỉ sau khi stable final bundle khớp signed candidate mới ghi record trỏ tới stable root với `currentPayload=true` để cold start dùng current-payload validation thay vì immutable generation path. `RecoveryRequired` phải giữ work/backup cho recovery, không cleanup evidence duy nhất.
+- Nếu Keeper hoặc Owner đã commit mà bước sau fail, combined trả `RecoveryRequired`; không ghi `RolledBack` cho toàn bộ release khi backend mới vẫn đang chạy. Chỉ failure trước mọi component commit mới được trả outcome rollback của chính stage đó.
 - **Gate:** Owner reconnect và combined ordering đạt, planned disconnect hiển thị rõ.
 
 ### Phase 5 — Package updater và migration từ released `v1.12.4`

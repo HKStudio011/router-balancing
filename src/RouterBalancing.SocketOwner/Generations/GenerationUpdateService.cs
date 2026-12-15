@@ -30,16 +30,51 @@ public sealed class GenerationUpdateService(
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
     public Task Completion => _completion;
 
+    /// <summary>Chờ handoff kết thúc và fail closed nếu terminal state không phải Committed.</summary>
+    public async Task WaitForCommittedHandoffAsync(CancellationToken cancellationToken = default)
+    {
+        await Completion.WaitAsync(cancellationToken);
+        if (coordinator.Current?.State is not HandoffLifecycleState.Committed)
+            throw new InvalidOperationException("Keeper handoff did not reach committed readiness.");
+    }
+
+    /// <summary>Ghi launch record stable-root chỉ sau khi final bundle khớp signed candidate.</summary>
+    public Task FinalizeCombinedLaunchAsync(PrepareHandoffRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        GenerationPackageInspector.ValidateCurrentPayload(_currentPayloadRoot);
+        var stableHash = HashFile(Path.Combine(_currentPayloadRoot, "bundle.json"));
+        var candidateHash = HashFile(Path.Combine(request.FinalDirectory, "bundle.json"));
+        if (!stableHash.Equals(candidateHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Stable combined payload does not match the signed candidate bundle.");
+        return PersistLaunchAsync(request, _currentPayloadRoot, currentPayload: true);
+    }
+
     /// <summary>Validate Keeper-only manifest rồi dùng full Owner-controlled handoff hiện có.</summary>
-    public async Task PrepareKeeperOnlyAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
-        CancellationToken cancellationToken = default)
+    public Task PrepareKeeperOnlyAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken = default) =>
+        PrepareKeeperCoreAsync(manifest, request, cancellationToken, combined: false);
+
+    /// <summary>Chạy Keeper đầu trong combined plan; App/Owner changed được để các stage sau xử lý.</summary>
+    public Task PrepareCombinedKeeperAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken = default) =>
+        PrepareKeeperCoreAsync(manifest, request, cancellationToken, combined: true);
+
+    private async Task PrepareKeeperCoreAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken, bool combined)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(request);
         var actions = ComponentUpdatePlanner.Build(manifest).Actions;
-        if (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
-            || actions[0].Component != ComponentKind.Keeper)
-            throw new InvalidDataException("Only a Keeper-only plan is accepted.");
+        if ((!combined && (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
+                || actions[0].Component != ComponentKind.Keeper))
+            || (combined && (actions.Count < 2 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
+                || actions[0].Component != ComponentKind.Keeper)))
+        {
+            throw new InvalidDataException(combined
+                ? "Only Keeper as the first action of a combined plan is accepted."
+                : "Only a Keeper-only plan is accepted.");
+        }
         if (request.ReleaseId != manifest.ReleaseId)
             throw new InvalidDataException("Handoff release does not match the component manifest.");
         foreach (var kind in Enum.GetValues<ComponentKind>())
@@ -76,11 +111,15 @@ public sealed class GenerationUpdateService(
                 }
             }
         }
-        await PrepareAsync(request, cancellationToken);
+        await PrepareCoreAsync(request, cancellationToken, persistLaunch: !combined);
     }
 
     /// <summary>Revalidate, launch new Keeper rồi bắt đầu handoff; updater không activate trực tiếp.</summary>
-    public async Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default)
+    public Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default) =>
+        PrepareCoreAsync(request, cancellationToken, persistLaunch: true);
+
+    private async Task PrepareCoreAsync(PrepareHandoffRequest request, CancellationToken cancellationToken,
+        bool persistLaunch)
     {
         await _prepareGate.WaitAsync(cancellationToken);
         try
@@ -103,7 +142,9 @@ public sealed class GenerationUpdateService(
             processes.Register(process);
             await coordinator.PrepareAsync(oldId, newId, launch.PipeName, launch.Capability,
                 launch.ReleaseId, launch.ProcessStartedUtcTicks);
-            coordinator.CommitFinalizer = () => PersistCommittedLaunchAsync(launchRequest);
+            coordinator.CommitFinalizer = persistLaunch
+                ? () => PersistCommittedLaunchAsync(launchRequest)
+                : () => Task.CompletedTask;
         }
         catch
         {
@@ -211,14 +252,19 @@ public sealed class GenerationUpdateService(
         }
     }
 
-    private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest)
+    private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest) =>
+        PersistLaunchAsync(launchRequest, launchRequest.FinalDirectory, currentPayload: false);
+
+    private Task PersistLaunchAsync(PrepareHandoffRequest launchRequest, string generationDirectory,
+        bool currentPayload)
     {
         var stateDirectory = ResolveRuntimeStateDirectory();
         Directory.CreateDirectory(stateDirectory);
         var record = new
         {
-            ownerExecutablePath = Path.Combine(launchRequest.FinalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
-            generationDirectory = launchRequest.FinalDirectory,
+            ownerExecutablePath = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory,
+            currentPayload,
             packagePath = launchRequest.PackagePath,
             signaturePath = launchRequest.SignaturePath,
             publicKeyBase64 = RouterBalancing.Contracts.Generations.GenerationTrustedReleaseKey.PublicKeyBase64,

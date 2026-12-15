@@ -196,6 +196,11 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
         };
         start.ArgumentList.Add("--generation-dir");
         start.ArgumentList.Add(settings.GenerationDirectory);
+        if (settings.CurrentPayload)
+        {
+            start.ArgumentList.Add("--current-payload");
+            start.ArgumentList.Add("true");
+        }
         start.ArgumentList.Add("--package");
         start.ArgumentList.Add(settings.PackagePath);
         start.ArgumentList.Add("--signature");
@@ -336,5 +341,5 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
     /// <summary>Launch metadata không chứa secret; role capability vẫn nằm trong DPAPI records.</summary>
     public sealed record OwnerLaunchSettings(string OwnerExecutablePath, string GenerationDirectory,
         string PackagePath, string SignaturePath, string PublicKeyBase64, int Port, string RoleDirectory,
-        bool LanAccess = false);
+        bool LanAccess = false, bool CurrentPayload = false);
 }
