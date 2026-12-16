@@ -329,6 +329,57 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public async Task RestoreLegacyAsync_MissingPrevious_PreservesFailedManifestAndSkipsReadiness()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-missing-");
+        await using var server = new PreviousReleaseServer(returnsNotFound: true, flatLegacy: true);
+        try
+        {
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var readiness = false;
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => { readiness = true; return Task.FromResult(true); });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.False(readiness);
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_Offline_PreservesFailedManifestAndSkipsReadiness()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-offline-");
+        try
+        {
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var readiness = false;
+            using var key = new TestSigningKey();
+            var recovery = new PreviousReleaseRecovery(
+                new HttpClient { BaseAddress = new Uri("http://127.0.0.1:1/") },
+                key.PublicKeyBase64, () => { readiness = true; return Task.FromResult(true); });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.False(readiness);
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RestoreAsync_ManifestJunction_DoesNotDeleteOrCopyBeforeRejection()
     {
         var install = Directory.CreateTempSubdirectory("rb-previous-manifest-junction-");

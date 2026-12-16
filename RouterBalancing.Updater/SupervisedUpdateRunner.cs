@@ -66,18 +66,23 @@ internal static class SupervisedUpdateRunner
                 WriteOutcome(roleDirectory, outcome, Path.Combine(generationsRoot, releaseId));
                 return 0;
             }
-            return await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
+            var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
                 publicKey, roleDirectory);
+            outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
+            return recoveryExit;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Supervisor stage failed: {ex}");
-            return await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
+            var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
                 publicKey, roleDirectory);
+            outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
+            return recoveryExit;
         }
         finally
         {
-            CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
+            if (outcome != ComponentUpdateOutcome.RecoveryRequired)
+                CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
             process?.Dispose();
         }
     }

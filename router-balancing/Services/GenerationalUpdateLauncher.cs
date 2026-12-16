@@ -47,7 +47,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--signature");
         start.ArgumentList.Add(zipPath + ".sig");
         start.ArgumentList.Add("--public-key");
-        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add(ReleasePublicKey());
         start.ArgumentList.Add("--release-id");
         start.ArgumentList.Add(releaseId);
         start.ArgumentList.Add("--port");
@@ -162,7 +162,8 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
         var stagingRoot = Path.Combine(generationsRoot, "staging");
-        var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot);
+        var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot,
+            ReleasePublicKey());
         var start = new ProcessStartInfo
         {
             FileName = prepared.ExecutablePath,
@@ -175,7 +176,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--signature");
         start.ArgumentList.Add(zipPath + ".sig");
         start.ArgumentList.Add("--public-key");
-        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add(ReleasePublicKey());
         start.ArgumentList.Add("--release-id");
         start.ArgumentList.Add(releaseId);
         start.ArgumentList.Add("--staging-root");
@@ -192,6 +193,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--old-app-started-utc-ticks");
         start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
         Process? process = null;
+        var cleanupStaging = false;
         try
         {
             process = Process.Start(start)
@@ -202,13 +204,25 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             if (!File.Exists(outcome)) return false;
             using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outcome));
             var state = document.RootElement.GetProperty("state").GetString();
-            return state is "Committed" or "RolledBack";
+            cleanupStaging = state is "Committed" or "RolledBack";
+            return cleanupStaging;
         }
         finally
         {
-            CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
+            // RecoveryRequired phải giữ prepared manifest/updater làm evidence và recovery source.
+            if (cleanupStaging) CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
             process?.Dispose();
         }
+    }
+
+    private static string ReleasePublicKey()
+    {
+#if DEBUG
+        return Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : PackageSignatureVerifier.ReleasePublicKeyBase64;
+#else
+        return PackageSignatureVerifier.ReleasePublicKeyBase64;
+#endif
     }
 
     internal static void CleanupSupervisorStagingIfExited(Process? process, string stagingDirectory)

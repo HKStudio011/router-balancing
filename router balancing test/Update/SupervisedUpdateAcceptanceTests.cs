@@ -6,6 +6,7 @@ using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
+using router_balancing.Services;
 
 namespace router_balancing_test.Update;
 
@@ -131,6 +132,159 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
             StopExactProcess(previousApp);
         }
     }
+
+    [Fact(Explicit = true)]
+    public async Task Supervisor_PreviousDownloadFailure_PreservesPayloadAndPreparedEvidence()
+    {
+        using var key = new TestSigningKey();
+        var previous = await CreatePayloadAsync("1.12.4", ComponentKind.App);
+        var candidate = await CreatePayloadAsync("1.14.0", ComponentKind.App);
+        var current = Path.Combine(_root, "install-offline");
+        CopyDirectory(previous, current);
+        var candidateZip = ZipAndSign(candidate, key);
+        var state = Path.Combine(_root, "state-offline");
+        var runtime = Path.Combine(state, "runtime");
+        var supervisor = Path.Combine(_root, "supervisor-offline");
+        var stagingRoot = Path.Combine(_root, "staging-offline");
+        await LegacyReleasedUpdateAcceptanceTests.PublishAsync(
+            "RouterBalancing.Updater/RouterBalancing.Updater.csproj", supervisor, "Debug");
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(supervisor, "RouterBalancing.Updater.exe"),
+            WorkingDirectory = supervisor,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY"] = key.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_PREVIOUS_BASE_URI"] = "http://127.0.0.1:1/";
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = state;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = runtime;
+        start.Environment["CRASH_PAYLOAD_ROOT"] = current;
+        start.Environment["CRASH_RELEASE_ID"] = "1.14.0";
+        start.Environment["CRASH_COMPONENT"] = "App";
+        start.Environment["CRASH_MANIFEST_ONLY"] = "true";
+        AddArguments(start, "--supervise", "--zip", candidateZip, "--signature", candidateZip + ".sig",
+            "--public-key", key.PublicKeyBase64, "--release-id", "1.14.0",
+            "--staging-root", stagingRoot, "--generations-root", Path.Combine(_root, "Generations-offline"),
+            "--owner-role-directory", runtime, "--current-payload-root", current);
+
+        var exit = await RunAsync(start);
+        var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(runtime, "supervised-update-result.json")));
+
+        Assert.Equal(1, exit);
+        Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Equal("1.14.0", JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(current, "bundle.json"))).RootElement.GetProperty("releaseId").GetString());
+        Assert.Equal("1.14.0", JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(current, "component-manifest.json"))).RootElement.GetProperty("ReleaseId").GetString());
+        var prepared = Assert.Single(Directory.GetDirectories(stagingRoot, "package-*"));
+        Assert.True(File.Exists(Path.Combine(prepared, "component-manifest.json")));
+        Assert.True(File.Exists(Path.Combine(prepared, "App", "RouterBalancing.Updater.exe")));
+    }
+
+    [Fact(Explicit = true)]
+    public async Task GenerationalLauncher_Offline_RetainsOuterAndSupervisorEvidence()
+    {
+        var run = await RunGenerationalLauncherAsync(previousAvailable: false);
+
+        Assert.False(run.Succeeded);
+        Assert.Equal("RecoveryRequired", ReadSupervisedOutcome(run.Runtime));
+        var prepared = PreparedDirectories(run.StagingRoot);
+        Assert.Equal(2, prepared.Length);
+        Assert.All(prepared, path => Assert.True(File.Exists(Path.Combine(path, "component-manifest.json"))));
+    }
+
+    [Fact(Explicit = true)]
+    public async Task GenerationalLauncher_RolledBack_CleansOuterAndSupervisorEvidence()
+    {
+        var run = await RunGenerationalLauncherAsync(previousAvailable: true);
+        try
+        {
+            Assert.True(run.Succeeded);
+            Assert.Equal("RolledBack", ReadSupervisedOutcome(run.Runtime));
+            Assert.Empty(PreparedDirectories(run.StagingRoot));
+        }
+        finally
+        {
+            StopExactProcess(Path.Combine(run.Current, "App", "router-balancing.exe"));
+        }
+    }
+
+    private async Task<GenerationalLauncherRun> RunGenerationalLauncherAsync(bool previousAvailable)
+    {
+        using var key = new TestSigningKey();
+        var previous = await CreatePayloadAsync("1.12.4", ComponentKind.App);
+        var candidate = await CreatePayloadAsync("1.14.0", ComponentKind.App);
+        var scenario = previousAvailable ? "launcher-rollback" : "launcher-offline";
+        var current = Path.Combine(_root, scenario, "install");
+        CopyDirectory(previous, current);
+        var candidateZip = ZipAndSign(candidate, key);
+        var state = Path.Combine(_root, scenario + "-state");
+        var runtime = Path.Combine(state, "runtime");
+        Directory.CreateDirectory(runtime);
+        var previousZip = ZipAndSign(previous, key);
+        await using var server = previousAvailable ? new PreviousReleaseServer(previousZip, key) : null;
+        var realSupervisor = Path.Combine(_root, scenario + "-real-supervisor");
+        await LegacyReleasedUpdateAcceptanceTests.PublishAsync(
+            "RouterBalancing.Updater/RouterBalancing.Updater.csproj", realSupervisor, "Debug");
+        var oldData = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY");
+        var oldRuntime = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY");
+        var oldBase = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI");
+        var oldCandidateKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY");
+        var oldPreviousKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY");
+        var oldRealSupervisor = Environment.GetEnvironmentVariable("REAL_SUPERVISOR_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("REAL_SUPERVISOR_PATH",
+                Path.Combine(realSupervisor, "RouterBalancing.Updater.exe"));
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", state);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY", runtime);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI",
+                server?.BaseAddress.ToString() ?? "http://127.0.0.1:1/");
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY", key.PublicKeyBase64);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY", key.PublicKeyBase64);
+            Environment.SetEnvironmentVariable("CRASH_PAYLOAD_ROOT", current);
+            Environment.SetEnvironmentVariable("CRASH_RELEASE_ID", "1.14.0");
+            File.WriteAllText(Path.Combine(runtime, "owner-launch.json"), JsonSerializer.Serialize(new
+            {
+                ownerExecutablePath = Path.Combine(current, "Owner", "RouterBalancing.SocketOwner.exe"),
+                generationDirectory = current,
+                packagePath = candidateZip,
+                signaturePath = candidateZip + ".sig",
+                publicKeyBase64 = key.PublicKeyBase64,
+                port = 5280,
+                roleDirectory = runtime,
+                currentPayload = true,
+            }));
+            var launcher = new GenerationalUpdateLauncher();
+            var succeeded = await launcher.PrepareAsync(candidateZip, "1.14.0")
+                .WaitAsync(TimeSpan.FromMinutes(3));
+            return new GenerationalLauncherRun(succeeded, current, runtime,
+                Path.Combine(_root, scenario, "staging"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("REAL_SUPERVISOR_PATH", oldRealSupervisor);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", oldData);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY", oldRuntime);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI", oldBase);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY", oldCandidateKey);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY", oldPreviousKey);
+            Environment.SetEnvironmentVariable("CRASH_PAYLOAD_ROOT", null);
+            Environment.SetEnvironmentVariable("CRASH_RELEASE_ID", null);
+        }
+    }
+
+    private static string ReadSupervisedOutcome(string runtime) => JsonDocument.Parse(
+        File.ReadAllText(Path.Combine(runtime, "supervised-update-result.json")))
+        .RootElement.GetProperty("state").GetString()!;
+
+    private static string[] PreparedDirectories(string stagingRoot) => Directory.Exists(stagingRoot)
+        ? Directory.GetDirectories(stagingRoot, "package-*") : [];
+
+    private sealed record GenerationalLauncherRun(bool Succeeded, string Current, string Runtime, string StagingRoot);
 
     [Theory(Explicit = true)]
     [InlineData(ComponentKind.Owner)]
@@ -470,6 +624,11 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
 
     public void Dispose()
     {
+        if (Environment.GetEnvironmentVariable("RB_KEEP_EVIDENCE") == "1")
+        {
+            Console.WriteLine($"EvidenceRoot={_root}");
+            return;
+        }
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 }

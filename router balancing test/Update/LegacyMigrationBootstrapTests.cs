@@ -935,6 +935,29 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreWatcher_PreviousRecoveryFailure_PreservesFailedPayloadAndOutcome()
+    {
+        File.WriteAllText(Path.Combine(_root, "router-balancing.exe"), "failed-app");
+        File.WriteAllText(Path.Combine(_root, "component-manifest.json"), "failed-manifest");
+        var runner = new FakeProcessRunner();
+        var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
+        var recoveryCalled = false;
+
+        var exit = await watcher.RunPostCopyAsync(99999999, "1.13.5-legacy", (_, _) =>
+        {
+            recoveryCalled = true;
+            return Task.FromResult(ComponentUpdateOutcome.RecoveryRequired);
+        }, CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.True(recoveryCalled);
+        Assert.Equal("failed-app", File.ReadAllText(Path.Combine(_root, "router-balancing.exe")));
+        Assert.Equal("failed-manifest", File.ReadAllText(Path.Combine(_root, "component-manifest.json")));
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+        Assert.Empty(runner.StartCommands);
+    }
+
+    [Fact]
     public async Task RestoreWatcher_RestoresReleasedHashesAndStartsLegacy()
     {
         WriteBackupManifest();

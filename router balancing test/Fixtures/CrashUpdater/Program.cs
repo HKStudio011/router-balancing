@@ -1,4 +1,17 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
+
+if (args.Contains("--supervise", StringComparer.Ordinal))
+{
+    var supervisor = Environment.GetEnvironmentVariable("REAL_SUPERVISOR_PATH")
+        ?? throw new InvalidOperationException("REAL_SUPERVISOR_PATH is required for launcher fixtures.");
+    var start = new ProcessStartInfo { FileName = supervisor, UseShellExecute = false };
+    foreach (var argument in args) start.ArgumentList.Add(argument);
+    using var process = Process.Start(start)
+        ?? throw new InvalidOperationException("Cannot start real supervisor fixture.");
+    await process.WaitForExitAsync();
+    return process.ExitCode;
+}
 
 var root = Environment.GetEnvironmentVariable("CRASH_PAYLOAD_ROOT")
     ?? throw new InvalidOperationException("CRASH_PAYLOAD_ROOT is required.");
