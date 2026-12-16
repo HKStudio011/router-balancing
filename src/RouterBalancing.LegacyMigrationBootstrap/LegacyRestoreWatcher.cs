@@ -116,7 +116,12 @@ public sealed class LegacyRestoreWatcher(
             }
             else
             {
-                await StopCandidateProcessesAsync(releaseId);
+                if (releaseId is not null)
+                {
+                    var generation = GenerationBundleManifestLoader.SafePayloadPath(
+                        Path.Combine(installRoot, "Generations"), releaseId);
+                    await LegacyMigrationCleanup.StopProcessesAsync(generation);
+                }
                 var outcome = await recoverAsync(StartLegacyAsync, cancellationToken);
                 if (outcome != ComponentUpdateOutcome.RolledBack)
                     throw new InvalidOperationException("Previous legacy package recovery did not become ready.");
@@ -160,47 +165,6 @@ public sealed class LegacyRestoreWatcher(
 #endif
         var recovery = new PreviousReleaseRecovery(http, publicKey, readiness);
         return await recovery.RestoreLegacyAsync("v1.12.4", installRoot, cancellationToken);
-    }
-
-    private async Task StopCandidateProcessesAsync(string? releaseId)
-    {
-        if (releaseId is null) return;
-        var generation = GenerationBundleManifestLoader.SafePayloadPath(
-            Path.Combine(installRoot, "Generations"), releaseId);
-        foreach (var relative in new[]
-        {
-            "App/router-balancing.exe",
-            "Owner/RouterBalancing.SocketOwner.exe",
-            "Keeper/RouterBalancing.Keeper.exe",
-        })
-        {
-            var executable = GenerationBundleManifestLoader.SafePayloadPath(generation, relative);
-            foreach (var process in Process.GetProcesses())
-            {
-                var matches = false;
-                try
-                {
-                    if (process.HasExited) continue;
-                    matches = string.Equals(process.MainModule?.FileName, executable,
-                        StringComparison.OrdinalIgnoreCase);
-                    if (!matches) continue;
-                    var startedUtcTicks = process.StartTime.ToUniversalTime().Ticks;
-                    process.Kill();
-                    if (process.StartTime.ToUniversalTime().Ticks != startedUtcTicks)
-                        throw new InvalidOperationException("Candidate process identity changed during cleanup.");
-                    await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
-                    or System.ComponentModel.Win32Exception)
-                {
-                    if (matches && !process.HasExited) throw;
-                }
-                finally
-                {
-                    process.Dispose();
-                }
-            }
-        }
     }
 
     private async Task WaitForParentExitAsync(int parentProcessId, long? expectedStartedUtcTicks,

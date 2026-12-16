@@ -54,11 +54,11 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             var keeperTrace = Path.Combine(fixture.StateDirectory, "keeper-startup-trace.log");
             if (File.Exists(keeperTrace)) failureDetails += "\n" + await File.ReadAllTextAsync(keeperTrace);
             Assert.True(committed.State == "Committed", failureDetails);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5-legacy");
+            var generation = fixture.InstallRoot;
             Assert.True(File.Exists(Path.Combine(generation, "App", "router-balancing.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Keeper", "RouterBalancing.Keeper.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe")));
@@ -73,7 +73,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 Environment.SetEnvironmentVariable("LOCALAPPDATA", fixture.LocalAppDataDirectory);
                 using var appControl = new OwnerControlClientFactory();
                 var appStatus = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5-legacy", appStatus.ReleaseId);
+                Assert.Equal("1.13.5", appStatus.ReleaseId);
                 Assert.True(appStatus.DispatchAllowed);
             }
             finally
@@ -458,7 +458,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.True(process.ExitCode == 0, await process.StandardError.ReadToEndAsync());
 
             var committed = await WaitOutcomeAsync(fixture.StateDirectory, "Committed");
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             await WaitForHealthAsync(port);
             await StopProcessAsync(committed.AppProcessId!.Value);
         }

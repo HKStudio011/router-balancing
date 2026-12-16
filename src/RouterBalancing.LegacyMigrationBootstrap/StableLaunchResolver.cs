@@ -66,7 +66,10 @@ public static class StableLaunchResolver
             if (!File.Exists(app) || !File.Exists(owner))
                 return Recovery("Committed generation is missing its App or Owner executable.");
 
-            return new StableLaunchDecision(StableLaunchMode.StableLaunch, app);
+            // Guard vẫn hiện diện nghĩa là cleanup chưa commit; không stable-launch nested và bỏ qua nó.
+            return legacyMigration
+                ? new StableLaunchDecision(StableLaunchMode.Migrate)
+                : new StableLaunchDecision(StableLaunchMode.StableLaunch, app);
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException
             or UnauthorizedAccessException or ArgumentException)

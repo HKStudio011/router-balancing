@@ -200,7 +200,7 @@ public sealed class GenerationalRequestAcceptanceTests
             migrationState = committed.State;
             appProcessId = committed.AppProcessId;
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(port);

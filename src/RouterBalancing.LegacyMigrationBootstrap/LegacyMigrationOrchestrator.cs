@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
@@ -19,6 +20,7 @@ public sealed class LegacyMigrationOrchestrator(
         Directory.CreateDirectory(_stateDirectory);
         try
         {
+            await LegacyMigrationCleanup.RecoverPendingAsync(_installRoot, _stateDirectory, cancellationToken);
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
             if (decision.Mode == StableLaunchMode.RecoveryRequired && decision.MissingGeneration)
             {
@@ -36,15 +38,16 @@ public sealed class LegacyMigrationOrchestrator(
                 return await WriteRecoveryAsync(decision.Error ?? "Committed launch record is invalid.", cancellationToken);
             if (decision.Mode == StableLaunchMode.StableLaunch)
             {
+                var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
+                var releaseId = ReadReleaseId(generation);
                 TraceStable("StableResolved");
                 TraceStable("AppStartRequested");
                 var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
                 TraceStable($"AppStarted={appPid}");
-                var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
                 await outcomeStore.WriteAsync(new MigrationOutcome
                 {
                     State = MigrationOutcomeState.Committed,
-                    ReleaseId = Path.GetFileName(generation),
+                    ReleaseId = releaseId,
                     GenerationDirectory = generation,
                     AppProcessId = appPid,
                     ProcessExitCode = 0,
@@ -117,16 +120,7 @@ public sealed class LegacyMigrationOrchestrator(
         {
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
             await TryAppendAppLaunchLogAsync($"Starting={app}\n", cancellationToken);
-            var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
-            await outcomeStore.WriteAsync(new MigrationOutcome
-            {
-                State = MigrationOutcomeState.Committed,
-                ReleaseId = metadata!.ReleaseId,
-                GenerationDirectory = generation,
-                AppProcessId = appPid,
-                ProcessExitCode = 0,
-            }, cancellationToken);
-            return 0;
+            _ = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
         }
         catch (Exception ex)
         {
@@ -136,6 +130,42 @@ public sealed class LegacyMigrationOrchestrator(
                 metadata!.ReleaseId, processRunner, cancellationToken,
                 downloadPreviousPackage: true);
             return 1;
+        }
+
+        var cleanup = new LegacyMigrationCleanup(_installRoot, _stateDirectory, processRunner);
+        var outcomeCommitted = false;
+        LegacyMigrationCleanupResult? result = null;
+        try
+        {
+            result = await cleanup.CompleteAsync(metadata!.ReleaseId, cancellationToken);
+            await outcomeStore.WriteAsync(new MigrationOutcome
+            {
+                State = MigrationOutcomeState.Committed,
+                ReleaseId = result.ReleaseId,
+                GenerationDirectory = _installRoot,
+                AppProcessId = result.AppProcessId,
+                ProcessExitCode = 0,
+            }, cancellationToken);
+            outcomeCommitted = true;
+            cleanup.MarkReadyToDelete();
+            await cleanup.CommitAsync();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            if (!outcomeCommitted)
+            {
+                try { await cleanup.RollbackAsync(); }
+                catch (Exception rollbackError)
+                {
+                    ex = new AggregateException(ex, rollbackError);
+                }
+            }
+            return outcomeCommitted && result is not null
+                ? await WriteRecoveryAsync(ex.Message, cancellationToken,
+                    result.ReleaseId, _installRoot, result.AppProcessId)
+                : await WriteRecoveryAsync(ex.Message, cancellationToken,
+                    metadata!.ReleaseId, generation);
         }
     }
 
@@ -174,6 +204,19 @@ public sealed class LegacyMigrationOrchestrator(
         if (exit != 0) throw new InvalidOperationException($"Migration process failed with exit code {exit}.");
     }
 
+    private static string ReadReleaseId(string? generation)
+    {
+        if (generation is null) throw new InvalidDataException("Stable generation identity is missing.");
+        var bundle = Path.Combine(generation, "bundle.json");
+        if (!File.Exists(bundle)) throw new InvalidDataException("Stable bundle identity is missing.");
+        using var document = JsonDocument.Parse(File.ReadAllText(bundle));
+        var releaseId = document.RootElement.TryGetProperty("releaseId", out var camel)
+            ? camel.GetString()
+            : document.RootElement.GetProperty("ReleaseId").GetString();
+        if (string.IsNullOrWhiteSpace(releaseId)) throw new InvalidDataException("Stable bundle identity is missing.");
+        return releaseId;
+    }
+
     private ProcessStartInfo CreateStartInfo(string fileName)
     {
         var start = new ProcessStartInfo
@@ -210,7 +253,7 @@ public sealed class LegacyMigrationOrchestrator(
 
     /// <summary>Persist RecoveryRequired/fallback cho pending hoặc post-commit failure.</summary>
     public async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
-        string? releaseId = null, string? generationDirectory = null)
+        string? releaseId = null, string? generationDirectory = null, int? appProcessId = null)
     {
         try
         {
@@ -219,6 +262,7 @@ public sealed class LegacyMigrationOrchestrator(
                 State = MigrationOutcomeState.RecoveryRequired,
                 ReleaseId = releaseId,
                 GenerationDirectory = generationDirectory,
+                AppProcessId = appProcessId,
                 Error = error,
                 ProcessExitCode = 1,
             }, cancellationToken);

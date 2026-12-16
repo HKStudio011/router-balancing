@@ -17,7 +17,10 @@ public static class LegacyLaunchStateQuarantine
     /// </summary>
     /// <param name="stateDirectory">Runtime state directory của App/Owner.</param>
     /// <returns>Thư mục quarantine mới, hoặc <see langword="null"/> khi không có state cần move.</returns>
-    public static string? Quarantine(string stateDirectory)
+    public static string? Quarantine(string stateDirectory) => Quarantine(stateDirectory, null);
+
+    /// <summary>Quarantine và báo path ngay khi tạo để caller rollback được cả lỗi move giữa chừng.</summary>
+    public static string? Quarantine(string stateDirectory, Action<string>? onQuarantineCreated)
     {
         ArgumentException.ThrowIfNullOrEmpty(stateDirectory);
         var fullStateDirectory = Path.GetFullPath(stateDirectory);
@@ -28,6 +31,7 @@ public static class LegacyLaunchStateQuarantine
         var quarantine = Path.Combine(fullStateDirectory, "legacy-rollback-state",
             $"{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(quarantine);
+        onQuarantineCreated?.Invoke(quarantine);
         foreach (var relative in StateFiles)
         {
             var normalized = relative.Replace('/', Path.DirectorySeparatorChar);
