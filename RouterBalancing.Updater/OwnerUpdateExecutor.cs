@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.Updater;
 
@@ -27,6 +28,7 @@ public sealed class OwnerUpdateExecutor
     private readonly string? _dataDirectory;
     private readonly string? _runtimeDirectory;
     private readonly bool _lanAccess;
+    private readonly UpdateProgressReporter _progress;
 
     /// <summary>Lỗi operation gốc trước khi rollback được thử; không chứa capability.</summary>
     public Exception? LastError { get; private set; }
@@ -38,7 +40,8 @@ public sealed class OwnerUpdateExecutor
         Func<CancellationToken, Task<GenerationBootstrap>> beginUpdateAsync,
         Func<Task<Acknowledgement>> resumeUpdateAsync,
         Func<CancellationToken, Task<ComponentBackendEvidence>> readBackendEvidenceAsync,
-        string? dataDirectory = null, string? runtimeDirectory = null, bool lanAccess = false)
+        string? dataDirectory = null, string? runtimeDirectory = null, bool lanAccess = false,
+        UpdateProgressReporter? progress = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         if (publicPort is <= 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(publicPort));
@@ -53,6 +56,10 @@ public sealed class OwnerUpdateExecutor
         _dataDirectory = dataDirectory;
         _runtimeDirectory = runtimeDirectory;
         _lanAccess = lanAccess;
+        _progress = progress ?? (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+            is { Length: > 0 } runtime
+            ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
+            : new UpdateProgressReporter());
     }
 
     /// <summary>Swap Owner sau drain; restore Owner cũ nếu candidate không reconnect được.</summary>
@@ -62,6 +69,7 @@ public sealed class OwnerUpdateExecutor
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentException.ThrowIfNullOrEmpty(candidateRoot);
         ArgumentNullException.ThrowIfNull(owner);
+        _progress.Report("ComponentUpdate", new { component = "Owner" });
         var candidateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateRoot));
         var actions = ComponentUpdatePlanner.Build(manifest).Actions;
         if (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.OwnerReconnect
@@ -175,6 +183,7 @@ public sealed class OwnerUpdateExecutor
                 backendChanged = true;
                 throw new InvalidOperationException("Keeper or public listener evidence changed during Owner update.");
             }
+            _progress.Report("Readiness", new { component = "Owner" });
             try { DeleteDirectory(work); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -185,6 +194,7 @@ public sealed class OwnerUpdateExecutor
         catch (Exception ex)
         {
             LastError = ex;
+            _progress.Report("Rollback", new { component = "Owner" });
             var restored = await TryRestoreAsync(ownerStopped, backupCreated, candidateIdentity, reconnect,
                 backupOwner, work, currentBundle, currentComponentManifest, backendBefore);
             return restored && !backendChanged

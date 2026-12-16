@@ -128,7 +128,7 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 - Implement manifest schema/validation và package smoke: một payload, đủ entry points, không nested previous version.
 - Làm App start/attach Owner từ current payload; Owner start Keeper; fresh AppData không cần launch record cũ.
 - Tách persistent data và runtime state; lỗi startup phải hiển thị actionable error thay vì loading vô hạn.
-- Thêm shared progress reporter cho precheck/download/extract/drain/update/start/readiness/outcome.
+- Thêm shared progress reporter cho precheck/download/extract/drain/update/start/readiness/outcome. **T035 approved design:** append-only JSONL journal trong runtime directory, dùng chung App/updater/supervisor/migration guard; mỗi event có timestamp/phase/details đã redact/outcome, append qua named mutex chống xen dòng. App mới đọc lại journal để hiển thị phase và terminal outcome gần đây khi App cũ đã thoát. Không dùng SQLite hoặc chỉ console/in-memory; không đổi request/handoff hot paths.
 - **Gate:** fresh-extract + UI + fake request + second start đạt.
 
 ### Phase 2 — Dataset và Start with Windows compatibility

@@ -135,6 +135,51 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpdateAsync_PersistsProgressForNextAppInstance()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        var package = Path.Combine(_directory, "app-9.9.9.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.DownloadStarted;
+        fixtures.Updates.CompleteDownload(package);
+        await update;
+        var journal = Path.Combine(_directory, "update-progress.jsonl");
+
+        var nextApp = new UpdateProgressReporter(journal);
+        var phases = nextApp.Events.Select(entry => entry.Phase).ToArray();
+
+        Assert.Contains("Precheck", phases);
+        Assert.Contains("PreviousReleaseVerified", phases);
+        Assert.Contains("Download", phases);
+        Assert.Contains("DrainDelegated", phases);
+        Assert.Contains("Finalization", phases);
+        Assert.Contains("UpdaterLaunched", phases);
+        Assert.All(nextApp.Events, entry => Assert.NotEqual(default, entry.At));
+    }
+
+    [Fact]
+    public async Task LateFailureFromPreviousRun_DoesNotOverwriteCurrentProgressOutcome()
+    {
+        using var fixtures = CreateFixtures();
+        var package = Path.Combine(_directory, "late-run.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        var fail = typeof(UpdateCoordinator).GetMethod("Fail",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        _ = fail.Invoke(fixtures.Coordinator,
+            [UpdateError.DownloadFailed, "late failure from old run", 0]);
+
+        Assert.DoesNotContain("RecoveryRequired",
+            fixtures.Coordinator.Progress.Events.Select(entry => entry.Phase));
+        fixtures.Coordinator.CancelUpdate();
+        fixtures.Updates.CompleteDownload(package);
+        await update;
+    }
+
+    [Fact]
     public async Task StartUpdateAsync_WhenDownloadFails_ResumesDrainAndRaisesFailed()
     {
         var diagnostics = new List<string>();
@@ -433,7 +478,8 @@ public class UpdateCoordinatorTests : IDisposable
 
         await fx.Coordinator.StartUpdateAsync(Release());
 
-        Assert.Equal(UpdateError.DrainFailed, Assert.Single(failed));
+        Assert.True(failed.Count == 1 && failed[0] == UpdateError.DrainFailed,
+            $"Unexpected outcomes: {string.Join(", ", failed)}");
         Assert.Equal(0, fx.Proxy.WriteCalls); // không snapshot khi chưa xác minh in-flight == 0
         Assert.Equal(0, fx.Updates.InstallCalls);
         Assert.False(fx.Gate.IsDraining);

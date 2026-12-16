@@ -34,7 +34,10 @@ internal static class SupervisedUpdateRunner
         var oldAppPid = values.GetValueOrDefault("--old-app-pid") ?? "0";
         var oldAppStartedUtcTicks = values.GetValueOrDefault("--old-app-started-utc-ticks") ?? "0";
         var publicKey = values.GetValueOrDefault("--public-key") ?? PackageSignatureVerifier.ReleasePublicKeyBase64;
+        var progress = UpdateProgressReporter.ForRoleDirectory(roleDirectory);
+        progress.Report("Verification");
         var prepared = PackageUpdateSupervisor.Prepare(zip, signature, releaseId, stagingRoot, publicKey);
+        progress.Report("Extraction");
         var previousReleaseId = ReadReleaseId(currentPayloadRoot);
         Process? process = null;
         var outcome = ComponentUpdateOutcome.RecoveryRequired;
@@ -53,21 +56,24 @@ internal static class SupervisedUpdateRunner
                 "--staging-root", stagingRoot, "--generations-root", generationsRoot,
                 "--owner-role-directory", roleDirectory);
             process = Process.Start(start) ?? throw new InvalidOperationException("Included updater could not be started.");
+            progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
             var standardOutput = process.StandardOutput.ReadToEndAsync();
             var standardError = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
             if (process.ExitCode != 0) Console.Error.WriteLine($"Included updater failed: {await standardError}{await standardOutput}");
             if (process.ExitCode == 0)
             {
+                progress.Report("Drain");
                 await WaitForCommitAsync(roleDirectory);
+                progress.Report("StartupReadiness");
                 StartApplicationAfterCurrentExit(Path.Combine(generationsRoot, releaseId),
                     oldAppPid, oldAppStartedUtcTicks);
                 outcome = ComponentUpdateOutcome.Committed;
-                WriteOutcome(roleDirectory, outcome, Path.Combine(generationsRoot, releaseId));
+                WriteOutcome(roleDirectory, progress, outcome, Path.Combine(generationsRoot, releaseId));
                 return 0;
             }
             var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
-                publicKey, roleDirectory);
+                publicKey, roleDirectory, progress);
             outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
             return recoveryExit;
         }
@@ -75,7 +81,7 @@ internal static class SupervisedUpdateRunner
         {
             Console.Error.WriteLine($"Supervisor stage failed: {ex}");
             var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
-                publicKey, roleDirectory);
+                publicKey, roleDirectory, progress);
             outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
             return recoveryExit;
         }
@@ -88,12 +94,14 @@ internal static class SupervisedUpdateRunner
     }
 
     private static async Task<int> RecoverAfterCrashAsync(Process? process, string previousReleaseId,
-        string currentPayloadRoot, PreparedPackageUpdater prepared, string publicKey, string roleDirectory)
+        string currentPayloadRoot, PreparedPackageUpdater prepared, string publicKey, string roleDirectory,
+        UpdateProgressReporter progress)
     {
+        progress.Report("Rollback");
         if (process is null || !await EnsureExitedAsync(process)) return 1;
         if (string.Equals(ReadReleaseId(currentPayloadRoot), previousReleaseId, StringComparison.OrdinalIgnoreCase))
         {
-            WriteOutcome(roleDirectory, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
+            WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
             return 1;
         }
         var failedManifest = JsonSerializer.Deserialize<ComponentUpdateManifest>(
@@ -103,7 +111,7 @@ internal static class SupervisedUpdateRunner
             .Select(component => component.Kind).Distinct().ToArray();
         if (changedKinds.Length != 1)
         {
-            WriteOutcome(roleDirectory, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
+            WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
             return 1;
         }
 
@@ -134,10 +142,10 @@ internal static class SupervisedUpdateRunner
         if (outcome == ComponentUpdateOutcome.RolledBack)
         {
             GenerationPackageInspector.ValidateCurrentPayload(currentPayloadRoot);
-            WriteOutcome(roleDirectory, ComponentUpdateOutcome.RolledBack, currentPayloadRoot);
+            WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RolledBack, currentPayloadRoot);
             return 0;
         }
-        WriteOutcome(roleDirectory, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
+        WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
         return 1;
     }
 
@@ -253,8 +261,10 @@ internal static class SupervisedUpdateRunner
         });
     }
 
-    private static void WriteOutcome(string roleDirectory, ComponentUpdateOutcome outcome, string finalDirectory)
+    private static void WriteOutcome(string roleDirectory, UpdateProgressReporter progress,
+        ComponentUpdateOutcome outcome, string finalDirectory)
     {
+        progress.Complete(outcome is ComponentUpdateOutcome.Committed or ComponentUpdateOutcome.RolledBack, outcome);
         Directory.CreateDirectory(roleDirectory);
         var path = Path.Combine(roleDirectory, "supervised-update-result.json");
         var temporary = path + ".tmp";

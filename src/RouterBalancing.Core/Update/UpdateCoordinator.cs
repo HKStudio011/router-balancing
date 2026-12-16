@@ -1,3 +1,4 @@
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Server;
@@ -81,7 +82,8 @@ public sealed class UpdateCoordinator : IDisposable
     /// <param name="snapshotPath">Đường dẫn file queue-snapshot (dùng để xoá khi install fail).</param>
     public UpdateCoordinator(IAppUpdateService updates, DrainGate gate, IProxyHost proxy,
         IAppShutdown shutdown, ILogService log, string snapshotPath,
-        IGenerationalUpdateLauncher? generationalUpdater = null)
+        IGenerationalUpdateLauncher? generationalUpdater = null,
+        UpdateProgressReporter? progress = null)
     {
         _updates = updates;
         _generationalUpdater = generationalUpdater;
@@ -90,7 +92,20 @@ public sealed class UpdateCoordinator : IDisposable
         _shutdown = shutdown;
         _log = log;
         _snapshotPath = snapshotPath;
+        var runtimeDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+            is { Length: > 0 } runtime ? runtime : Path.GetDirectoryName(Path.GetFullPath(snapshotPath))!;
+        Progress = progress ?? new UpdateProgressReporter(Path.Combine(
+            runtimeDirectory, "update-progress.jsonl"));
     }
+
+    /// <summary>Progress dùng chung với updater processes và được đọc lại sau App restart.</summary>
+    public UpdateProgressReporter Progress { get; }
+
+    /// <summary>Event mới nhất từ journal, kể cả khi update vừa kết thúc.</summary>
+    public UpdateProgressEntry? LatestProgress => Progress.Events.LastOrDefault();
+
+    /// <summary>Hiển thị terminal/progress gần đây thay vì giữ modal cũ vô hạn.</summary>
+    public bool HasRecentProgress => LatestProgress?.At > DateTimeOffset.UtcNow.AddMinutes(-15);
 
     /// <summary>Có update đang chạy không — UI khoá nút "Cập nhật ngay".</summary>
     public bool UpdateInProgress
@@ -196,6 +211,7 @@ public sealed class UpdateCoordinator : IDisposable
 
         try
         {
+        Progress.Report("Precheck", new { release = release.TagName });
         Changed?.Invoke();
 
         ReleaseInfo? previousRelease;
@@ -219,6 +235,7 @@ public sealed class UpdateCoordinator : IDisposable
             return;
         }
 
+        Progress.Report("PreviousReleaseVerified", new { previous = previousRelease.TagName });
         if (_generationalUpdater is not null)
         {
             await RunGenerationalUpdateAsync(release, cts, runId);
@@ -248,7 +265,7 @@ public sealed class UpdateCoordinator : IDisposable
 
         var downloadTask = Task.Run(() => _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token));
         var pollTask = Task.Run(() => PollUntilReadyAsync(downloadTask, cts.Token, runId));
-        await Task.WhenAny(pollTask, Task.Delay(Timeout.Infinite, cts.Token));
+        await pollTask;
 
         // CancelUpdate/Dispose thắng: canceller đã dọn state (CancelDrain + cờ), nhưng run chỉ
         // hoàn tất sau khi download cũ unwind để Start kế tiếp không chồng state/temp files.
@@ -337,6 +354,7 @@ public sealed class UpdateCoordinator : IDisposable
             return;
         }
 
+        Progress.Report("UpdaterLaunched");
         try
         {
             _shutdown.Quit();
@@ -374,15 +392,22 @@ public sealed class UpdateCoordinator : IDisposable
                     : "Update download failed.", runId);
                 return;
             }
+            long? bytes = null;
+            try { bytes = new FileInfo(zipPath).Length; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            Progress.Report("Download", new { bytes, percent = 100 });
+            Progress.Report("DrainDelegated");
             if (cts.IsCancellationRequested) return;
             if (!TryBeginFinalization(runId, cts))
             {
                 ReleaseDrainAndReset(runId);
                 return;
             }
+            Progress.Report("Finalization");
             Changed?.Invoke();
             if (await _generationalUpdater!.PrepareAsync(zipPath, release.TagName.TrimStart('v')))
             {
+                Progress.Report("UpdaterLaunched");
                 ReleaseDrainAndReset(runId);
                 _shutdown.Quit();
                 return;
@@ -421,6 +446,7 @@ public sealed class UpdateCoordinator : IDisposable
             cts.Cancel();
         }
 
+        Progress.Report("Cancelled");
         Cancelled?.Invoke();
         ReleaseDrainAndReset(runId);
     }
@@ -522,6 +548,7 @@ public sealed class UpdateCoordinator : IDisposable
             return;
         }
 
+        Progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
         Failed?.Invoke(error);
         ReleaseDrainAndReset(runId);
     }
@@ -606,6 +633,7 @@ public sealed class UpdateCoordinator : IDisposable
             _inFlightCount = value;
         }
 
+        Progress.Report("Drain", new { inFlight = value });
         Changed?.Invoke();
     }
 
@@ -622,6 +650,7 @@ public sealed class UpdateCoordinator : IDisposable
             _downloadPercent = clamped;
         }
 
+        Progress.Report("Download", new { percent = clamped });
         Changed?.Invoke();
     }
 

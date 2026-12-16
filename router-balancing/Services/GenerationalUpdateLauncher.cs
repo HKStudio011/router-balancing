@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -162,8 +163,11 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
         var stagingRoot = Path.Combine(generationsRoot, "staging");
+        var progress = UpdateProgressReporter.ForRoleDirectory(settings.RoleDirectory);
+        progress.Report("Verification");
         var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot,
             ReleasePublicKey());
+        progress.Report("Extraction");
         var start = new ProcessStartInfo
         {
             FileName = prepared.ExecutablePath,
@@ -198,13 +202,26 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         {
             process = Process.Start(start)
                 ?? throw new InvalidOperationException("Generation updater supervisor could not be started.");
+            progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
             await process.WaitForExitAsync();
-            if (process.ExitCode != 0) return false;
+            if (process.ExitCode != 0)
+            {
+                progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
+                return false;
+            }
             var outcome = Path.Combine(settings.RoleDirectory, "supervised-update-result.json");
-            if (!File.Exists(outcome)) return false;
+            if (!File.Exists(outcome))
+            {
+                progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
+                return false;
+            }
             using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outcome));
             var state = document.RootElement.GetProperty("state").GetString();
             cleanupStaging = state is "Committed" or "RolledBack";
+            var terminal = state == "Committed" ? ComponentUpdateOutcome.Committed
+                : state == "RolledBack" ? ComponentUpdateOutcome.RolledBack
+                : ComponentUpdateOutcome.RecoveryRequired;
+            progress.Complete(cleanupStaging, terminal);
             return cleanupStaging;
         }
         finally

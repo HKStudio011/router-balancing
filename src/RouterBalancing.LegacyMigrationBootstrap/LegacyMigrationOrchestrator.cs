@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -13,6 +15,8 @@ public sealed class LegacyMigrationOrchestrator(
 {
     private readonly string _installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
     private readonly string _stateDirectory = stateDirectory;
+    private readonly UpdateProgressReporter _progress = new(
+        Path.Combine(stateDirectory, "update-progress.jsonl"));
 
     /// <summary>Ưu tiên committed launch record; chỉ migrate khi chưa có generation committed.</summary>
     public async Task<int> RunAsync(CancellationToken cancellationToken)
@@ -42,7 +46,9 @@ public sealed class LegacyMigrationOrchestrator(
                 var releaseId = ReadReleaseId(generation);
                 TraceStable("StableResolved");
                 TraceStable("AppStartRequested");
+                _progress.Report("StartupReadiness");
                 var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                _progress.Report("StableLaunch", new { processId = appPid });
                 TraceStable($"AppStarted={appPid}");
                 await outcomeStore.WriteAsync(new MigrationOutcome
                 {
@@ -66,6 +72,7 @@ public sealed class LegacyMigrationOrchestrator(
 
     private async Task<int> MigrateAsync(CancellationToken cancellationToken)
     {
+        _progress.Report("MigrationGuard");
         LegacyMigrationMetadata? metadata = null;
         string? releaseId = null;
         var generation = string.Empty;
@@ -93,8 +100,10 @@ public sealed class LegacyMigrationOrchestrator(
                 "--staging-root", Path.Combine(generationsRoot, "staging"),
                 "--generations-root", generationsRoot);
             await RunCheckedAsync(stage, cancellationToken);
+            _progress.Report("Extraction");
 
             var migrate = CreateStartInfo(updater);
+            _progress.Report("ComponentUpdate");
             var port = Environment.GetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT")
                 is { Length: > 0 } overridePort ? overridePort : "5280";
             AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
@@ -105,6 +114,7 @@ public sealed class LegacyMigrationOrchestrator(
                 "--state-directory", _stateDirectory, "--defer-legacy-restore");
             installRootMayHaveChanged = true;
             await RunCheckedAsync(migrate, cancellationToken);
+            _progress.Report("Drain");
         }
         catch (Exception ex) when (ex is not LegacyOwnerCleanupFailedException)
         {
@@ -121,6 +131,7 @@ public sealed class LegacyMigrationOrchestrator(
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
             await TryAppendAppLaunchLogAsync($"Starting={app}\n", cancellationToken);
             _ = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
+            _progress.Report("Readiness");
         }
         catch (Exception ex)
         {
@@ -132,12 +143,14 @@ public sealed class LegacyMigrationOrchestrator(
             return 1;
         }
 
+        _progress.Report("GuardCleanup");
         var cleanup = new LegacyMigrationCleanup(_installRoot, _stateDirectory, processRunner);
         var outcomeCommitted = false;
         LegacyMigrationCleanupResult? result = null;
         try
         {
             result = await cleanup.CompleteAsync(metadata!.ReleaseId, cancellationToken);
+            _progress.Report("StartupReadiness", new { processId = result.AppProcessId });
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.Committed,
@@ -147,6 +160,7 @@ public sealed class LegacyMigrationOrchestrator(
                 ProcessExitCode = 0,
             }, cancellationToken);
             outcomeCommitted = true;
+            _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
             cleanup.MarkReadyToDelete();
             await cleanup.CommitAsync();
             return 0;
@@ -255,6 +269,7 @@ public sealed class LegacyMigrationOrchestrator(
     public async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
         string? releaseId = null, string? generationDirectory = null, int? appProcessId = null)
     {
+        _progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
         try
         {
             await outcomeStore.WriteAsync(new MigrationOutcome

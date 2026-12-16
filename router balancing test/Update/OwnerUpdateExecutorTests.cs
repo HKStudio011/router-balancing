@@ -4,6 +4,7 @@ using System.Text.Json;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -19,6 +20,7 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
         var candidate = CreateLayout("new-owner", releaseId: "1.14.0");
         var backend = new ComponentBackendEvidence(202, 101, "127.0.0.1:5280");
         var starts = new List<ProcessStartInfo>();
+        var progress = new UpdateProgressReporter();
         var executor = new OwnerUpdateExecutor(install, 5280,
             (start, _, capture, _) =>
             {
@@ -31,7 +33,7 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
             (_, _) => Task.CompletedTask,
             _ => Task.FromResult(Reconnect()),
             () => Task.FromResult(new Acknowledgement()),
-            _ => Task.FromResult(backend));
+            _ => Task.FromResult(backend), progress: progress);
         var owner = new ComponentProcessIdentity(303, 404,
             Path.Combine(install, "Owner", "RouterBalancing.SocketOwner.exe"));
 
@@ -43,6 +45,8 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
         Assert.Equal("app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
         Assert.Equal("keeper", File.ReadAllText(Path.Combine(install, "Keeper", "RouterBalancing.Keeper.exe")));
         Assert.Contains("--attach-keeper", Assert.Single(starts).ArgumentList);
+        Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
+        Assert.Contains("Readiness", progress.Events.Select(entry => entry.Phase));
         Assert.Equal("1.14.0", GenerationPackageInspector.ValidateCurrentPayload(install).ReleaseId);
     }
 

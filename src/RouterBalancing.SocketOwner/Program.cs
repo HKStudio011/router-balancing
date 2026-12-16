@@ -100,7 +100,8 @@ try
     builder.Services.AddSingleton(control);
     builder.Services.AddSingleton<OwnerControlGrpcService>();
     builder.Services.AddSingleton<GenerationUpdateService>(sp => new GenerationUpdateService(
-        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>(), port));
+        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>(), port,
+        progress: GenerationUpdateService.CreateRuntimeProgress()));
     builder.Logging.ClearProviders();
     var app = builder.Build();
     PublicRequestEndpoints.Map(app, registry);

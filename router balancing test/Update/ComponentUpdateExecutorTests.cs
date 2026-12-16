@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -20,9 +21,10 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
         var stops = new List<ComponentProcessIdentity>();
         var backend = new ComponentBackendEvidence(101, 202, "127.0.0.1:5280");
         var backendReads = 0;
+        var progress = new UpdateProgressReporter();
         var executor = new ComponentUpdateExecutor(install, runner.StartAppAndWaitAsync,
             (identity, _) => { stops.Add(identity); return Task.CompletedTask; },
-            _ => { backendReads++; return Task.FromResult(backend); });
+            _ => { backendReads++; return Task.FromResult(backend); }, progress);
         var app = new ComponentProcessIdentity(303, 404,
             Path.Combine(install, "App", "router-balancing.exe"));
 
@@ -39,6 +41,8 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
             Assert.Single(runner.StartCommands).FileName);
         Assert.Equal("1.14.0", GenerationPackageInspector.ValidateCurrentPayload(install).ReleaseId);
         Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(install)!, ".rb-app-update-*"));
+        Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
+        Assert.Contains("Readiness", progress.Events.Select(entry => entry.Phase));
     }
 
     [Fact]

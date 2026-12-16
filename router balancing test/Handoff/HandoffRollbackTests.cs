@@ -10,6 +10,7 @@ using RouterBalancing.Keeper.Generations;
 using RouterBalancing.Keeper.Requests;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
+using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.Requests;
 using CoreEngine = RouterBalancing.Core.Engine;
 using KeeperContracts = RouterBalancing.Contracts.Keeper.V1;
@@ -400,7 +401,9 @@ public sealed class HandoffRollbackTests
             new GatedUpstream(), new GatedUpstream(), failNewActivationAck: true);
         await fixture.StartAsync();
         using var processes = new GenerationProcessRegistry();
-        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes);
+        var progress = new UpdateProgressReporter();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
+            progress: progress);
         fixture.Registry.Get(fixture.OldGenerationId).Channel.Dispose();
         var handoff = fixture.Coordinator.Current!;
         var run = (Task)typeof(GenerationUpdateService).GetMethod("RunHandoffAsync",
@@ -411,6 +414,7 @@ public sealed class HandoffRollbackTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => run);
         Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
         Assert.Contains("RecoveryRequired", await File.ReadAllTextAsync(fixture.HandoffJournalPath));
+        Assert.Contains("Rollback", progress.Events.Select(entry => entry.Phase));
     }
 
     [Fact]

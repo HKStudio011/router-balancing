@@ -13,6 +13,9 @@ public sealed class LegacyRestoreWatcher(
     MigrationOutcomeStore outcomeStore,
     TimeSpan? parentExitTimeout = null)
 {
+    private readonly UpdateProgressReporter _progress = new(
+        Path.Combine(stateDirectory, "update-progress.jsonl"));
+
     /// <summary>Launch restore copy và trả PID watcher; outcome RolledBack do watcher ghi sau restore.</summary>
     public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string? releaseId,
         IMigrationProcessRunner processRunner, CancellationToken cancellationToken,
@@ -88,6 +91,7 @@ public sealed class LegacyRestoreWatcher(
             await TryAppendRestoreLogAsync(stateDirectory, "WaitingForParent\n", cancellationToken);
             await WaitForParentExitAsync(parentProcessId, parentStartedUtcTicks, cancellationToken);
             await TryAppendRestoreLogAsync(stateDirectory, "ParentExited\n", cancellationToken);
+            _progress.Report("Rollback");
             int? legacyPid = null;
             async Task<bool> StartLegacyAsync()
             {
@@ -105,12 +109,14 @@ public sealed class LegacyRestoreWatcher(
                         ? persistent : stateDirectory;
                 start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
                 legacyPid = await processRunner.StartLegacyAndWaitAsync(start, cancellationToken);
+                _progress.Report("StartupReadiness", new { processId = legacyPid });
                 return true;
             }
 
             if (recoverAsync is null)
             {
                 LegacyBackupRestorer.Restore(installRoot);
+                _progress.Report("PreviousPackageVerified");
                 await TryAppendRestoreLogAsync(stateDirectory, "Restored\n", cancellationToken);
                 _ = await StartLegacyAsync();
             }
@@ -127,6 +133,7 @@ public sealed class LegacyRestoreWatcher(
                     throw new InvalidOperationException("Previous legacy package recovery did not become ready.");
             }
             if (legacyPid is null) throw new InvalidOperationException("Legacy App did not start.");
+            _progress.Complete(ready: true, ComponentUpdateOutcome.RolledBack);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.RolledBack,
@@ -154,6 +161,7 @@ public sealed class LegacyRestoreWatcher(
     private async Task<ComponentUpdateOutcome> DownloadPreviousAsync(
         Func<Task<bool>> readiness, CancellationToken cancellationToken)
     {
+        _progress.Report("Download");
         using var http = new HttpClient();
         if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
             http.BaseAddress = new Uri(previousBase);
@@ -164,7 +172,9 @@ public sealed class LegacyRestoreWatcher(
         var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
 #endif
         var recovery = new PreviousReleaseRecovery(http, publicKey, readiness);
-        return await recovery.RestoreLegacyAsync("v1.12.4", installRoot, cancellationToken);
+        var outcome = await recovery.RestoreLegacyAsync("v1.12.4", installRoot, cancellationToken);
+        if (outcome == ComponentUpdateOutcome.RolledBack) _progress.Report("PreviousPackageVerified");
+        return outcome;
     }
 
     private async Task WaitForParentExitAsync(int parentProcessId, long? expectedStartedUtcTicks,
@@ -204,6 +214,7 @@ public sealed class LegacyRestoreWatcher(
     /// <summary>Persist RecoveryRequired/fallback và cho biết có terminal record để clear pending hay không.</summary>
     public async Task<bool> WriteRecoveryAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
     {
+        _progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
         try
         {
             await outcomeStore.WriteAsync(new MigrationOutcome

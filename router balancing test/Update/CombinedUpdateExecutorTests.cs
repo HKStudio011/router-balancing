@@ -6,6 +6,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -28,10 +29,11 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var events = new List<string>();
         var owner = CreateOwnerExecutor(install.Root, events);
         var app = CreateAppExecutor(install.Root, events);
+        var progress = new UpdateProgressReporter();
         var combined = new CombinedUpdateExecutor(install.Root, owner, app,
             (_, _, _) => { events.Add("keeper-prepare"); return Task.CompletedTask; },
             () => { events.Add("keeper-commit"); return Task.CompletedTask; },
-            _ => { events.Add("launch-finalize"); return Task.CompletedTask; });
+            _ => { events.Add("launch-finalize"); return Task.CompletedTask; }, progress);
 
         var outcome = await combined.ExecuteCombinedAsync(candidate.Manifest, candidate.Root,
             Request(candidate), Identity(install.Root, "Owner", "RouterBalancing.SocketOwner.exe"),
@@ -46,6 +48,8 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         Assert.Equal(File.ReadAllText(Path.Combine(candidate.Root, "component-manifest.json")),
             File.ReadAllText(Path.Combine(install.Root, "component-manifest.json")));
         GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.14.0", "win-x64");
+        Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
+        Assert.Contains("Readiness", progress.Events.Select(entry => entry.Phase));
     }
 
     [Fact]

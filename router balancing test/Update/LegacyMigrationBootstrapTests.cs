@@ -5,6 +5,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.LegacyMigrationBootstrap;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
 
@@ -955,6 +956,9 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Equal("failed-manifest", File.ReadAllText(Path.Combine(_root, "component-manifest.json")));
         Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
         Assert.Empty(runner.StartCommands);
+        var progress = new UpdateProgressReporter(Path.Combine(_state, "update-progress.jsonl"));
+        Assert.Contains("Rollback", progress.Events.Select(entry => entry.Phase));
+        Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
     }
 
     [Fact]

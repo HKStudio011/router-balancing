@@ -4,6 +4,7 @@ using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
+using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.SocketOwner;
 
@@ -113,13 +114,15 @@ public sealed class KeeperOnlyUpdateTests : IDisposable
         var fixture = CreateFixture();
         using var registry = new GenerationClientRegistry();
         using var processes = new GenerationProcessRegistry();
+        var progress = new UpdateProgressReporter();
         var updates = new GenerationUpdateService(registry, new GenerationHandoffCoordinator(registry), processes,
-            currentPayloadRoot: fixture.Current);
+            currentPayloadRoot: fixture.Current, progress: progress);
 
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => updates.PrepareKeeperOnlyAsync(
             fixture.Manifest, fixture.Request, CancellationToken.None));
 
         Assert.Contains("signature", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
     }
 
     private Fixture CreateFixture()

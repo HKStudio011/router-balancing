@@ -5,7 +5,7 @@
 @inject UpdateCoordinator Coordinator
 @inject LocalizationService L
 
-@if (Coordinator.UpdateInProgress)
+@if (Coordinator.UpdateInProgress || Coordinator.HasRecentProgress)
 {
     @* z-50 theo pattern Modal.razor — toast stack (cũng z-50) nằm sau trong DOM nên nổi trên *@
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -13,7 +13,11 @@
              class="w-full max-w-lg rounded border border-border bg-surface p-4 shadow-xl">
             <h2 class="mb-3 text-base font-semibold">@L["update.title"]</h2>
 
-            @if (Coordinator.IsFinalizing)
+            @if (!Coordinator.UpdateInProgress && Coordinator.LatestProgress is not null)
+            {
+                <p class="text-sm">@Coordinator.LatestProgress!.Phase — @Coordinator.LatestProgress!.At.ToLocalTime().ToString("HH:mm:ss")</p>
+            }
+            else if (Coordinator.IsFinalizing)
             {
                 @* Đang snapshot/install — không huỷ được nữa, ẩn nút Hủy (spec §9.2 trạng thái 2) *@
                 <p class="text-sm">@L["update.preparing"]</p>
@@ -36,10 +40,38 @@
 }
 
 @code {
-    protected override void OnInitialized() => Coordinator.Changed += OnChanged;
+    private System.Threading.Timer? _expiryTimer;
+
+    protected override void OnInitialized()
+    {
+        Coordinator.Changed += OnChanged;
+        ScheduleExpiry();
+    }
 
     // Changed bắn từ luồng nền (poll/download) — marshal về UI thread trước khi re-render
-    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnChanged() => _ = InvokeAsync(() =>
+    {
+        StateHasChanged();
+        ScheduleExpiry();
+    });
 
-    public void Dispose() => Coordinator.Changed -= OnChanged;
+    private void ScheduleExpiry()
+    {
+        _expiryTimer?.Dispose();
+        _expiryTimer = null;
+        if (Coordinator.UpdateInProgress || Coordinator.LatestProgress is not { } latest) return;
+        var remaining = latest.At.AddMinutes(15) - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero) return;
+        _expiryTimer = new System.Threading.Timer(_ => _ = InvokeAsync(() =>
+        {
+            StateHasChanged();
+            ScheduleExpiry();
+        }), null, remaining, Timeout.InfiniteTimeSpan);
+    }
+
+    public void Dispose()
+    {
+        Coordinator.Changed -= OnChanged;
+        _expiryTimer?.Dispose();
+    }
 }

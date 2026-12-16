@@ -6,6 +6,7 @@ using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
+using RouterBalancing.Core.Update;
 using router_balancing.Services;
 
 namespace router_balancing_test.Update;
@@ -182,6 +183,14 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         var prepared = Assert.Single(Directory.GetDirectories(stagingRoot, "package-*"));
         Assert.True(File.Exists(Path.Combine(prepared, "component-manifest.json")));
         Assert.True(File.Exists(Path.Combine(prepared, "App", "RouterBalancing.Updater.exe")));
+        var progress = new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"));
+        var phases = progress.Events.Select(entry => entry.Phase).ToArray();
+        Assert.Contains("Verification", phases);
+        Assert.Contains("Extraction", phases);
+        Assert.Contains("IncludedUpdaterStarted", phases);
+        Assert.Contains("Rollback", phases);
+        Assert.Contains("RecoveryRequired", phases);
+        Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
     }
 
     [Fact(Explicit = true)]
@@ -190,10 +199,16 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         var run = await RunGenerationalLauncherAsync(previousAvailable: false);
 
         Assert.False(run.Succeeded);
-        Assert.Equal("RecoveryRequired", ReadSupervisedOutcome(run.Runtime));
+        Assert.Equal("RecoveryRequired", ReadSupervisedOutcome(run.RoleDirectory));
         var prepared = PreparedDirectories(run.StagingRoot);
         Assert.Equal(2, prepared.Length);
         Assert.All(prepared, path => Assert.True(File.Exists(Path.Combine(path, "component-manifest.json"))));
+        var progress = new UpdateProgressReporter(Path.Combine(run.Runtime, "update-progress.jsonl"));
+        var phases = progress.Events.Select(entry => entry.Phase).ToArray();
+        Assert.Contains("Verification", phases);
+        Assert.Contains("Extraction", phases);
+        Assert.Contains("IncludedUpdaterStarted", phases);
+        Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
     }
 
     [Fact(Explicit = true)]
@@ -203,7 +218,7 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         try
         {
             Assert.True(run.Succeeded);
-            Assert.Equal("RolledBack", ReadSupervisedOutcome(run.Runtime));
+            Assert.Equal("RolledBack", ReadSupervisedOutcome(run.RoleDirectory));
             Assert.Empty(PreparedDirectories(run.StagingRoot));
         }
         finally
@@ -223,7 +238,8 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         var candidateZip = ZipAndSign(candidate, key);
         var state = Path.Combine(_root, scenario + "-state");
         var runtime = Path.Combine(state, "runtime");
-        Directory.CreateDirectory(runtime);
+        var roleDirectory = Path.Combine(runtime, "roles");
+        Directory.CreateDirectory(roleDirectory);
         var previousZip = ZipAndSign(previous, key);
         await using var server = previousAvailable ? new PreviousReleaseServer(previousZip, key) : null;
         var realSupervisor = Path.Combine(_root, scenario + "-real-supervisor");
@@ -255,13 +271,13 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
                 signaturePath = candidateZip + ".sig",
                 publicKeyBase64 = key.PublicKeyBase64,
                 port = 5280,
-                roleDirectory = runtime,
+                roleDirectory,
                 currentPayload = true,
             }));
             var launcher = new GenerationalUpdateLauncher();
             var succeeded = await launcher.PrepareAsync(candidateZip, "1.14.0")
                 .WaitAsync(TimeSpan.FromMinutes(3));
-            return new GenerationalLauncherRun(succeeded, current, runtime,
+            return new GenerationalLauncherRun(succeeded, current, runtime, roleDirectory,
                 Path.Combine(_root, scenario, "staging"));
         }
         finally
@@ -284,7 +300,8 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
     private static string[] PreparedDirectories(string stagingRoot) => Directory.Exists(stagingRoot)
         ? Directory.GetDirectories(stagingRoot, "package-*") : [];
 
-    private sealed record GenerationalLauncherRun(bool Succeeded, string Current, string Runtime, string StagingRoot);
+    private sealed record GenerationalLauncherRun(bool Succeeded, string Current, string Runtime,
+        string RoleDirectory, string StagingRoot);
 
     [Theory(Explicit = true)]
     [InlineData(ComponentKind.Owner)]

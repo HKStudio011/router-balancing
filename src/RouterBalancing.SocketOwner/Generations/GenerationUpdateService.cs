@@ -5,6 +5,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.Handoff;
 
 namespace RouterBalancing.SocketOwner.Generations;
@@ -17,7 +18,8 @@ public sealed class GenerationUpdateService(
     Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
     int publicPort = 5280,
     string? currentPayloadRoot = null,
-    TimeSpan? handoffTimeout = null)
+    TimeSpan? handoffTimeout = null,
+    UpdateProgressReporter? progress = null)
 {
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
@@ -25,6 +27,10 @@ public sealed class GenerationUpdateService(
         PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
     };
     private readonly SemaphoreSlim _prepareGate = new(1, 1);
+    private readonly UpdateProgressReporter _progress = progress ??
+        (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime
+            ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
+            : new UpdateProgressReporter());
     private Task _completion = Task.CompletedTask;
     private readonly int _publicPort = publicPort;
     private readonly string _currentPayloadRoot = currentPayloadRoot ?? ResolveCurrentPayloadRoot();
@@ -41,6 +47,7 @@ public sealed class GenerationUpdateService(
         await Completion.WaitAsync(cancellationToken);
         if (coordinator.Current?.State is not HandoffLifecycleState.Committed)
             throw new InvalidOperationException("Keeper handoff did not reach committed readiness.");
+        _progress.Report("Readiness", new { component = "Keeper" });
     }
 
     /// <summary>Yêu cầu controlled rollback trước activation; committed handoff không bị hủy ngược.</summary>
@@ -135,6 +142,7 @@ public sealed class GenerationUpdateService(
                 }
             }
         }
+        _progress.Report("ComponentUpdate", new { component = "Keeper" });
         await PrepareCoreAsync(request, cancellationToken, persistLaunch: !combined);
     }
 
@@ -312,6 +320,9 @@ public sealed class GenerationUpdateService(
         return Task.CompletedTask;
     }
 
+    internal static UpdateProgressReporter CreateRuntimeProgress() =>
+        new(Path.Combine(ResolveRuntimeStateDirectory(), "update-progress.jsonl"));
+
     private static string ResolveRuntimeStateDirectory()
     {
         if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime)
@@ -354,6 +365,7 @@ public sealed class GenerationUpdateService(
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
+            _progress.Report("Drain", new { component = "Keeper" });
             await coordinator.CutoverAsync(operation.Token);
             while (true)
             {
@@ -376,6 +388,7 @@ public sealed class GenerationUpdateService(
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
             List<Exception> rollbackFailures = [];
+            _progress.Report("Rollback", new { component = "Keeper" });
             try { await coordinator.RollbackAsync(); }
             catch (Exception rollbackError)
             {

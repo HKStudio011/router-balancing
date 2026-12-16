@@ -3,6 +3,7 @@ using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.Updater;
 
@@ -16,6 +17,7 @@ public sealed class CombinedUpdateExecutor
     private readonly Func<ComponentUpdateManifest, PrepareHandoffRequest, CancellationToken, Task> _prepareKeeperAsync;
     private readonly Func<Task> _waitForKeeperAsync;
     private readonly Func<PrepareHandoffRequest, Task> _finalizeLaunchAsync;
+    private readonly UpdateProgressReporter _progress;
 
     /// <summary>Lỗi combined gốc; không chứa reconnect capability hoặc secret.</summary>
     public Exception? LastError { get; private set; }
@@ -24,7 +26,8 @@ public sealed class CombinedUpdateExecutor
     public CombinedUpdateExecutor(string installRoot, OwnerUpdateExecutor ownerExecutor,
         ComponentUpdateExecutor appExecutor,
         Func<ComponentUpdateManifest, PrepareHandoffRequest, CancellationToken, Task> prepareKeeperAsync,
-        Func<Task> waitForKeeperAsync, Func<PrepareHandoffRequest, Task> finalizeLaunchAsync)
+        Func<Task> waitForKeeperAsync, Func<PrepareHandoffRequest, Task> finalizeLaunchAsync,
+        UpdateProgressReporter? progress = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         _installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
@@ -33,6 +36,10 @@ public sealed class CombinedUpdateExecutor
         _prepareKeeperAsync = prepareKeeperAsync ?? throw new ArgumentNullException(nameof(prepareKeeperAsync));
         _waitForKeeperAsync = waitForKeeperAsync ?? throw new ArgumentNullException(nameof(waitForKeeperAsync));
         _finalizeLaunchAsync = finalizeLaunchAsync ?? throw new ArgumentNullException(nameof(finalizeLaunchAsync));
+        _progress = progress ?? (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+            is { Length: > 0 } runtime
+            ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
+            : new UpdateProgressReporter());
     }
 
     /// <summary>Commit từng mixed state; sau backend commit, lỗi bước sau là RecoveryRequired.</summary>
@@ -45,6 +52,7 @@ public sealed class CombinedUpdateExecutor
         ArgumentNullException.ThrowIfNull(keeperRequest);
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(app);
+        _progress.Report("ComponentUpdate", new { component = "Combined" });
         var candidateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateRoot));
         var actions = ComponentUpdatePlanner.Build(manifest).Actions;
         if (actions.Count < 2) throw new InvalidDataException("Executor only accepts a combined plan.");
@@ -117,11 +125,13 @@ public sealed class CombinedUpdateExecutor
                 await _finalizeLaunchAsync(keeperRequest);
                 // Combined luôn có backend stage; không bao giờ commit App như action đầu tiên.
                 backendCommitted = true;
+                _progress.Report("Readiness", new { component = "Combined" });
             }
         }
         catch (Exception ex)
         {
             LastError = ex;
+            _progress.Report("Rollback", new { component = "Combined" });
             // RecoveryRequired phải giữ work/backup cho recovery; không dọn evidence duy nhất.
             if (backendCommitted) return ComponentUpdateOutcome.RecoveryRequired;
             if (!Cleanup(work, out var earlyCleanupError))

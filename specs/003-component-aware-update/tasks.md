@@ -78,7 +78,7 @@
 
 ## Phase 7: User Story 5 — Progress và cleanup hoàn chỉnh
 
-- [ ] T035 [US5] Nối progress reporter vào mọi updater/guard/supervisor phase; App cũ thoát vẫn thấy download/drain/component updates/startup/readiness/rollback và terminal outcome.
+- [X] T035 [US5] Nối progress reporter vào mọi updater/guard/supervisor phase; App cũ thoát vẫn thấy download/drain/component updates/startup/readiness/rollback và terminal outcome. Approved shared JSONL journal với runtime-root path, redaction, named-mutex append, crash-tail/newline recovery, live disk+memory events và terminal chronology. UI đọc latest phase/time với expiry reschedule; component/Keeper rollback và actual process-start events đầy đủ. Journal suite 12/12, coordinator 24/24, affected suites 115/115, offline journal acceptance 2/2; drain `await pollTask` regression 12/12. Independent review Ready: Yes, full serial suite 2182 total/2140 passed/0 failed/42 skipped.
 - [ ] T036 [US5] Chứng minh cleanup sau success/failure/rollback: xóa staging/candidate/shadow/failed manifest, giữ DB/settings/dataset và không còn candidate process.
 - [ ] T037 [US5] Audit logs/outcomes không chứa API key, capability, private signing material hoặc prompt/response body; thêm redaction tests cho diagnostics mới.
 

@@ -7,6 +7,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.Updater;
 
@@ -119,12 +120,14 @@ public sealed class ComponentUpdateExecutor
     private readonly Func<ProcessStartInfo, Action<ComponentProcessIdentity>, CancellationToken, Task<int>> _startAppAndWaitAsync;
     private readonly Func<ComponentProcessIdentity, CancellationToken, Task> _stopAppAndWaitAsync;
     private readonly Func<CancellationToken, Task<ComponentBackendEvidence>> _readBackendEvidenceAsync;
+    private readonly UpdateProgressReporter _progress;
 
     /// <summary>Khởi tạo executor với process/readiness và backend probes do caller sở hữu.</summary>
     public ComponentUpdateExecutor(string installRoot,
         Func<ProcessStartInfo, Action<ComponentProcessIdentity>, CancellationToken, Task<int>> startAppAndWaitAsync,
         Func<ComponentProcessIdentity, CancellationToken, Task> stopAppAndWaitAsync,
-        Func<CancellationToken, Task<ComponentBackendEvidence>> readBackendEvidenceAsync)
+        Func<CancellationToken, Task<ComponentBackendEvidence>> readBackendEvidenceAsync,
+        UpdateProgressReporter? progress = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         _installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
@@ -132,6 +135,10 @@ public sealed class ComponentUpdateExecutor
         _stopAppAndWaitAsync = stopAppAndWaitAsync ?? throw new ArgumentNullException(nameof(stopAppAndWaitAsync));
         _readBackendEvidenceAsync = readBackendEvidenceAsync
             ?? throw new ArgumentNullException(nameof(readBackendEvidenceAsync));
+        _progress = progress ?? (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
+            is { Length: > 0 } runtime
+            ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
+            : new UpdateProgressReporter());
     }
 
     /// <summary>Swap App sau prevalidation; restore App/manifest cũ nếu candidate không sẵn sàng.</summary>
@@ -150,6 +157,7 @@ public sealed class ComponentUpdateExecutor
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentException.ThrowIfNullOrEmpty(candidateRoot);
         ArgumentNullException.ThrowIfNull(app);
+        _progress.Report("ComponentUpdate", new { component = "App" });
         var candidateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateRoot));
         var actions = ComponentUpdatePlanner.Build(manifest).Actions;
         if ((!combined && (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.ApplyApp
@@ -219,6 +227,7 @@ public sealed class ComponentUpdateExecutor
                 backendChanged = true;
                 throw new InvalidOperationException("Backend evidence changed during an App-only update.");
             }
+            _progress.Report("Readiness", new { component = "App" });
             try { DeleteDirectory(work); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -228,6 +237,7 @@ public sealed class ComponentUpdateExecutor
         }
         catch
         {
+            _progress.Report("Rollback", new { component = "App" });
             var restored = await TryRestoreAsync(appStopped, backupCreated, candidateIdentity, backupApp, work,
                 currentBundle, currentComponentManifest, backendBefore);
             return restored && !backendChanged
