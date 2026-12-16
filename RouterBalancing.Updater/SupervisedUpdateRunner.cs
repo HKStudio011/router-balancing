@@ -96,21 +96,36 @@ internal static class SupervisedUpdateRunner
             ?? throw new InvalidDataException("Failed component manifest is missing.");
         var changedKinds = failedManifest.Components.Where(component => component.Changed)
             .Select(component => component.Kind).Distinct().ToArray();
-        if (changedKinds.Length != 1 || changedKinds[0] != ComponentKind.App)
+        if (changedKinds.Length != 1)
         {
             WriteOutcome(roleDirectory, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
             return 1;
         }
 
+        var changedComponent = changedKinds[0];
         var appExecutable = Path.Combine(currentPayloadRoot, "App", "router-balancing.exe");
         await StopExactProcessAsync(appExecutable);
+        if (changedComponent != ComponentKind.App)
+        {
+            // Backend recovery cần normal App start để attach/start lại đúng previous runtime.
+            await StopExactProcessAsync(Path.Combine(currentPayloadRoot,
+                "Owner", "RouterBalancing.SocketOwner.exe"));
+            await StopExactProcessAsync(Path.Combine(currentPayloadRoot,
+                "Keeper", "RouterBalancing.Keeper.exe"));
+        }
         var previousTag = "v" + previousReleaseId;
         using var previousHttp = new HttpClient();
         if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
             previousHttp.BaseAddress = new Uri(previousBase);
-        var recovery = new PreviousReleaseRecovery(previousHttp, publicKey,
-            () => StartPreviousAppAsync(appExecutable));
-        var outcome = await recovery.RestoreAsync(previousTag, ComponentKind.App, currentPayloadRoot, failedManifest);
+#if DEBUG
+        var previousPublicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
+        var previousPublicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
+        var recovery = new PreviousReleaseRecovery(previousHttp, previousPublicKey,
+            () => StartPreviousAppAsync(appExecutable, previousReleaseId));
+        var outcome = await recovery.RestoreAsync(previousTag, changedComponent, currentPayloadRoot, failedManifest);
         if (outcome == ComponentUpdateOutcome.RolledBack)
         {
             GenerationPackageInspector.ValidateCurrentPayload(currentPayloadRoot);
@@ -121,7 +136,7 @@ internal static class SupervisedUpdateRunner
         return 1;
     }
 
-    private static async Task<bool> StartPreviousAppAsync(string appExecutable)
+    private static async Task<bool> StartPreviousAppAsync(string appExecutable, string previousReleaseId)
     {
         var start = new ProcessStartInfo
         {
@@ -129,10 +144,25 @@ internal static class SupervisedUpdateRunner
             WorkingDirectory = Path.GetDirectoryName(appExecutable)!,
             UseShellExecute = false,
         };
+        var readiness = AppReadinessLaunch.Create();
+        AppReadinessPipe.ConfigureForProcessStart(start, readiness);
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Previous application could not be started.");
-        await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), CancellationToken.None);
-        return true;
+        try
+        {
+            if (previousReleaseId == "1.12.4")
+                await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(60), CancellationToken.None);
+            else
+                await AppReadinessPipe.WaitForAcknowledgementAsync(
+                    readiness, process, TimeSpan.FromSeconds(60), CancellationToken.None);
+            return true;
+        }
+        catch
+        {
+            if (!process.HasExited) process.Kill();
+            await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            throw;
+        }
     }
 
     private static async Task StopExactProcessAsync(string executable)

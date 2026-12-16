@@ -1,9 +1,11 @@
 using System.IO.Compression;
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.Core.Update;
+using RouterBalancing.LegacyMigrationBootstrap;
 
 namespace router_balancing_test.Update;
 
@@ -263,6 +265,235 @@ public sealed class PreviousReleaseRecoveryTests
         }
     }
 
+    [Fact]
+    public async Task RestoreLegacyAsync_RestoresVerifiedFlatPackageAndPreservesUserData()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-");
+        var state = Directory.CreateTempSubdirectory("rb-previous-flat-state-");
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        try
+        {
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"), "failed-bundle");
+            File.WriteAllText(Path.Combine(install.FullName, "component-manifest.json"), "failed-manifest");
+            var settings = Path.Combine(state.FullName, "settings.json");
+            var dataset = Path.Combine(state.FullName, "dataset.jsonl");
+            File.WriteAllText(settings, "settings-before");
+            File.WriteAllText(dataset, "dataset-before");
+            var readiness = false;
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => { readiness = true; return Task.FromResult(true); });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
+            Assert.True(readiness);
+            Assert.Equal("previous-legacy", File.ReadAllText(Path.Combine(install.FullName, "router-balancing.exe")));
+            Assert.Equal("previous-core", File.ReadAllText(Path.Combine(install.FullName, "RouterBalancing.Core.dll")));
+            Assert.False(File.Exists(Path.Combine(install.FullName, "bundle.json")));
+            Assert.False(File.Exists(Path.Combine(install.FullName, "component-manifest.json")));
+            Assert.Equal("settings-before", File.ReadAllText(settings));
+            Assert.Equal("dataset-before", File.ReadAllText(dataset));
+            Assert.Equal("/v1.12.4/router-balancing-v1.12.4-win.zip", server.ZipPath);
+            Assert.Equal("/v1.12.4/router-balancing-v1.12.4-win.zip.sig", server.SignaturePath);
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+            state.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_InvalidSignature_PreservesFailedManifestAndSkipsReadiness()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-signature-");
+        await using var server = new PreviousReleaseServer(invalidSignature: true, flatLegacy: true);
+        try
+        {
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var readiness = false;
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => { readiness = true; return Task.FromResult(true); });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.False(readiness);
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreAsync_ManifestJunction_DoesNotDeleteOrCopyBeforeRejection()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-manifest-junction-");
+        var outside = Directory.CreateTempSubdirectory("rb-previous-manifest-outside-");
+        await using var server = new PreviousReleaseServer(includeManifest: true);
+        var manifestJunction = Path.Combine(install.FullName, "component-manifest.json");
+        try
+        {
+            var start = new ProcessStartInfo { FileName = "cmd.exe", UseShellExecute = false };
+            start.ArgumentList.Add("/c");
+            start.ArgumentList.Add("mklink");
+            start.ArgumentList.Add("/J");
+            start.ArgumentList.Add(manifestJunction);
+            start.ArgumentList.Add(outside.FullName);
+            using var link = Process.Start(start) ?? throw new InvalidOperationException("Cannot create junction.");
+            await link.WaitForExitAsync();
+            Assert.Equal(0, link.ExitCode);
+            var stale = Path.Combine(install.FullName, "App", "new-only.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+            File.WriteAllText(stale, "current");
+            var failedManifest = new ComponentUpdateManifest
+            {
+                ReleaseId = "failed",
+                ProtocolMajor = 1,
+                Components =
+                {
+                    new ComponentPayload(ComponentKind.App, true, "failed",
+                        [new ComponentFile("App/new-only.dll", new string('a', 64))]),
+                },
+            };
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            var outcome = await recovery.RestoreAsync("v1.12.4", ComponentKind.App, install.FullName, failedManifest);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("current", File.ReadAllText(stale));
+            Assert.False(File.Exists(Path.Combine(install.FullName, "App", "router-balancing.exe")));
+        }
+        finally
+        {
+            if (Directory.Exists(manifestJunction)) new DirectoryInfo(manifestJunction).Delete();
+            install.Delete(recursive: true);
+            outside.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_JunctionDestination_DoesNotWriteOutsideOrDeleteManifest()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-junction-");
+        var outside = Directory.CreateTempSubdirectory("rb-previous-flat-outside-");
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        var junction = Path.Combine(install.FullName, "content");
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.ArgumentList.Add("/c");
+            start.ArgumentList.Add("mklink");
+            start.ArgumentList.Add("/J");
+            start.ArgumentList.Add(junction);
+            start.ArgumentList.Add(outside.FullName);
+            using var link = Process.Start(start) ?? throw new InvalidOperationException("Cannot create junction.");
+            await link.WaitForExitAsync();
+            Assert.True(link.ExitCode == 0, await link.StandardError.ReadToEndAsync());
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var readiness = false;
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => { readiness = true; return Task.FromResult(true); });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.False(readiness);
+            Assert.False(File.Exists(Path.Combine(outside.FullName, "inside.txt")));
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            if (Directory.Exists(junction)) new DirectoryInfo(junction).Delete();
+            install.Delete(recursive: true);
+            outside.Delete(recursive: true);
+        }
+    }
+
+    [Fact(Explicit = true)]
+    public async Task RestoreLegacyAsync_RealPreviousStart_HasOwnedHealthAndPreservesUserData()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-previous-flat-health-");
+        var install = Path.Combine(root.FullName, "install");
+        var state = Path.Combine(root.FullName, "state");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(state);
+        var app = Path.Combine(root.FullName, "app");
+        int? legacyPid = null;
+        var oldBaseUri = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI");
+        var oldPreviousKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY");
+        var oldCandidateKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY");
+        var oldData = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY");
+        var oldRuntime = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY");
+        try
+        {
+            await LegacyReleasedUpdateAcceptanceTests.PublishAsync(
+                "router balancing test/Fixtures/LegacyHealthApp/LegacyHealthApp.csproj", app, "Debug");
+            var zip = Path.Combine(root.FullName, "previous.zip");
+            ZipFile.CreateFromDirectory(app, zip);
+            await using var server = new PreviousReleaseServer(package: await File.ReadAllBytesAsync(zip));
+            File.WriteAllText(Path.Combine(install, "component-manifest.json"), "failed");
+            var settings = Path.Combine(state, "settings.json");
+            var dataset = Path.Combine(state, "dataset.jsonl");
+            File.WriteAllText(settings, "settings-before");
+            File.WriteAllText(dataset, "dataset-before");
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI", server.BaseAddress.ToString());
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY", server.PublicKeyBase64);
+            using var unrelatedCandidateKey = new TestSigningKey();
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY",
+                unrelatedCandidateKey.PublicKeyBase64);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", state);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY", state);
+            var watcher = new LegacyRestoreWatcher(install, state,
+                new SystemMigrationProcessRunner(), new MigrationOutcomeStore(state));
+
+            var exit = await watcher.RunAsync(99999999, null, "1.13.5-legacy",
+                downloadPreviousPackage: true, cancellationToken: CancellationToken.None);
+
+            Assert.Equal(0, exit);
+            using var outcome = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(state, "legacy-bootstrap-result.json")));
+            Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());
+            legacyPid = outcome.RootElement.GetProperty("legacyProcessId").GetInt32();
+            Assert.False(File.Exists(Path.Combine(install, "component-manifest.json")));
+            Assert.Equal("settings-before", File.ReadAllText(settings));
+            Assert.Equal("dataset-before", File.ReadAllText(dataset));
+            var port = File.ReadAllText(Path.Combine(state, "legacy-health.port"));
+            using var health = await new HttpClient().GetAsync($"http://127.0.0.1:{port}/health");
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI", oldBaseUri);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY", oldPreviousKey);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY", oldCandidateKey);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY", oldData);
+            Environment.SetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY", oldRuntime);
+            if (legacyPid is not null)
+            {
+                try
+                {
+                    using var process = System.Diagnostics.Process.GetProcessById(legacyPid.Value);
+                    if (!process.HasExited) process.Kill();
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (ArgumentException) { }
+            }
+            root.Delete(recursive: true);
+        }
+    }
+
     private sealed class PreviousReleaseServer : IAsyncDisposable
     {
         private readonly HttpListener _listener = new();
@@ -270,22 +501,24 @@ public sealed class PreviousReleaseRecoveryTests
         private readonly bool _invalidSignature;
         private readonly bool _includeDirectoryEntries;
         private readonly bool _includeManifest;
+        private readonly bool _flatLegacy;
         private readonly string _manifestReleaseId;
         private readonly TestSigningKey _key = new();
         private readonly byte[] _package;
 
         public PreviousReleaseServer(bool returnsNotFound = false, bool invalidSignature = false,
             bool includeDirectoryEntries = false, bool includeManifest = false,
-            string manifestReleaseId = "1.12.4")
+            string manifestReleaseId = "1.12.4", bool flatLegacy = false, byte[]? package = null)
         {
             _returnsNotFound = returnsNotFound;
             _invalidSignature = invalidSignature;
             _includeDirectoryEntries = includeDirectoryEntries;
             _includeManifest = includeManifest;
+            _flatLegacy = flatLegacy;
             _manifestReleaseId = manifestReleaseId;
             BaseAddress = new Uri($"http://127.0.0.1:{FreePort()}/");
             PublicKeyBase64 = _key.PublicKeyBase64;
-            _package = CreatePackage(_includeDirectoryEntries, _includeManifest, _manifestReleaseId);
+            _package = package ?? CreatePackage(_includeDirectoryEntries, _includeManifest, _manifestReleaseId, _flatLegacy);
             _listener.Prefixes.Add(BaseAddress.ToString());
             _listener.Start();
             _ = Task.Run(ServeAsync);
@@ -320,18 +553,33 @@ public sealed class PreviousReleaseRecoveryTests
             }
         }
 
-        private static byte[] CreatePackage(bool includeDirectoryEntries, bool includeManifest, string releaseId)
+        private static byte[] CreatePackage(bool includeDirectoryEntries, bool includeManifest, string releaseId,
+            bool flatLegacy)
         {
             using var content = new MemoryStream();
             using (var archive = new ZipArchive(content, ZipArchiveMode.Create, true))
             {
+                if (flatLegacy)
+                {
+                    using (var writer = new StreamWriter(archive.CreateEntry("router-balancing.exe").Open()))
+                        writer.Write("previous-legacy");
+                    using (var writer = new StreamWriter(archive.CreateEntry("router-balancing.deps.json").Open()))
+                        writer.Write("previous-deps");
+                    using (var writer = new StreamWriter(archive.CreateEntry("RouterBalancing.Core.dll").Open()))
+                        writer.Write("previous-core");
+                    using (var writer = new StreamWriter(archive.CreateEntry("content/inside.txt").Open()))
+                        writer.Write("previous-content");
+                }
                 if (includeDirectoryEntries)
                 {
                     archive.CreateEntry("App/");
                     archive.CreateEntry("App/nested/");
                 }
-                var entry = archive.CreateEntry("App/router-balancing.exe");
-                using (var writer = new StreamWriter(entry.Open())) writer.Write("previous-app");
+                if (!flatLegacy)
+                {
+                    var entry = archive.CreateEntry("App/router-balancing.exe");
+                    using (var writer = new StreamWriter(entry.Open())) writer.Write("previous-app");
+                }
                 if (includeManifest)
                 {
                     using (var writer = new StreamWriter(archive.CreateEntry("bundle.json").Open()))

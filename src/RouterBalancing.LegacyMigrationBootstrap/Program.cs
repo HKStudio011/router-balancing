@@ -21,7 +21,7 @@ if (args is ["--restore", ..])
         // Restore watcher sở hữu pending marker; chỉ decisions mới phải chờ marker clear.
         return await watcher.RunAsync(int.Parse(Required("--parent-pid")), parentStartedUtcTicks,
             values.TryGetValue("--release-id", out var releaseId) ? releaseId : null,
-            CancellationToken.None);
+            values.GetValueOrDefault("--download-previous") == "true", CancellationToken.None);
     }
     catch (Exception ex)
     {

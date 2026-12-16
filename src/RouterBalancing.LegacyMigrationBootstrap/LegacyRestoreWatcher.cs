@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -13,7 +15,8 @@ public sealed class LegacyRestoreWatcher(
 {
     /// <summary>Launch restore copy và trả PID watcher; outcome RolledBack do watcher ghi sau restore.</summary>
     public static async Task<int> LaunchAsync(string installRoot, string stateDirectory, string? releaseId,
-        IMigrationProcessRunner processRunner, CancellationToken cancellationToken)
+        IMigrationProcessRunner processRunner, CancellationToken cancellationToken,
+        bool downloadPreviousPackage = false)
     {
         var restoreDirectory = Path.Combine(stateDirectory, "restore");
         Directory.CreateDirectory(restoreDirectory);
@@ -38,6 +41,7 @@ public sealed class LegacyRestoreWatcher(
             "--state-directory", stateDirectory, "--parent-pid", Environment.ProcessId.ToString(),
             "--parent-started-utc-ticks", parentStartedUtcTicks.ToString() };
         if (releaseId is not null) arguments.AddRange(["--release-id", releaseId]);
+        if (downloadPreviousPackage) arguments.AddRange(["--download-previous", "true"]);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         await LegacyRestorePending.MarkAsync(stateDirectory, cancellationToken);
         int watcherPid;
@@ -54,44 +58,77 @@ public sealed class LegacyRestoreWatcher(
         return watcherPid;
     }
 
-    /// <summary>Chờ parent exit, khôi phục released hashes rồi start legacy app.</summary>
+    /// <summary>Pre-copy: chờ parent exit, khôi phục shipped backup rồi start legacy app.</summary>
     public Task<int> RunAsync(int parentProcessId, string? releaseId, CancellationToken cancellationToken) =>
         RunAsync(parentProcessId, null, releaseId, cancellationToken);
 
-    /// <summary>Chờ parent exit khi PID và start-time khớp, rồi khôi phục released hashes.</summary>
-    public async Task<int> RunAsync(int parentProcessId, long? parentStartedUtcTicks,
-        string? releaseId, CancellationToken cancellationToken)
+    /// <summary>Pre-copy: chờ parent exit khi PID và start-time khớp, rồi khôi phục shipped backup.</summary>
+    public Task<int> RunAsync(int parentProcessId, long? parentStartedUtcTicks,
+        string? releaseId, CancellationToken cancellationToken) =>
+        RunAsync(parentProcessId, parentStartedUtcTicks, releaseId, false, cancellationToken);
+
+    /// <summary>Chọn local pre-copy restore hoặc verified previous package cho post-copy/startup failure.</summary>
+    public Task<int> RunAsync(int parentProcessId, long? parentStartedUtcTicks,
+        string? releaseId, bool downloadPreviousPackage, CancellationToken cancellationToken) =>
+        RunCoreAsync(parentProcessId, parentStartedUtcTicks, releaseId,
+            downloadPreviousPackage ? DownloadPreviousAsync : null, cancellationToken);
+
+    internal Task<int> RunPostCopyAsync(int parentProcessId, string? releaseId,
+        Func<Func<Task<bool>>, CancellationToken, Task<ComponentUpdateOutcome>> recoverAsync,
+        CancellationToken cancellationToken) =>
+        RunCoreAsync(parentProcessId, null, releaseId, recoverAsync, cancellationToken);
+
+    private async Task<int> RunCoreAsync(int parentProcessId, long? parentStartedUtcTicks, string? releaseId,
+        Func<Func<Task<bool>>, CancellationToken, Task<ComponentUpdateOutcome>>? recoverAsync,
+        CancellationToken cancellationToken)
     {
         var terminalRecordPersisted = false;
         try
         {
             await TryAppendRestoreLogAsync(stateDirectory, "WaitingForParent\n", cancellationToken);
             await WaitForParentExitAsync(parentProcessId, parentStartedUtcTicks, cancellationToken);
-
             await TryAppendRestoreLogAsync(stateDirectory, "ParentExited\n", cancellationToken);
-            LegacyBackupRestorer.Restore(installRoot);
-            await TryAppendRestoreLogAsync(stateDirectory, "Restored\n", cancellationToken);
-            LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
-            await TryAppendRestoreLogAsync(stateDirectory, "GenerationalStateQuarantined\n", cancellationToken);
-            var legacy = Path.Combine(installRoot, "router-balancing.exe");
-            var start = new ProcessStartInfo
+            int? legacyPid = null;
+            async Task<bool> StartLegacyAsync()
             {
-                FileName = legacy,
-                WorkingDirectory = installRoot,
-                UseShellExecute = false,
-            };
-            start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
-            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
-                ? persistent : stateDirectory;
-        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
-            var legacyPid = await processRunner.StartLegacyAndWaitAsync(start, cancellationToken);
+                LegacyLaunchStateQuarantine.Quarantine(stateDirectory);
+                await TryAppendRestoreLogAsync(stateDirectory, "GenerationalStateQuarantined\n", cancellationToken);
+                var legacy = Path.Combine(installRoot, "router-balancing.exe");
+                var start = new ProcessStartInfo
+                {
+                    FileName = legacy,
+                    WorkingDirectory = installRoot,
+                    UseShellExecute = false,
+                };
+                start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
+                    Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
+                        ? persistent : stateDirectory;
+                start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = stateDirectory;
+                legacyPid = await processRunner.StartLegacyAndWaitAsync(start, cancellationToken);
+                return true;
+            }
+
+            if (recoverAsync is null)
+            {
+                LegacyBackupRestorer.Restore(installRoot);
+                await TryAppendRestoreLogAsync(stateDirectory, "Restored\n", cancellationToken);
+                _ = await StartLegacyAsync();
+            }
+            else
+            {
+                await StopCandidateProcessesAsync(releaseId);
+                var outcome = await recoverAsync(StartLegacyAsync, cancellationToken);
+                if (outcome != ComponentUpdateOutcome.RolledBack)
+                    throw new InvalidOperationException("Previous legacy package recovery did not become ready.");
+            }
+            if (legacyPid is null) throw new InvalidOperationException("Legacy App did not start.");
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.RolledBack,
                 ReleaseId = releaseId,
                 GenerationDirectory = releaseId is null ? null : Path.Combine(installRoot, "Generations", releaseId),
                 LegacyProcessId = legacyPid,
-                Error = "Migration failed before commit; released v1.12.4 was restored.",
+                Error = "Migration failed; released v1.12.4 was restored.",
                 ProcessExitCode = 0,
             }, cancellationToken);
             terminalRecordPersisted = true;
@@ -106,6 +143,63 @@ public sealed class LegacyRestoreWatcher(
         finally
         {
             if (terminalRecordPersisted) LegacyRestorePending.Complete(stateDirectory);
+        }
+    }
+
+    private async Task<ComponentUpdateOutcome> DownloadPreviousAsync(
+        Func<Task<bool>> readiness, CancellationToken cancellationToken)
+    {
+        using var http = new HttpClient();
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
+            http.BaseAddress = new Uri(previousBase);
+#if DEBUG
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
+        var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
+        var recovery = new PreviousReleaseRecovery(http, publicKey, readiness);
+        return await recovery.RestoreLegacyAsync("v1.12.4", installRoot, cancellationToken);
+    }
+
+    private async Task StopCandidateProcessesAsync(string? releaseId)
+    {
+        if (releaseId is null) return;
+        var generation = GenerationBundleManifestLoader.SafePayloadPath(
+            Path.Combine(installRoot, "Generations"), releaseId);
+        foreach (var relative in new[]
+        {
+            "App/router-balancing.exe",
+            "Owner/RouterBalancing.SocketOwner.exe",
+            "Keeper/RouterBalancing.Keeper.exe",
+        })
+        {
+            var executable = GenerationBundleManifestLoader.SafePayloadPath(generation, relative);
+            foreach (var process in Process.GetProcesses())
+            {
+                var matches = false;
+                try
+                {
+                    if (process.HasExited) continue;
+                    matches = string.Equals(process.MainModule?.FileName, executable,
+                        StringComparison.OrdinalIgnoreCase);
+                    if (!matches) continue;
+                    var startedUtcTicks = process.StartTime.ToUniversalTime().Ticks;
+                    process.Kill();
+                    if (process.StartTime.ToUniversalTime().Ticks != startedUtcTicks)
+                        throw new InvalidOperationException("Candidate process identity changed during cleanup.");
+                    await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
+                    or System.ComponentModel.Win32Exception)
+                {
+                    if (matches && !process.HasExited) throw;
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
         }
     }
 

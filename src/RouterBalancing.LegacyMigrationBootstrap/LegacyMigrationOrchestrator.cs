@@ -66,6 +66,7 @@ public sealed class LegacyMigrationOrchestrator(
         LegacyMigrationMetadata? metadata = null;
         string? releaseId = null;
         var generation = string.Empty;
+        var installRootMayHaveChanged = false;
         try
         {
             var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
@@ -99,22 +100,23 @@ public sealed class LegacyMigrationOrchestrator(
                 "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
                     generation, "Owner/RouterBalancing.SocketOwner.exe"),
                 "--state-directory", _stateDirectory, "--defer-legacy-restore");
+            installRootMayHaveChanged = true;
             await RunCheckedAsync(migrate, cancellationToken);
         }
         catch (Exception ex) when (ex is not LegacyOwnerCleanupFailedException)
         {
             await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
-            // Mọi lỗi sau quyết định migrate và trước commit đều đi qua restore boundary.
+            // Stage vẫn dùng shipped backup; chỉ migration đã bắt đầu mới tải previous package.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
-                releaseId, processRunner, cancellationToken);
+                releaseId, processRunner, cancellationToken,
+                downloadPreviousPackage: installRootMayHaveChanged);
             return 1;
         }
 
         try
         {
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
-            await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
-                $"Starting={app}\n", cancellationToken);
+            await TryAppendAppLaunchLogAsync($"Starting={app}\n", cancellationToken);
             var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
@@ -128,11 +130,26 @@ public sealed class LegacyMigrationOrchestrator(
         }
         catch (Exception ex)
         {
+            await TryAppendAppLaunchLogAsync($"Error={ex.Message}\n", CancellationToken.None);
+            // Startup sau commit cũng phải trở về previous stable; watcher dừng exact candidate processes.
+            await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
+                metadata!.ReleaseId, processRunner, cancellationToken,
+                downloadPreviousPackage: true);
+            return 1;
+        }
+    }
+
+    private async Task TryAppendAppLaunchLogAsync(string message, CancellationToken cancellationToken)
+    {
+        try
+        {
             await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
-                $"Error={ex.Message}\n", CancellationToken.None);
-            // Commit đã xảy ra: giữ Owner/generation, chỉ báo recovery cho stable launch retry.
-            return await WriteRecoveryAsync(ex.Message, cancellationToken,
-                metadata!.ReleaseId, generation);
+                message, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Diagnostic không được chặn startup recovery hoặc quyền sở hữu candidate processes.
+            Console.Error.WriteLine($"Cannot write App launch log: {ex.Message}");
         }
     }
 

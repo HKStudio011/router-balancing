@@ -67,6 +67,10 @@ public sealed class PreviousReleaseRecovery(
             {
                 return ComponentUpdateOutcome.RecoveryRequired;
             }
+            var restoreFiles = GetStagedPayloadFiles(componentRoot, root);
+            var bundlePath = GenerationBundleManifestLoader.SafePayloadPath(root, "bundle.json");
+            var componentManifestPath = GenerationBundleManifestLoader.SafePayloadPath(
+                root, "component-manifest.json");
             var stalePaths = failedManifest.Components.Where(item => item.Kind == component)
                 .SelectMany(item => item.Files)
                 .Select(file => GenerationBundleManifestLoader.SafePayloadPath(root, file.Path)).ToArray();
@@ -74,20 +78,13 @@ public sealed class PreviousReleaseRecovery(
             {
                 if (File.Exists(stale)) File.Delete(stale);
             }
-            foreach (var directory in Directory.EnumerateDirectories(componentRoot, "*", SearchOption.AllDirectories))
-                Directory.CreateDirectory(Path.Combine(root, Path.GetRelativePath(componentRoot, directory)));
-            foreach (var file in Directory.EnumerateFiles(componentRoot, "*", SearchOption.AllDirectories))
-            {
-                var destination = Path.Combine(root, Path.GetRelativePath(componentRoot, file));
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(file, destination, overwrite: true);
-            }
+            CopyStagedPayload(restoreFiles);
             if (previousBundle is not null)
-                File.WriteAllText(Path.Combine(root, "bundle.json"), previousBundle);
+                File.WriteAllText(bundlePath, previousBundle);
             if (previousComponentManifest is not null)
-                File.WriteAllText(Path.Combine(root, "component-manifest.json"), previousComponentManifest);
-            else if (File.Exists(Path.Combine(root, "component-manifest.json")))
-                File.Delete(Path.Combine(root, "component-manifest.json"));
+                File.WriteAllText(componentManifestPath, previousComponentManifest);
+            else if (File.Exists(componentManifestPath))
+                File.Delete(componentManifestPath);
             return await readinessProbe() ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -103,6 +100,88 @@ public sealed class PreviousReleaseRecovery(
             }
         }
     }
+
+    /// <summary>Restore flat legacy package đã verify; chỉ readiness của previous App quyết định RolledBack.</summary>
+    public async Task<ComponentUpdateOutcome> RestoreLegacyAsync(string previousTag, string installRoot,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(previousTag);
+        ArgumentException.ThrowIfNullOrEmpty(installRoot);
+        if (!ReleaseTagPattern.IsMatch(previousTag)) return ComponentUpdateOutcome.RecoveryRequired;
+        var staging = Directory.CreateTempSubdirectory("rb-previous-legacy-");
+        try
+        {
+            var assetName = $"router-balancing-{previousTag}-win.zip";
+            var packagePath = Path.Combine(staging.FullName, assetName);
+            var signaturePath = packagePath + ".sig";
+            if (!await DownloadAsync(previousTag, assetName, packagePath, signaturePath, cancellationToken)
+                || !PackageSignatureVerifier.Verify(packagePath, signaturePath, publicKeyBase64))
+            {
+                return ComponentUpdateOutcome.RecoveryRequired;
+            }
+
+            var payload = Path.Combine(staging.FullName, "payload");
+            var hasBundle = false;
+            var hasComponentManifest = false;
+            using (var archive = ZipFile.OpenRead(packagePath))
+            {
+                if (archive.GetEntry("router-balancing.exe") is null)
+                    return ComponentUpdateOutcome.RecoveryRequired;
+                hasBundle = archive.GetEntry("bundle.json") is not null;
+                hasComponentManifest = archive.GetEntry("component-manifest.json") is not null;
+                foreach (var entry in archive.Entries)
+                {
+                    if (entry.FullName.EndsWith("/", StringComparison.Ordinal)) continue;
+                    var attributes = unchecked((uint)entry.ExternalAttributes);
+                    if ((attributes & 0xF0000000) == 0xA0000000)
+                        return ComponentUpdateOutcome.RecoveryRequired;
+                    var destination = GenerationBundleManifestLoader.SafePayloadPath(payload, entry.FullName);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    entry.ExtractToFile(destination, overwrite: true);
+                }
+            }
+
+            var root = Path.GetFullPath(installRoot);
+            var restoreFiles = GetStagedPayloadFiles(payload, root);
+            var bundlePath = GenerationBundleManifestLoader.SafePayloadPath(root, "bundle.json");
+            var componentManifestPath = GenerationBundleManifestLoader.SafePayloadPath(
+                root, "component-manifest.json");
+            CopyStagedPayload(restoreFiles);
+            if (!hasBundle) File.Delete(bundlePath);
+            if (!hasComponentManifest) File.Delete(componentManifestPath);
+            return await readinessProbe() ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ComponentUpdateOutcome.RecoveryRequired;
+        }
+        finally
+        {
+            try { staging.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Temp không được dùng làm rollback source nên không cần giữ lại; System temp dọn phần còn lại.
+            }
+        }
+    }
+
+    private static StagedFile[] GetStagedPayloadFiles(string payloadRoot, string installRoot) =>
+        Directory.EnumerateFiles(payloadRoot, "*", SearchOption.AllDirectories)
+            .Select(file => new StagedFile(file,
+                GenerationBundleManifestLoader.SafePayloadPath(installRoot,
+                    Path.GetRelativePath(payloadRoot, file).Replace('\\', '/'))))
+            .ToArray();
+
+    private static void CopyStagedPayload(IReadOnlyList<StagedFile> files)
+    {
+        foreach (var file in files)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file.Destination)!);
+            File.Copy(file.Source, file.Destination, overwrite: true);
+        }
+    }
+
+    private sealed record StagedFile(string Source, string Destination);
 
     private static bool ReleaseMetadataMatches(string previousTag, string? bundle, string? componentManifest)
     {

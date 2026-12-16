@@ -4,6 +4,7 @@ using System.Net;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
 using router_balancing.Services;
@@ -359,7 +360,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
     }
 
     [Fact(Explicit = true)]
-    public async Task LegacyV1124_RestoreFailure_ReturnsRecoveryRequired()
+    public async Task LegacyV1124_PreviousDownloadFailure_ReturnsRecoveryRequired()
     {
         if (IsElevated()) Assert.Skip("Restore failure acceptance requires an unelevated process.");
         using var fixture = new LegacyReleasedFixture();
@@ -370,9 +371,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         try
         {
             var artifact = await BuildBridgeAsync(fixture, key);
-            var zip = RepackOuter(artifact, key, "restore-failure", null, outer =>
-                File.WriteAllText(Path.Combine(outer, "LegacyBackup", "v1.12.4", "router-balancing.exe"), "tampered"));
-            await RunLegacyUpdaterAsync(fixture, key, artifact.LegacyBinaries, zip, port);
+            await RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, artifact.LegacyBinaries,
+                artifact.OuterZip, port, previousBaseUri: "http://127.0.0.1:1/");
 
             var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RecoveryRequired");
             Assert.NotNull(outcome.Error);
@@ -408,7 +408,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
     }
 
     [Fact(Explicit = true)]
-    public async Task LegacyV1124_PostCommitAppFailure_PreservesOwnerAndRetries()
+    public async Task LegacyV1124_PostCommitAppFailure_RestoresPreviousAndStopsCandidate()
     {
         if (IsElevated()) Assert.Skip("Post-commit acceptance requires an unelevated process.");
         using var fixture = new LegacyReleasedFixture();
@@ -421,23 +421,16 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 File.WriteAllText(Path.Combine(nested, "App", "router-balancing.exe"), "not-an-executable"), null);
             await RunLegacyUpdaterAsync(fixture, key, artifact.LegacyBinaries, zip, port);
 
-            var failure = await WaitOutcomeAsync(fixture.StateDirectory, "RecoveryRequired");
-            Assert.NotNull(failure.Error);
-            await WaitForHealthAsync(port);
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5-legacy");
-            File.Copy(artifact.ValidAppExecutable, Path.Combine(generation, "App", "router-balancing.exe"), overwrite: true);
-            var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
-            stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
-            stableStart.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
-            using var stable = Process.Start(stableStart)
-                ?? throw new InvalidOperationException("Cannot retry committed App.");
-            fixture.Track(stable);
-            await stable.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-
-            var committed = await WaitOutcomeAsync(fixture.StateDirectory, "Committed");
-            Assert.True(committed.AppProcessId > 0);
-            await WaitForHealthAsync(port);
-            await StopProcessAsync(committed.AppProcessId!.Value);
+            var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RolledBack");
+            AssertLegacyHashes(fixture, artifact.LegacyBinaries);
+            Assert.True(outcome.LegacyProcessId > 0);
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Owner")));
+            Assert.Equal(0, CountProcessesUnder(Path.Combine(
+                fixture.InstallRoot, "Generations", "1.13.5-legacy", "Keeper")));
+            await LegacyProcessReadiness.WaitAsync(
+                Process.GetProcessById(outcome.LegacyProcessId!.Value), TimeSpan.FromSeconds(15), CancellationToken.None);
+            await StopProcessAsync(outcome.LegacyProcessId.Value);
         }
         finally { TrackRootProcesses(fixture); }
     }
@@ -560,7 +553,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         RunLegacyUpdaterAsync(fixture, key.PublicKeyBase64, legacy, zip, port);
 
     internal static async Task<int> RunLegacyUpdaterAsync(LegacyReleasedFixture fixture, string publicKeyBase64,
-        string legacy, string zip, int port, bool copyLegacyToInstall = true, int? parentPid = null)
+        string legacy, string zip, int port, bool copyLegacyToInstall = true, int? parentPid = null,
+        string? previousBaseUri = null)
     {
         if (copyLegacyToInstall) CopyDirectory(legacy, fixture.InstallRoot);
         var shadow = Path.Combine(fixture.Root, "updater-shadow");
@@ -572,6 +566,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         start.WorkingDirectory = shadow;
         start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = publicKeyBase64;
         start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
+        if (previousBaseUri is not null) start.Environment["ROUTER_BALANCING_PREVIOUS_BASE_URI"] = previousBaseUri;
         AddArguments(start, "--zip", isolatedZip, "--pid", parentPid?.ToString() ?? "99999999",
             "--app-dir", fixture.InstallRoot);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start legacy updater.");

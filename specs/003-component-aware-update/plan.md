@@ -162,7 +162,7 @@ Spike test `StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop
 - Chứng minh updater của release B thực hiện A→B và updater mới của B/C được dùng ở update kế tiếp; forced updater crash được supervisor phát hiện và gọi recovery.
 - Precheck previous-tag/release/signature trước khi App cũ thoát. Rollback source là current release tag của app đang chạy, resolve trực tiếp `/releases/tags/{tag}`; không chọn release cũ hơn hoặc fallback khi thiếu ZIP/signature.
 - Migration guard start/check App mới, phân biệt pre-copy failure và post-copy/startup failure.
-- Forced startup failure tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; verify owned health/request/settings/dataset. Previous stable không cần UI/CDP evidence; interactive UI acceptance vẫn riêng.
+- Forced post-copy/startup failure (kể cả sau backend commit) dừng exact candidate App/Owner/Keeper, tải previous full legacy package, xóa failed manifest và mở lại `v1.12.4`; không giữ stable-retry trên candidate. Supervisor dùng cùng component recovery cho một Owner/Keeper changed component rồi normal App start với named-pipe readiness. Verify owned health/request/settings/dataset. Previous stable không cần UI/CDP evidence; interactive UI acceptance vẫn riêng.
 - Hoàn thiện cleanup guard theo spike; không giữ migration loop/staging sau success.
 - **Gate:** migration success + rollback thật đạt; offline/missing previous release báo `RecoveryRequired`.
 

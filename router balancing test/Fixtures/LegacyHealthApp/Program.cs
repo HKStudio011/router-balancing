@@ -64,7 +64,35 @@ app.Map("/ws", async context =>
 await app.StartAsync();
 File.WriteAllText(Path.Combine(state, "legacy-health.port"),
     app.Urls.Select(url => new Uri(url).Port).First().ToString());
+File.WriteAllText(Path.Combine(state, "legacy-health.pid"), Environment.ProcessId.ToString());
+if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_TEST_BACKEND_ROOT") is { Length: > 0 } backendRoot)
+{
+    StartBackend(backendRoot, "Owner", "RouterBalancing.SocketOwner.exe", state);
+    StartBackend(backendRoot, "Keeper", "RouterBalancing.Keeper.exe", state);
+    if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_READINESS_PIPE") is not null)
+        await PublishReadinessAsync();
+}
 await app.WaitForShutdownAsync();
+
+static void StartBackend(string root, string role, string executable, string parentState)
+{
+    var roleDirectory = Path.Combine(root, role);
+    var roleState = Path.Combine(parentState, role);
+    var start = new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = Path.Combine(roleDirectory, executable),
+        WorkingDirectory = roleDirectory,
+        UseShellExecute = false,
+    };
+    start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = roleState;
+    start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = roleState;
+    start.Environment.Remove("ROUTER_BALANCING_TEST_BACKEND_ROOT");
+    start.Environment.Remove("ROUTER_BALANCING_TEST_READINESS_ONLY");
+    start.Environment.Remove("ROUTER_BALANCING_READINESS_PIPE");
+    start.Environment.Remove("ROUTER_BALANCING_READINESS_NONCE");
+    using var process = System.Diagnostics.Process.Start(start)
+        ?? throw new InvalidOperationException($"Cannot start {role} fixture.");
+}
 
 static async Task PublishReadinessAsync()
 {
