@@ -786,6 +786,9 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         await LegacyRestorePending.MarkAsync(_state, CancellationToken.None);
         Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-result.json"));
         Directory.CreateDirectory(Path.Combine(_state, "legacy-bootstrap-recovery.log"));
+        var restore = Directory.CreateDirectory(Path.Combine(_state, "restore")).FullName;
+        var watcherCopy = Path.Combine(restore, "router-balancing.exe");
+        File.WriteAllText(watcherCopy, "watcher");
         var runner = new FakeProcessRunner();
         var watcher = new LegacyRestoreWatcher(_root, _state, runner, new MigrationOutcomeStore(_state));
 
@@ -793,6 +796,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
 
         Assert.Equal(1, exit);
         Assert.True(File.Exists(Path.Combine(_state, "legacy-restore-pending")));
+        Assert.True(File.Exists(watcherCopy));
     }
 
     [Fact]
@@ -959,6 +963,27 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var progress = new UpdateProgressReporter(Path.Combine(_state, "update-progress.jsonl"));
         Assert.Contains("Rollback", progress.Events.Select(entry => entry.Phase));
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
+    }
+
+    [Fact]
+    public async Task RestoreWatcherShadow_AfterOwnerExit_DeletesCopiedWatcher()
+    {
+        var restore = Directory.CreateDirectory(Path.Combine(_state, "restore")).FullName;
+        File.WriteAllText(Path.Combine(restore, "router-balancing.exe"), "watcher");
+        using var owner = Process.Start(new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            Arguments = "-NoProfile -Command \"Start-Sleep -Seconds 2\"",
+            UseShellExecute = false,
+        })!;
+
+        LegacyRestoreWatcher.ScheduleRestoreDirectoryCleanup(_state, owner.Id,
+            owner.StartTime.ToUniversalTime().Ticks);
+
+        for (var attempt = 0; attempt < 100 && Directory.Exists(restore); attempt++)
+            await Task.Delay(100);
+        Assert.False(Directory.Exists(restore));
+        await owner.WaitForExitAsync();
     }
 
     [Fact]

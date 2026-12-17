@@ -275,6 +275,17 @@ public sealed class PreviousReleaseRecoveryTests
         {
             File.WriteAllText(Path.Combine(install.FullName, "bundle.json"), "failed-bundle");
             File.WriteAllText(Path.Combine(install.FullName, "component-manifest.json"), "failed-manifest");
+            var newOnly = Path.Combine(install.FullName, "App", "new-only.dll");
+            var generation = Path.Combine(install.FullName, "Generations", "staging", "candidate.dll");
+            var nestedManifest = Path.Combine(install.FullName, "Generations", "staging", "component-manifest.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(newOnly)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(generation)!);
+            File.WriteAllText(newOnly, "new-only");
+            File.WriteAllText(generation, "candidate");
+            File.WriteAllText(nestedManifest, "failed-nested-manifest");
+            var operatorBackup = Path.Combine(install.FullName, "operator-backup", "config.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(operatorBackup)!);
+            File.WriteAllText(operatorBackup, "operator-owned");
             var settings = Path.Combine(state.FullName, "settings.json");
             var dataset = Path.Combine(state.FullName, "dataset.jsonl");
             File.WriteAllText(settings, "settings-before");
@@ -291,6 +302,10 @@ public sealed class PreviousReleaseRecoveryTests
             Assert.Equal("previous-core", File.ReadAllText(Path.Combine(install.FullName, "RouterBalancing.Core.dll")));
             Assert.False(File.Exists(Path.Combine(install.FullName, "bundle.json")));
             Assert.False(File.Exists(Path.Combine(install.FullName, "component-manifest.json")));
+            Assert.False(File.Exists(newOnly));
+            Assert.False(File.Exists(generation));
+            Assert.False(File.Exists(nestedManifest));
+            Assert.Equal("operator-owned", File.ReadAllText(operatorBackup));
             Assert.Equal("settings-before", File.ReadAllText(settings));
             Assert.Equal("dataset-before", File.ReadAllText(dataset));
             Assert.Equal("/v1.12.4/router-balancing-v1.12.4-win.zip", server.ZipPath);
@@ -375,6 +390,113 @@ public sealed class PreviousReleaseRecoveryTests
         }
         finally
         {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_ReadinessFailure_PreservesFailedPayloadEvidence()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-readiness-failure-");
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        try
+        {
+            var newOnly = Path.Combine(install.FullName, "App", "new-only.dll");
+            var generation = Path.Combine(install.FullName, "Generations", "candidate.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(newOnly)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(generation)!);
+            File.WriteAllText(newOnly, "new-only");
+            File.WriteAllText(generation, "candidate");
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(false));
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("new-only", File.ReadAllText(newOnly));
+            Assert.Equal("candidate", File.ReadAllText(generation));
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_CleanupReparseFailure_PreservesFailedManifestAndPayload()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-cleanup-reparse-");
+        var outside = Directory.CreateTempSubdirectory("rb-previous-cleanup-outside-");
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        var junction = Path.Combine(install.FullName, "Generations");
+        try
+        {
+            var newOnly = Path.Combine(install.FullName, "App", "new-only.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(newOnly)!);
+            File.WriteAllText(newOnly, "new-only");
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () =>
+                {
+                    var start = new ProcessStartInfo { FileName = "cmd.exe", UseShellExecute = false };
+                    start.ArgumentList.Add("/c");
+                    start.ArgumentList.Add("mklink");
+                    start.ArgumentList.Add("/J");
+                    start.ArgumentList.Add(junction);
+                    start.ArgumentList.Add(outside.FullName);
+                    using var link = Process.Start(start)!;
+                    link.WaitForExit();
+                    if (link.ExitCode != 0) throw new InvalidOperationException("Cannot create cleanup junction.");
+                    return Task.FromResult(true);
+                });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+            Assert.Equal("new-only", File.ReadAllText(newOnly));
+        }
+        finally
+        {
+            if (Directory.Exists(junction)) new DirectoryInfo(junction).Delete();
+            install.Delete(recursive: true);
+            outside.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreLegacyAsync_LockedFailedPayload_PreservesFailedManifest()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-locked-payload-");
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        FileStream? locked = null;
+        try
+        {
+            var newOnly = Path.Combine(install.FullName, "App", "new-only.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(newOnly)!);
+            File.WriteAllText(newOnly, "new-only");
+            var manifest = Path.Combine(install.FullName, "component-manifest.json");
+            File.WriteAllText(manifest, "failed-manifest");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () =>
+                {
+                    locked = File.Open(newOnly, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    return Task.FromResult(true);
+                });
+
+            var outcome = await recovery.RestoreLegacyAsync("v1.12.4", install.FullName);
+
+            Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
+            Assert.Equal("failed-manifest", File.ReadAllText(manifest));
+            Assert.True(File.Exists(newOnly));
+        }
+        finally
+        {
+            if (locked is not null) await locked.DisposeAsync();
             install.Delete(recursive: true);
         }
     }

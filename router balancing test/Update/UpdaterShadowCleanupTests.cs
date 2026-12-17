@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -53,7 +54,7 @@ public sealed class UpdaterShadowCleanupTests : IDisposable
     }
 
     [Fact]
-    public void Cleanup_DirectShadowChild_DeletesDependenciesAndRenamesOnlyUpdaterExe()
+    public async Task Cleanup_DirectShadowChild_DeletesDependenciesAndShadowAfterOwnerExit()
     {
         var shadowRoot = CreateDirectory("shadow");
         var self = CreateDirectory(Path.Combine("shadow", "run"));
@@ -61,14 +62,46 @@ public sealed class UpdaterShadowCleanupTests : IDisposable
         var updater = WriteFile(self, "RouterBalancing.Updater.exe");
         var dependency = WriteFile(self, "RouterBalancing.Updater.dll");
         var applicationFile = WriteFile(app, "router-balancing.exe");
+        using var owner = Process.Start(new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            Arguments = "-NoProfile -Command \"Start-Sleep -Seconds 2\"",
+            UseShellExecute = false,
+        })!;
 
-        var cleaned = UpdaterShadowCleanup.Cleanup(self, app, shadowRoot, updater);
+        var cleaned = UpdaterShadowCleanup.Cleanup(self, app, shadowRoot, updater,
+            ownerProcessId: owner.Id, ownerStartedUtcTicks: owner.StartTime.ToUniversalTime().Ticks);
 
         Assert.True(cleaned);
-        Assert.False(File.Exists(updater));
-        Assert.True(File.Exists(updater + ".old"));
+        for (var attempt = 0; attempt < 100 && Directory.Exists(self); attempt++)
+            await Task.Delay(100);
+        Assert.False(Directory.Exists(self));
         Assert.False(File.Exists(dependency));
         Assert.True(File.Exists(applicationFile));
+        await owner.WaitForExitAsync();
+    }
+
+    [Fact]
+    public async Task Cleanup_EmptyAppDirectory_IsAllowedAndSchedulesShadowRemoval()
+    {
+        var shadowRoot = CreateDirectory("shadow");
+        var self = CreateDirectory(Path.Combine("shadow", "run"));
+        var updater = WriteFile(self, "RouterBalancing.Updater.exe");
+        using var owner = Process.Start(new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            Arguments = "-NoProfile -Command \"Start-Sleep -Seconds 2\"",
+            UseShellExecute = false,
+        })!;
+
+        var cleaned = UpdaterShadowCleanup.Cleanup(self, string.Empty, shadowRoot, updater,
+            ownerProcessId: owner.Id, ownerStartedUtcTicks: owner.StartTime.ToUniversalTime().Ticks);
+
+        Assert.True(cleaned);
+        for (var attempt = 0; attempt < 100 && Directory.Exists(self); attempt++)
+            await Task.Delay(100);
+        Assert.False(Directory.Exists(self));
+        await owner.WaitForExitAsync();
     }
 
     private string CreateDirectory(string relative) =>

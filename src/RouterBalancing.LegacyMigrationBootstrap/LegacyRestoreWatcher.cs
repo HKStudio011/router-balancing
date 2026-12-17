@@ -154,7 +154,41 @@ public sealed class LegacyRestoreWatcher(
         }
         finally
         {
-            if (terminalRecordPersisted) LegacyRestorePending.Complete(stateDirectory);
+            if (terminalRecordPersisted)
+            {
+                LegacyRestorePending.Complete(stateDirectory);
+                ScheduleRestoreDirectoryCleanup(stateDirectory);
+            }
+        }
+    }
+
+    internal static void ScheduleRestoreDirectoryCleanup(string stateDirectory, int? ownerProcessId = null,
+        long? ownerStartedUtcTicks = null)
+    {
+        try
+        {
+            var restore = Path.GetFullPath(Path.Combine(stateDirectory, "restore"));
+            if (!Directory.Exists(restore)) return;
+            var escaped = restore.Replace("'", "''");
+            var owner = ownerProcessId ?? Environment.ProcessId;
+            var started = ownerStartedUtcTicks
+                ?? Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
+            var command = $"while ($owner = Get-Process -Id {owner} -ErrorAction SilentlyContinue) " +
+                $"{{ if ($owner.StartTime.ToUniversalTime().Ticks -ne {started}) {{ break }}; " +
+                "Start-Sleep -Milliseconds 200 }; " +
+                $"if (Test-Path -LiteralPath '{escaped}') " +
+                $"{{ Remove-Item -LiteralPath '{escaped}' -Recurse -Force }}";
+            _ = Process.Start(new ProcessStartInfo
+            {
+                FileName = "pwsh",
+                Arguments = $"-NoProfile -Command \"{command}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Restore watcher cleanup could not be scheduled: {ex.Message}");
         }
     }
 

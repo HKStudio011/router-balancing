@@ -23,16 +23,23 @@ if (args.Length > 0 && args[0] == "--generation")
 if (args is not ["--zip", _, "--pid", _, "--app-dir", _])
 {
     Console.Error.WriteLine("Usage: RouterBalancing.Updater --zip <zip-path> --pid <parent-pid> --app-dir <app-directory>");
+    _ = UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, string.Empty, Console.Error.WriteLine);
     goto error;
 }
 
 var zipPath = args[1];
-var pid = int.Parse(args[3]);
+if (!int.TryParse(args[3], out var pid))
+{
+    Console.Error.WriteLine($"Invalid parent process id: {args[3]}");
+    _ = UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, args[5], Console.Error.WriteLine);
+    goto error;
+}
 var appDir = args[5];
 
 if (!File.Exists(zipPath))
 {
     Console.Error.WriteLine($"Zip not found: {zipPath}");
+    _ = UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine);
     goto error;
 }
 
@@ -44,6 +51,7 @@ try
     if (!parent.WaitForExit(60_000))
     {
         Console.Error.WriteLine("Timed out waiting for parent process to exit");
+        _ = UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine);
         goto error;
     }
 }
@@ -166,9 +174,6 @@ try
     try { File.Delete(zipPath); } catch { }
     try { Directory.Delete(stagingDir, recursive: true); } catch { }
 
-    if (!UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine))
-        Console.Error.WriteLine("Updater self-cleanup skipped: not running from an isolated shadow directory.");
-
     return 0;
 }
 catch (Exception ex)
@@ -194,6 +199,8 @@ catch (Exception ex)
 }
 finally
 {
+    if (!UpdaterShadowCleanup.Cleanup(AppContext.BaseDirectory, appDir, Console.Error.WriteLine))
+        Console.Error.WriteLine("Updater self-cleanup skipped: not running from an isolated shadow directory.");
     if (stagingDir is not null && Directory.Exists(stagingDir))
     {
         try { Directory.Delete(stagingDir, recursive: true); } catch { }

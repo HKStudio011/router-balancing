@@ -48,6 +48,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         Assert.Equal(File.ReadAllText(Path.Combine(candidate.Root, "component-manifest.json")),
             File.ReadAllText(Path.Combine(install.Root, "component-manifest.json")));
         GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.14.0", "win-x64");
+        Assert.Empty(Directory.GetDirectories(_root, ".rb-combined-update-*"));
         Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
         Assert.Contains("Readiness", progress.Events.Select(entry => entry.Phase));
     }

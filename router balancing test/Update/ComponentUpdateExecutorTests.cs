@@ -78,8 +78,13 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
             SpawnCandidateOnFirstStart = true,
         };
         var backend = new ComponentBackendEvidence(101, 202, "127.0.0.1:5280");
+        var stops = new List<ComponentProcessIdentity>();
         var executor = new ComponentUpdateExecutor(install, runner.StartAppAndWaitAsync,
-            ComponentUpdateProcess.StopAsync, _ => Task.FromResult(backend));
+            (identity, cancellationToken) =>
+            {
+                stops.Add(identity);
+                return ComponentUpdateProcess.StopAsync(identity, cancellationToken);
+            }, _ => Task.FromResult(backend));
         var app = new ComponentProcessIdentity(303, 404,
             Path.Combine(install, "App", "router-balancing.exe"));
         try
@@ -89,7 +94,12 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
 
             Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
             Assert.NotNull(runner.CandidateProcess);
-            Assert.True(runner.CandidateProcess.WaitForExit(5000), "Candidate survived readiness rollback.");
+            Assert.True(stops.Count == 2,
+                $"Unexpected stops: {string.Join(" | ", stops.Select(stop => $"{stop.ProcessId}:{stop.ExecutablePath}"))}");
+            Assert.Equal(app, stops[0]);
+            Assert.Equal(runner.CandidateProcess.Id, stops[^1].ProcessId);
+            Assert.True(runner.CandidateProcess.WaitForExit(30_000),
+                "Candidate did not exit within 30s after the completed rollback.");
         }
         finally
         {
@@ -420,7 +430,7 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
         public Exception? StartException { get; init; }
         public bool SpawnCandidateOnFirstStart { get; init; }
         public Process? CandidateProcess { get; private set; }
-        public Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo,
+        public async Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo,
             Action<ComponentProcessIdentity> captureIdentity, CancellationToken cancellationToken)
         {
             StartCommands.Add(startInfo);
@@ -433,8 +443,9 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
                     UseShellExecute = false,
                     CreateNoWindow = true,
                 })!;
+                var executable = await GetExecutablePathAsync(CandidateProcess);
                 captureIdentity(new ComponentProcessIdentity(CandidateProcess.Id,
-                    CandidateProcess.StartTime.ToUniversalTime().Ticks, CandidateProcess.MainModule!.FileName!));
+                    CandidateProcess.StartTime.ToUniversalTime().Ticks, executable));
             }
             else
             {
@@ -443,7 +454,21 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
                     current.StartTime.ToUniversalTime().Ticks, startInfo.FileName));
             }
             if (StartException is not null && StartCommands.Count == 1) throw StartException;
-            return Task.FromResult(Environment.ProcessId);
+            return Environment.ProcessId;
+        }
+
+        private static async Task<string> GetExecutablePathAsync(Process process)
+        {
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                try
+                {
+                    if (process.MainModule?.FileName is { Length: > 0 } path) return path;
+                }
+                catch (InvalidOperationException) { }
+                await Task.Delay(50);
+            }
+            throw new InvalidOperationException("Candidate image path did not become available.");
         }
     }
 

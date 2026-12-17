@@ -45,6 +45,7 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
         Assert.Equal("app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
         Assert.Equal("keeper", File.ReadAllText(Path.Combine(install, "Keeper", "RouterBalancing.Keeper.exe")));
         Assert.Contains("--attach-keeper", Assert.Single(starts).ArgumentList);
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(install)!, ".rb-owner-update-*"));
         Assert.Contains("ComponentUpdate", progress.Events.Select(entry => entry.Phase));
         Assert.Contains("Readiness", progress.Events.Select(entry => entry.Phase));
         Assert.Equal("1.14.0", GenerationPackageInspector.ValidateCurrentPayload(install).ReleaseId);

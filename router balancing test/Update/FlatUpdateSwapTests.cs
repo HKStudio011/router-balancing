@@ -33,6 +33,31 @@ public sealed class FlatUpdateSwapTests : IDisposable
 
         Assert.False(Directory.Exists(swap.BackupDirectory));
         Assert.False(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        Assert.Empty(Directory.GetDirectories(_root, ".app.failed-*"));
+    }
+
+    [Fact]
+    public void CompleteRollback_WhenFailedCleanupIsLocked_PreservesBackupAndJournalUntilRetry()
+    {
+        WriteFile(AppDir, "router-balancing.exe", "old");
+        WriteFile(StagingDir, "router-balancing.exe", "new");
+        var swap = FlatUpdateSwap.Apply(StagingDir, AppDir);
+        swap.Rollback();
+        var failed = Assert.Single(Directory.GetDirectories(_root, ".app.failed-*"));
+        var lockedPath = Path.Combine(failed, "locked.dll");
+        File.WriteAllText(lockedPath, "locked");
+        using (var locked = File.Open(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Throws<IOException>(() => swap.CompleteRollback());
+            Assert.True(Directory.Exists(swap.BackupDirectory));
+            Assert.True(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        }
+
+        swap.CompleteRollback();
+
+        Assert.False(Directory.Exists(swap.BackupDirectory));
+        Assert.False(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        Assert.Empty(Directory.GetDirectories(_root, ".app.failed-*"));
     }
 
     [Fact]
@@ -46,6 +71,7 @@ public sealed class FlatUpdateSwapTests : IDisposable
         swap.MarkRecoveryRequired("Old App readiness failed.");
 
         Assert.True(Directory.Exists(swap.BackupDirectory));
+        Assert.NotEmpty(Directory.GetDirectories(_root, ".app.failed-*"));
         var journal = FlatUpdateSwap.GetJournalPath(AppDir);
         Assert.Contains("RecoveryRequired", File.ReadAllText(journal));
         Assert.Contains("Old App readiness failed.", File.ReadAllText(journal));
@@ -81,6 +107,30 @@ public sealed class FlatUpdateSwapTests : IDisposable
 
         Assert.Equal("old", File.ReadAllText(Path.Combine(AppDir, "router-balancing.exe")));
         Assert.False(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        Assert.Empty(Directory.GetDirectories(_root, ".app.failed-*"));
+    }
+
+    [Fact]
+    public void RecoverIncomplete_WhenFailedCleanupIsLocked_PreservesBackupForRetry()
+    {
+        WriteFile(AppDir, "router-balancing.exe", "old");
+        WriteFile(StagingDir, "router-balancing.exe", "new");
+        var swap = FlatUpdateSwap.Apply(StagingDir, AppDir);
+        var failed = Directory.CreateDirectory(Path.Combine(_root, ".app.failed-" + new string('a', 32))).FullName;
+        var lockedPath = Path.Combine(failed, "locked.dll");
+        File.WriteAllText(lockedPath, "locked");
+        using (var locked = File.Open(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Throws<IOException>(() => FlatUpdateSwap.RecoverIncomplete(AppDir));
+            Assert.True(Directory.Exists(swap.BackupDirectory));
+            Assert.True(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        }
+
+        FlatUpdateSwap.RecoverIncomplete(AppDir);
+
+        Assert.False(Directory.Exists(swap.BackupDirectory));
+        Assert.False(File.Exists(FlatUpdateSwap.GetJournalPath(AppDir)));
+        Assert.Empty(Directory.GetDirectories(_root, ".app.failed-*"));
     }
 
     [Fact]

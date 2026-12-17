@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace RouterBalancing.Updater;
 
 /// <summary>Cleanup giới hạn trong direct shadow copy của updater; không bao giờ suy ra install root từ BaseDirectory.</summary>
@@ -9,14 +11,14 @@ internal static class UpdaterShadowCleanup
             Environment.ProcessPath ?? string.Empty, log);
 
     internal static bool Cleanup(string selfDirectory, string appDirectory, string shadowRoot,
-        string processPath, Action<string>? log = null)
+        string processPath, Action<string>? log = null, int? ownerProcessId = null,
+        long? ownerStartedUtcTicks = null)
     {
         var self = Normalize(selfDirectory);
-        var app = Normalize(appDirectory);
+        var app = string.IsNullOrWhiteSpace(appDirectory) ? null : Normalize(appDirectory);
         var root = Normalize(shadowRoot);
         if (!IsDirectChild(root, self)
-            || IsSameOrDescendant(self, app)
-            || IsSameOrDescendant(app, self))
+            || (app is not null && (IsSameOrDescendant(self, app) || IsSameOrDescendant(app, self))))
             return false;
 
         try
@@ -46,7 +48,35 @@ internal static class UpdaterShadowCleanup
                 log?.Invoke($"Updater shadow cleanup could not remove {Path.GetFileName(file)}: {ex.Message}");
             }
         }
-        return true;
+        return ScheduleDirectoryRemoval(self, ownerProcessId ?? Environment.ProcessId,
+            ownerStartedUtcTicks ?? Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, log);
+    }
+
+    private static bool ScheduleDirectoryRemoval(string directory, int ownerProcessId,
+        long ownerStartedUtcTicks, Action<string>? log)
+    {
+        try
+        {
+            var escaped = directory.Replace("'", "''");
+            var command = $"while ($owner = Get-Process -Id {ownerProcessId} -ErrorAction SilentlyContinue) " +
+                $"{{ if ($owner.StartTime.ToUniversalTime().Ticks -ne {ownerStartedUtcTicks}) {{ break }}; " +
+                "Start-Sleep -Milliseconds 200 }; " +
+                $"if (Test-Path -LiteralPath '{escaped}') " +
+                $"{{ Remove-Item -LiteralPath '{escaped}' -Recurse -Force }}";
+            _ = Process.Start(new ProcessStartInfo
+            {
+                FileName = "pwsh",
+                Arguments = $"-NoProfile -Command \"{command}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Updater shadow cleanup could not schedule directory removal: {ex.Message}");
+            return false;
+        }
     }
 
     private static string Normalize(string path) =>

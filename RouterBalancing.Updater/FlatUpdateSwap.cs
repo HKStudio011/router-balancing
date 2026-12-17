@@ -74,6 +74,7 @@ internal sealed class FlatUpdateSwap
     internal void Commit()
     {
         WriteJournal(_journalPath, new SwapJournal(BackupDirectory, CandidateDirectory, Committed));
+        DeleteFailedDirectories(_appDirectory);
         DeleteDirectory(BackupDirectory);
         DeleteDirectory(CandidateDirectory);
         File.Delete(_journalPath);
@@ -97,6 +98,7 @@ internal sealed class FlatUpdateSwap
     internal void CompleteRollback()
     {
         WriteJournal(_journalPath, new SwapJournal(BackupDirectory, CandidateDirectory, RolledBack));
+        DeleteFailedDirectories(_appDirectory);
         DeleteDirectory(BackupDirectory);
         DeleteDirectory(CandidateDirectory);
         File.Delete(_journalPath);
@@ -130,6 +132,7 @@ internal sealed class FlatUpdateSwap
         ValidateJournalPaths(app, record);
         if (record.State is Committed or RolledBack)
         {
+            DeleteFailedDirectories(app);
             DeleteDirectory(record.CandidateDirectory);
             DeleteDirectory(record.BackupDirectory);
             File.Delete(journal);
@@ -158,9 +161,28 @@ internal sealed class FlatUpdateSwap
         }
 
         if (Directory.Exists(app)) Quarantine(app);
-        Directory.Move(record.BackupDirectory, app);
         if (Directory.Exists(record.CandidateDirectory)) Quarantine(record.CandidateDirectory);
+        // Failed dirs phải được xóa trước khi backup rời journal; nếu lock, retry vẫn restore được.
+        DeleteFailedDirectories(app);
+        Directory.Move(record.BackupDirectory, app);
         File.Delete(journal);
+    }
+
+    private static void DeleteFailedDirectories(string appDirectory)
+    {
+        var app = Normalize(appDirectory);
+        var parent = Directory.GetParent(app)?.FullName
+            ?? throw new InvalidDataException("Application directory has no parent for failed cleanup.");
+        var prefix = $".{new DirectoryInfo(app).Name}.failed-";
+        foreach (var directory in Directory.EnumerateDirectories(parent))
+        {
+            var name = new DirectoryInfo(directory).Name;
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var suffix = name[prefix.Length..];
+            if (suffix.Length != 32 || suffix.Any(character => !Uri.IsHexDigit(character))) continue;
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     private static void Quarantine(string directory)
