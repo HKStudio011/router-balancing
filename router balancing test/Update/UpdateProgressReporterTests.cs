@@ -18,6 +18,8 @@ public sealed class UpdateProgressReporterTests
             capability = "capability-secret",
             prompt = "private prompt",
             response = "private response",
+            diagnostic = "apiKey=diagnostic-secret",
+            wrappedDiagnostic = "Included updater failed: {\"response\":{\"choices\":[{\"content\":\"nested private response\"}]}}",
         });
 
         var entry = Assert.Single(reporter.Events);
@@ -27,6 +29,8 @@ public sealed class UpdateProgressReporterTests
         Assert.DoesNotContain("capability-secret", json);
         Assert.DoesNotContain("private prompt", json);
         Assert.DoesNotContain("private response", json);
+        Assert.DoesNotContain("diagnostic-secret", json);
+        Assert.DoesNotContain("nested private response", json);
         Assert.Contains("[redacted]", json);
     }
 

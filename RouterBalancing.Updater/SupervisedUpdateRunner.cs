@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
 using RouterBalancing.SocketOwner.Generations;
@@ -60,7 +61,8 @@ internal static class SupervisedUpdateRunner
             var standardOutput = process.StandardOutput.ReadToEndAsync();
             var standardError = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
-            if (process.ExitCode != 0) Console.Error.WriteLine($"Included updater failed: {await standardError}{await standardOutput}");
+            if (process.ExitCode != 0) Console.Error.WriteLine(SensitiveDataRedactor.Redact(
+                $"Included updater failed: {await standardError}{await standardOutput}"));
             if (process.ExitCode == 0)
             {
                 progress.Report("Drain");
@@ -79,7 +81,7 @@ internal static class SupervisedUpdateRunner
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Supervisor stage failed: {ex}");
+            Console.Error.WriteLine($"Supervisor stage failed: {SensitiveDataRedactor.Redact(ex.ToString())}");
             var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
                 publicKey, roleDirectory, progress);
             outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
@@ -237,7 +239,7 @@ internal static class SupervisedUpdateRunner
             var snapshot = await owner.GetHandoffAsync();
             if (snapshot.State == "Committed") return;
             if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
-                throw new InvalidOperationException($"Handoff failed: {JsonSerializer.Serialize(snapshot)}");
+                throw new InvalidOperationException($"Handoff failed: {SensitiveDataRedactor.Redact(JsonSerializer.Serialize(snapshot))}");
             await Task.Delay(100);
         }
         throw new TimeoutException("Handoff did not commit before the deadline.");
@@ -292,7 +294,7 @@ internal static class SupervisedUpdateRunner
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Console.Error.WriteLine($"Supervisor staging cleanup failed: {ex.Message}");
+            Console.Error.WriteLine($"Supervisor staging cleanup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
@@ -188,12 +189,12 @@ public sealed class LegacyMigrationOrchestrator(
         try
         {
             await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
-                message, cancellationToken);
+                SensitiveDataRedactor.Redact(message), cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Diagnostic không được chặn startup recovery hoặc quyền sở hữu candidate processes.
-            Console.Error.WriteLine($"Cannot write App launch log: {ex.Message}");
+            Console.Error.WriteLine($"Cannot write App launch log: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 
@@ -202,12 +203,12 @@ public sealed class LegacyMigrationOrchestrator(
         try
         {
             await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
-                $"ReleaseId={releaseId ?? "unknown"}\nError={exception.Message}", cancellationToken);
+                $"ReleaseId={releaseId ?? "unknown"}\nError={SensitiveDataRedactor.Redact(exception.Message)}", cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Diagnostics không được chặn restore watcher sau metadata/path failure.
-            Console.Error.WriteLine($"Cannot write migration pre-failure log: {ex.Message}");
+            Console.Error.WriteLine($"Cannot write migration pre-failure log: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 
@@ -269,6 +270,7 @@ public sealed class LegacyMigrationOrchestrator(
     public async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
         string? releaseId = null, string? generationDirectory = null, int? appProcessId = null)
     {
+        error = SensitiveDataRedactor.Redact(error) ?? "Unknown recovery failure.";
         _progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
         try
         {
@@ -286,7 +288,7 @@ public sealed class LegacyMigrationOrchestrator(
         {
             Directory.CreateDirectory(_stateDirectory);
             var fallback = $"RecoveryRequired\nReleaseId={releaseId}\nGenerationDirectory={generationDirectory}\n" +
-                $"Error={error}\nOutcomePersistenceError={storeException.Message}";
+                $"Error={error}\nOutcomePersistenceError={SensitiveDataRedactor.Redact(storeException.Message)}";
             await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-recovery.log"),
                 fallback, CancellationToken.None);
         }

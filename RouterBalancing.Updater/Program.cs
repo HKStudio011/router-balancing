@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using RouterBalancing.Contracts.Readiness;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Generations;
@@ -178,7 +179,7 @@ try
 }
 catch (Exception ex)
 {
-    Console.Error.WriteLine($"Update failed: {ex.Message}");
+    Console.Error.WriteLine($"Update failed: {SensitiveDataRedactor.Redact(ex.Message)}");
     if (!applicationStarted)
     {
         try
@@ -192,7 +193,7 @@ catch (Exception ex)
         }
         catch (Exception restartError)
         {
-            Console.Error.WriteLine($"Could not restart the current application: {restartError.Message}");
+            Console.Error.WriteLine($"Could not restart the current application: {SensitiveDataRedactor.Redact(restartError.Message)}");
         }
     }
     goto error;
@@ -272,7 +273,8 @@ static async Task<int> RunLegacyMigration(string[] args)
             }, releaseId, TimeSpan.FromMinutes(2), message =>
             {
                 Directory.CreateDirectory(stateDirectory);
-                File.AppendAllText(Path.Combine(stateDirectory, "legacy-owner-health.log"), message + Environment.NewLine);
+                File.AppendAllText(Path.Combine(stateDirectory, "legacy-owner-health.log"),
+                    SensitiveDataRedactor.Redact(message) + Environment.NewLine);
             });
             }
             finally
@@ -332,16 +334,16 @@ static async Task<int> RunLegacyMigration(string[] args)
             {
                 Directory.CreateDirectory(stateDirectory);
                 File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-cleanup-required.json"),
-                    $"Owner/candidate cleanup is not confirmed: {ex.Message}");
+                    $"Owner/candidate cleanup is not confirmed: {SensitiveDataRedactor.Redact(ex.Message)}");
             }
             catch (IOException)
             {
                 // Cleanup failure vẫn phải trả exit 2; không biến log failure thành RolledBack.
             }
-            Console.Error.WriteLine($"Legacy migration cleanup failed: {ex.Message}");
+            Console.Error.WriteLine($"Legacy migration cleanup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
             return 2;
         }
-        Console.Error.WriteLine($"Legacy migration failed: {ex.Message}");
+        Console.Error.WriteLine($"Legacy migration failed: {SensitiveDataRedactor.Redact(ex.Message)}");
         return 1;
     }
 }
@@ -351,7 +353,7 @@ static void CaptureOwnerOutput(Process owner, OwnerOutputBuffer? output, string 
     try
     {
         Directory.CreateDirectory(stateDirectory);
-        var content = $"ExitCode={owner.ExitCode}\n{output?.Snapshot() ?? "Output unavailable"}";
+        var content = $"ExitCode={owner.ExitCode}\n{SensitiveDataRedactor.Redact(output?.Snapshot() ?? "Output unavailable")}";
         File.WriteAllText(Path.Combine(stateDirectory, "legacy-owner-startup.log"), content);
     }
     catch (Exception ex) when (ex is IOException or InvalidOperationException)
@@ -406,7 +408,7 @@ static async Task<int> RunGeneration(string[] args)
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"Generation staging failed: {ex.Message}");
+        Console.Error.WriteLine($"Generation staging failed: {SensitiveDataRedactor.Redact(ex.Message)}");
         return 1;
     }
     finally

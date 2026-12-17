@@ -705,7 +705,9 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = _state;
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-Command");
-        start.ArgumentList.Add("Write-Output 'stdout-marker'; [Console]::Error.WriteLine('stderr-marker'); exit 3");
+        start.ArgumentList.Add("Write-Output 'stdout-marker'; Write-Output 'apiKey=sk-live-secret'; " +
+            "Write-Output '{\"prompt\":\"private prompt\",\"capability\":\"cap-secret\"}'; " +
+            "[Console]::Error.WriteLine('stderr-marker'); exit 3");
         var runner = new SystemMigrationProcessRunner();
 
         var exit = await runner.RunAsync(start, CancellationToken.None);
@@ -714,6 +716,9 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var log = File.ReadAllText(Path.Combine(_state, "legacy-updater.log"));
         Assert.Contains("stdout-marker", log);
         Assert.Contains("stderr-marker", log);
+        Assert.DoesNotContain("sk-live-secret", log);
+        Assert.DoesNotContain("cap-secret", log);
+        Assert.DoesNotContain("private prompt", log);
     }
 
     [Fact]

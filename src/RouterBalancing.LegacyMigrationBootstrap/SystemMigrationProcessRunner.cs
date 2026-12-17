@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
 using RouterBalancing.Contracts.Readiness;
+using RouterBalancing.Core.Logging;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -45,6 +46,8 @@ public sealed class SystemMigrationProcessRunner : IMigrationProcessRunner
             lock (stdout) output = stdout.ToString();
             lock (stderr) error = stderr.ToString();
         }
+        output = SensitiveDataRedactor.Redact(output) ?? string.Empty;
+        error = SensitiveDataRedactor.Redact(error) ?? string.Empty;
         if (RuntimeDirectory(startInfo) is { Length: > 0 } stateDirectory)
         {
             Directory.CreateDirectory(stateDirectory);

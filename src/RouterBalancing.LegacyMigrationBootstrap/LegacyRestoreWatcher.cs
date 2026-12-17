@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
@@ -148,7 +149,8 @@ public sealed class LegacyRestoreWatcher(
         }
         catch (Exception ex)
         {
-            await TryAppendRestoreLogAsync(stateDirectory, $"Error={ex.Message}\n", CancellationToken.None);
+            await TryAppendRestoreLogAsync(stateDirectory,
+                $"Error={SensitiveDataRedactor.Redact(ex.Message)}\n", CancellationToken.None);
             terminalRecordPersisted = await WriteRecoveryAsync(releaseId, ex, cancellationToken);
             return 1;
         }
@@ -188,7 +190,7 @@ public sealed class LegacyRestoreWatcher(
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Restore watcher cleanup could not be scheduled: {ex.Message}");
+            Console.Error.WriteLine($"Restore watcher cleanup could not be scheduled: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 
@@ -249,6 +251,7 @@ public sealed class LegacyRestoreWatcher(
     public async Task<bool> WriteRecoveryAsync(string? releaseId, Exception exception, CancellationToken cancellationToken)
     {
         _progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
+        var error = SensitiveDataRedactor.Redact(exception.Message);
         try
         {
             await outcomeStore.WriteAsync(new MigrationOutcome
@@ -256,7 +259,7 @@ public sealed class LegacyRestoreWatcher(
                 State = MigrationOutcomeState.RecoveryRequired,
                 ReleaseId = releaseId,
                 GenerationDirectory = releaseId is null ? null : Path.Combine(installRoot, "Generations", releaseId),
-                Error = exception.Message,
+                Error = error,
                 ProcessExitCode = 1,
             }, cancellationToken);
             return true;
@@ -267,7 +270,7 @@ public sealed class LegacyRestoreWatcher(
             {
                 Directory.CreateDirectory(stateDirectory);
                 await File.WriteAllTextAsync(Path.Combine(stateDirectory, "legacy-bootstrap-recovery.log"),
-                    $"RecoveryRequired\nReleaseId={releaseId}\nError={exception.Message}\nOutcomePersistenceError={storeException.Message}",
+                    $"RecoveryRequired\nReleaseId={releaseId}\nError={error}\nOutcomePersistenceError={SensitiveDataRedactor.Redact(storeException.Message)}",
                     CancellationToken.None);
                 return true;
             }

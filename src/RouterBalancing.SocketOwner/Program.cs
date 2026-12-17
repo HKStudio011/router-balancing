@@ -9,6 +9,7 @@ using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
 using RouterBalancing.SocketOwner.PublicHttp;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Core.Logging;
 
 if (!OperatingSystem.IsWindows())
 {
@@ -114,17 +115,17 @@ try
 }
 catch (Exception ex)
 {
-    StartupTrace("Failure=" + ex.Message);
+    StartupTrace("Failure=" + SensitiveDataRedactor.Redact(ex.Message));
     if (initialKeeper is not null)
     {
         try { await initialKeeper.StopIfIdentityMatchesAsync(); }
         catch (Exception cleanupException)
         {
-            Console.Error.WriteLine($"Initial Keeper cleanup failed: {cleanupException.Message}");
+            Console.Error.WriteLine($"Initial Keeper cleanup failed: {SensitiveDataRedactor.Redact(cleanupException.Message)}");
             return 3;
         }
     }
-    Console.Error.WriteLine($"Socket Owner startup failed: {ex.Message}");
+    Console.Error.WriteLine($"Socket Owner startup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
     return 1;
 }
 

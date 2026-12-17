@@ -132,7 +132,7 @@ public sealed class LegacyRecoveryTests : IDisposable
         {
             var result = await RunRecovery(launch: true, dashboardHang: true);
 
-            Assert.Equal(0, result.ExitCode);
+            Assert.True(result.ExitCode == 0, result.Error);
             var outcomeText = File.ReadAllText(Path.Combine(_state, "legacy-recovery-result.json"));
             var outcome = JsonDocument.Parse(outcomeText);
             Assert.Equal("RolledBack", outcome.RootElement.GetProperty("state").GetString());

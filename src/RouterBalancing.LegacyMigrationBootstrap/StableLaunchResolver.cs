@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Core.Logging;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -74,7 +75,7 @@ public static class StableLaunchResolver
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException
             or UnauthorizedAccessException or ArgumentException)
         {
-            return Recovery("Committed launch record is invalid: " + ex.Message);
+            return Recovery("Committed launch record is invalid: " + SensitiveDataRedactor.Redact(ex.Message));
         }
     }
 

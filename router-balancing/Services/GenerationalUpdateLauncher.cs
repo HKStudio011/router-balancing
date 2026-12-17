@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -93,7 +94,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
                 var snapshot = await owner.GetHandoffAsync(deadline.Token).WaitAsync(deadline.Token);
                 if (snapshot.State == "Committed") return snapshot;
                 if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
-                    throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
+                    throw new InvalidOperationException($"Handoff failed: {snapshot.State} {SensitiveDataRedactor.Redact(snapshot.FailureReason)}");
                 await Task.Delay(100, deadline.Token);
             }
         }
@@ -126,7 +127,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
                 if (snapshot.State == "Aborted")
                     throw new TimeoutException("Handoff did not commit before the deadline and was rolled back.");
                 if (snapshot.State is "Faulted" or "RecoveryRequired")
-                    throw new InvalidOperationException($"Handoff rollback failed: {snapshot.State} {snapshot.FailureReason}");
+                    throw new InvalidOperationException($"Handoff rollback failed: {snapshot.State} {SensitiveDataRedactor.Redact(snapshot.FailureReason)}");
                 await Task.Delay(50, confirmation.Token);
             }
         }
@@ -263,7 +264,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine($"Supervisor staging cleanup failed: {ex.Message}");
+            Console.Error.WriteLine($"Supervisor staging cleanup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 }

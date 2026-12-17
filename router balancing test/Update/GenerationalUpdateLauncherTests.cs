@@ -41,6 +41,20 @@ public sealed class GenerationalUpdateLauncherTests
     }
 
     [Fact]
+    public async Task WaitForCommitAsync_FaultedSnapshot_RedactsJsonFailureReason()
+    {
+        var owner = new PendingOwner(initialState: "Faulted",
+            failureReason: "{\"capability\":\"cap-secret\",\"prompt\":\"private prompt\",\"releaseId\":\"1.13.5\"}");
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            GenerationalUpdateLauncher.WaitForCommitAsync(owner));
+
+        Assert.DoesNotContain("cap-secret", error.Message);
+        Assert.DoesNotContain("private prompt", error.Message);
+        Assert.Contains("1.13.5", error.Message);
+    }
+
+    [Fact]
     public async Task WaitForCommitAsync_CommittedDuringCancellation_ReturnsCommittedSnapshot()
     {
         var owner = new PendingOwner(stateAfterCancel: "Committed");
@@ -149,7 +163,8 @@ public sealed class GenerationalUpdateLauncherTests
     }
 
     private sealed class PendingOwner(bool hangHandoff = false, bool cancelAccepted = true,
-        string stateAfterCancel = "Aborted") : IOwnerHandoffClient
+        string stateAfterCancel = "Aborted", string initialState = "Preparing",
+        string? failureReason = null) : IOwnerHandoffClient
     {
         public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new GenerationStatus());
@@ -157,7 +172,11 @@ public sealed class GenerationalUpdateLauncherTests
         public Task<HandoffSnapshot> GetHandoffAsync(CancellationToken cancellationToken = default) => hangHandoff
             && CancelCalls == 0
             ? new TaskCompletionSource<HandoffSnapshot>().Task
-            : Task.FromResult(new HandoffSnapshot { State = CancelCalls == 0 ? "Preparing" : stateAfterCancel });
+            : Task.FromResult(new HandoffSnapshot
+            {
+                State = CancelCalls == 0 ? initialState : stateAfterCancel,
+                FailureReason = failureReason ?? string.Empty,
+            });
         public Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default)
         {
             CancelCalls++;
