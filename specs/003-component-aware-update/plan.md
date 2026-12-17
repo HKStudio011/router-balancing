@@ -8,7 +8,7 @@
 
 Thay bridge outer/nested/LegacyBackup bằng một package có signed component manifest. App có một entry point tự start/attach được dependency; updater chỉ thay đổi component được chọn. App-only giữ backend, Keeper-only tái sử dụng handoff hiện có, Owner-only dùng planned disconnect và reconnect. Previous release được tải từ GitHub khi cần rollback, không nhét vào package.
 
-Các update từ runtime mới chạy updater từ package vừa tải sau signature/manifest verification nên updater có thể tự update giữa các release. Released `v1.12.4` chỉ copy/start nên chỉ hop đầu dùng migration guard để kiểm startup và khôi phục. Cách gỡ guard phải được chứng minh bằng layout/process spike trước implementation; nếu không có cơ chế an toàn thì dừng để quyết lại thay vì giữ thêm một migration framework. Một supervisor nhỏ, không chứa versioned update logic, theo dõi package updater và gọi recovery khi updater crash.
+Các update từ runtime mới chạy updater từ package vừa tải sau signature/manifest verification nên updater có thể tự update giữa các release. **Release ruling 2026-12-17:** không còn ship `LegacyMigration/package.zip`, `.sig` hoặc `LegacyBackup/v1.12.4`; đây là legacy artifacts đã lỗi thời theo quyết định của người dùng. Component package stable-launch trực tiếp từ root, previous release chỉ được tải on-demand khi recovery cần và manual first-hop acceptance vẫn phải ghi evidence. Một supervisor nhỏ, không chứa versioned update logic, theo dõi package updater và gọi recovery khi updater crash.
 
 ## Technical Context
 

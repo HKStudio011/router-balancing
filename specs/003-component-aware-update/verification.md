@@ -1,0 +1,42 @@
+# Verification: Component-Aware Update v1.13.5
+
+## Release-candidate automated evidence — 2026-12-17
+
+- Release identity: `v1.13.5` / `1.13.5`; App `FileVersion=1.13.5.0`. Version đã có sẵn nên không bump thêm.
+- Release workflow regression: `ReleaseWorkflow_PackagesComponentLayoutAfterBinarySigning` RED vì workflow còn gọi `publish-generation.ps1`, GREEN sau khi chuyển sang `publish-component-package.ps1`, publish/sign root bootstrapper và kiểm root/component manifests.
+- Dependency regression: `ReleasePackage_PinsPatchedValidationDependency` RED trước khi pin, GREEN với `Microsoft.Extensions.Validation 10.0.16`. `dotnet list router-balancing/router-balancing.csproj package --vulnerable --include-transitive` sau fix: **no vulnerable packages**. Advisory: CVE-2026-136568/GHSA-rqwp-67g9-2w53.
+- Focused release/package suites: **7/7 PASS**.
+- Full serial .NET suite: **2196 total / 2154 passed / 0 failed / 42 skipped** trong 10m01s. Các explicit acceptance skips vẫn được tính là thiếu evidence, không phải PASS.
+- Bốn Windows self-contained Release publishes (App, Keeper, Owner, root bootstrapper): **PASS, 0 warnings/errors** ở RC2 sau security patch.
+- Local RC2 component package: **293,063,330 bytes**, SHA-256 `b95211f9c77fc4b2202a608a567cd61989579b1014f433d168e11a29e13ad736`; 1,574 bundle files, đủ App/Owner/Keeper, root `router-balancing.exe`, `component-manifest.json`; toàn bộ file sets/hashes đã recompute và khớp. Đây là artifact local chưa ký production; số liệu GitHub asset được ghi riêng sau workflow.
+
+## Release ruling — 2026-12-17
+
+Ngưởi dùng xác nhận không còn đi theo hướng đóng gói `LegacyMigration/package.zip`, `.sig` hoặc `LegacyBackup/v1.12.4`. Release chỉ dùng component package với root entry point; previous release được tải on-demand khi recovery cần. Các guard implementation tests lịch sử không được dùng để claim package mới chứa guard hoặc previous binaries.
+
+GitHub Release bắt đầu ở **prerelease** để ngưởi dùng test thủ công. Không promote latest tự động và không thay đổi latest `v1.12.4` trong bước này.
+
+## T041 focused security-scope assessment
+
+- Previous release identity bị giới hạn `vX.Y.Z`; package và signature được tải từ release tương ứng và verify ECDSA production trust root trước extraction/restore.
+- ZIP paths đi qua `SafePayloadPath`, chặn traversal/reparse/symlink; restore giới hạn component/failed-manifest paths và giữ evidence khi `RecoveryRequired`.
+- Process stop dùng PID + start-time + executable path; App-only không kill process tree.
+- Diagnostics dùng shared redaction cho credentials/capability/private keys/prompt-response.
+- Full `security-audit` workflow không được kích hoạt vì không có explicit pentest/full-audit request. Release build phát hiện và vá NU1903 high severity bằng `Microsoft.Extensions.Validation 10.0.16`; scan sau fix sạch.
+
+## Manual acceptance still pending
+
+Các mục sau chờ kết quả test thủ công của ngưởi dùng và **không được đánh dấu PASS**:
+
+- T008/T017/T020: fresh interactive UI, corrupted runtime, Start with Windows và Windows logon + fake request.
+- T029: standard-user packaged A→B→C self-update và forced included-updater crash recovery.
+- T032: real released `v1.12.4` rollback request/settings/dataset.
+- T038: full fresh/App-only/Keeper-only/Owner-only/combined/migration/forced-failure matrix, `failed: 0`, `skipped: 0` và đủ artifacts.
+
+## GitHub CI/release evidence
+
+Pending release PR checks, merge, tag, published prerelease workflow, production signatures/attestation và downloaded asset verification. Kết quả sẽ được thêm sau khi có evidence thật.
+
+## Spec Kit convergence và manual-test outcome
+
+Pending T042 và kết quả manual acceptance ở trên.

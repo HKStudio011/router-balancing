@@ -60,7 +60,7 @@ Người dùng đang chạy released `v1.12.4` update lên runtime mới. Nếu 
 
 **Acceptance Scenarios**:
 
-1. **Given** previous release tồn tại và signature hợp lệ, **When** update thành công, **Then** migration guard xác nhận App mới sẵn sàng trước khi hoàn tất và được dọn theo đúng contract.
+1. **Given** previous release tồn tại và signature hợp lệ, **When** update thành công, **Then** component runtime mới phải xác nhận App sẵn sàng bằng acceptance evidence; release không còn đóng gói `LegacyMigration/package.zip`, `.sig` hoặc `LegacyBackup/v1.12.4` (user ruling 2026-12-17).
 2. **Given** candidate đã ghi vào install root nhưng App mới không sẵn sàng, **When** migration guard xử lý lỗi, **Then** guard tải đúng previous-tag, verify signature, xóa failed payload theo manifest và mở lại `v1.12.4`.
 3. **Given** lỗi trước khi install root bị thay đổi, **When** update dừng, **Then** App hiện tại được start lại mà không cần tải lại previous release.
 4. **Given** previous release bị thiếu, mất mạng hoặc signature sai, **When** rollback được yêu cầu, **Then** outcome là `RecoveryRequired`, không giả `RolledBack`.

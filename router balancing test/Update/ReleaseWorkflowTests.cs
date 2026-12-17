@@ -8,14 +8,19 @@ namespace router_balancing_test.Update;
 public sealed class ReleaseWorkflowTests
 {
     [Fact]
-    public void ReleaseWorkflow_PackagesCompleteGenerationAfterBinarySigning()
+    public void ReleaseWorkflow_PackagesComponentLayoutAfterBinarySigning()
     {
         var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "release.yml"));
 
-        Assert.Contains("scripts/publish-generation.ps1", workflow);
+        Assert.Contains("scripts/publish-component-package.ps1", workflow);
+        Assert.DoesNotContain("scripts/publish-generation.ps1", workflow);
         Assert.Contains("-AppSource", workflow);
         Assert.Contains("-KeeperSource", workflow);
         Assert.Contains("-OwnerSource", workflow);
+        Assert.Contains("-BootstrapperSource", workflow);
+        Assert.Contains("router-balancing.exe", workflow);
+        Assert.Contains("router-balancing.runtimeconfig.json", workflow);
+        Assert.Contains("component-manifest.json", workflow);
         Assert.Contains("App/router-balancing.exe", workflow);
         Assert.Contains("App/RouterBalancing.Updater.exe", workflow);
         Assert.Contains("Keeper/RouterBalancing.Keeper.exe", workflow);
@@ -23,12 +28,23 @@ public sealed class ReleaseWorkflowTests
         Assert.Contains("bundle.json", workflow);
         Assert.Contains("Compress-Archive -Path \"$env:GENERATION_DIR/*\"", workflow);
 
+        var bootstrapper = workflow.IndexOf("- name: Publish root bootstrapper", StringComparison.Ordinal);
         var signing = workflow.IndexOf("- name: Sign binaries (optional)", StringComparison.Ordinal);
-        var manifest = workflow.IndexOf("- name: Build immutable generation bundle", StringComparison.Ordinal);
+        var manifest = workflow.IndexOf("- name: Build component package", StringComparison.Ordinal);
         var package = workflow.IndexOf("- name: Package zip", StringComparison.Ordinal);
+        Assert.True(bootstrapper >= 0 && bootstrapper < signing,
+            "The stable root bootstrapper must be published before optional signing.");
         Assert.True(signing >= 0, "Release workflow must retain optional binary signing.");
         Assert.True(manifest > signing, "Manifest hashes must be generated after optional binary signing.");
-        Assert.True(package > manifest, "The signed generation manifest must exist before ZIP packaging.");
+        Assert.True(package > manifest, "The signed component manifest must exist before ZIP packaging.");
+    }
+
+    [Fact]
+    public void ReleasePackage_PinsPatchedValidationDependency()
+    {
+        var project = File.ReadAllText(Path.Combine(FindRepoRoot(), "router-balancing", "router-balancing.csproj"));
+
+        Assert.Contains("<PackageReference Include=\"Microsoft.Extensions.Validation\" Version=\"10.0.16\" />", project);
     }
 
     [Fact]
