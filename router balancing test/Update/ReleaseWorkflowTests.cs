@@ -59,6 +59,17 @@ public sealed class ReleaseWorkflowTests
     }
 
     [Fact]
+    public void AcceptanceWorkflow_HostedRunner_DoesNotRequireInteractiveRdp()
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows",
+            "generational-request-acceptance.yml"));
+
+        Assert.Contains("DatasetExport_BeforeDuringAndAfterUpdate_IsPreservedExactlyOnce", workflow);
+        Assert.Contains("StartWithWindows_UpdatedRunTargetExists", workflow);
+        Assert.DoesNotContain("Invoke-InteractiveSessionAcceptance.ps1", workflow);
+    }
+
+    [Fact]
     public void ReleaseWorkflow_ReleaseTagMatchesUpdaterGenerationIdentity()
     {
         var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "release.yml"));

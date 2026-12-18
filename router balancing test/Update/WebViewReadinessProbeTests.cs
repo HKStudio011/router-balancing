@@ -99,12 +99,15 @@ public sealed class WebViewReadinessProbeTests
     [Fact]
     public async Task WaitForDashboardAsync_CallerCancellation_PropagatesCancellation()
     {
-        using var server = new FakeCdpServer("Stopped");
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            using var server = new FakeCdpServer("Stopped");
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
-                TimeSpan.FromSeconds(30), cancellation.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                WebViewReadinessProbe.WaitForDashboardAsync(server.Port,
+                    TimeSpan.FromSeconds(30), cancellation.Token));
+        }
     }
 
     private static int FreePort()
@@ -186,6 +189,10 @@ public sealed class WebViewReadinessProbeTests
             catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
             {
                 // Test server stopped by Dispose after the probe completed.
+            }
+            catch (ArgumentException) when (!_listener.IsListening)
+            {
+                // HttpListener.GetContextAsync cũng có thể báo invalid handle sau khi Dispose đóng listener.
             }
         }
 
