@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
@@ -12,6 +13,7 @@ using RouterBalancing.SocketOwner.Generations;
 namespace RouterBalancing.Updater;
 
 /// <summary>Supervisor độc lập với App, chạy included updater và sở hữu normal/crash outcomes.</summary>
+[SupportedOSPlatform("windows")]
 internal static class SupervisedUpdateRunner
 {
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()

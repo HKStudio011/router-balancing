@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
@@ -12,6 +13,7 @@ using RouterBalancing.SocketOwner.ControlPlane;
 namespace RouterBalancing.Updater;
 
 /// <summary>Production component dispatcher: executors sở hữu từng readiness/outcome boundary.</summary>
+[SupportedOSPlatform("windows")]
 internal static class ComponentUpdateRunner
 {
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
