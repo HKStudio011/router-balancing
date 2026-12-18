@@ -189,6 +189,42 @@ public sealed class PreviousReleaseRecovery(
         });
     }
 
+    /// <summary>Quarantine WebView2 runtime cache cũ ngoài signed payload và có thể restore khi cần.</summary>
+    public static bool QuarantineWebViewRuntime(string payloadRoot, string quarantineDirectory)
+    {
+        var source = GenerationBundleManifestLoader.SafePayloadPath(payloadRoot,
+            "App/router-balancing.exe.WebView2");
+        if (!Directory.Exists(source)) return false;
+        var parent = Path.GetDirectoryName(quarantineDirectory)
+            ?? throw new InvalidDataException("WebView2 quarantine has no parent.");
+        if (Directory.Exists(quarantineDirectory))
+            throw new InvalidDataException("WebView2 quarantine must not already exist.");
+        Directory.CreateDirectory(parent);
+        Directory.Move(source, quarantineDirectory);
+        File.WriteAllText(Path.Combine(quarantineDirectory, "payload-root.txt"), Path.GetFullPath(payloadRoot));
+        return true;
+    }
+
+    /// <summary>Đưa WebView2 quarantine về payload khi readiness/recovery thất bại.</summary>
+    public static void RestoreWebViewRuntime(string payloadRoot, string quarantineDirectory)
+    {
+        if (!Directory.Exists(quarantineDirectory)) return;
+        var destinationRoot = payloadRoot;
+        var rootRecord = Path.Combine(quarantineDirectory, "payload-root.txt");
+        if (File.Exists(rootRecord))
+        {
+            var recorded = File.ReadAllText(rootRecord).Trim();
+            if (string.IsNullOrWhiteSpace(recorded))
+                throw new InvalidDataException("WebView2 quarantine payload root is invalid.");
+            destinationRoot = Path.GetFullPath(recorded);
+        }
+        var destination = GenerationBundleManifestLoader.SafePayloadPath(destinationRoot,
+            "App/router-balancing.exe.WebView2");
+        if (Directory.Exists(destination))
+            throw new InvalidDataException("WebView2 restore destination already exists.");
+        Directory.Move(quarantineDirectory, destination);
+    }
+
     /// <summary>Quarantine chỉ file thuộc previous ZIP nhưng không còn trong candidate bundle.</summary>
     public async Task QuarantinePreviousFlatFilesAsync(string previousTag, string installRoot,
         string quarantineDirectory, CancellationToken cancellationToken = default)

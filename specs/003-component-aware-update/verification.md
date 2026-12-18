@@ -42,8 +42,9 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Supervisor dùng event-buffered output + one overall exit deadline, không EOF/infinite polling hang. Exact PID+start-time+path cleanup preflight tất cả matches; staging package chỉ bị xóa khi không còn process đang chạy.
 - Simulated update từ released `v1.12.4` với component package: **PASS**, migration `Committed` và fake-provider round trip HTTP 200/marker đúng. Previous ZIP được verify và chỉ dùng để quarantine file thuộc payload cũ; unrelated files được giữ và restore khi startup fail. Stable committed record không có `files` vẫn tương thích và không kích hoạt download. `operator-backup/config.json` được xem là persistent data hẹp, không gây validation failure hay previous download lặp lại và vẫn tồn tại sau `Committed`.
 - Independent final re-review của manifest, fresh-stable port/LAN, supervisor deadline và Keeper staging: **Ready: Yes**, không còn Critical/Important/Minor.
-- Final full serial suite: **2212 total / 2170 passed / 0 failed / 42 skipped** trong 10m35s. Các explicit acceptance skips vẫn không được tính là PASS.
-- RC4 từ release source cuối: bốn Windows self-contained publishes **0 warnings/errors**. Local unsigned component ZIP **293,070,573 bytes**, SHA-256 `4bd06054913230fa61e8515bb760dd41b2a371be0abe11a621ea5137a25a24e9`; 1,574 files với exact file-set/hash verification, `FileVersion=1.13.5.0`, đủ root entry point/component manifests. GitHub-signed asset sẽ được verify riêng sau workflow.
+- Final full serial suite: **2214 total / 2172 passed / 0 failed / 42 skipped** trong 11m54s. Các explicit acceptance skips vẫn không được tính là PASS.
+- WebView2 cache cũ được quarantine trước validation và chỉ xóa sau readiness; `payload-root.txt` đảm bảo nested-generation resume đúng root và không ghi đè cache không liên quan. Stale-artifact simulated update + fake request PASS.
+- RC5 từ release source cuối: bốn Windows self-contained publishes **0 warnings/errors**. Local unsigned component ZIP **293,082,022 bytes**, SHA-256 `941c4d97b5fc8cd552673eb37255eb977e65fb9d9289443e2b7319ac97f24d4e`; 1,574 files với exact file-set/hash verification, `FileVersion=1.13.5.0`, đủ root entry point/component manifests. GitHub-signed asset sẽ được verify riêng sau workflow.
 
 ## GitHub CI/release evidence
 

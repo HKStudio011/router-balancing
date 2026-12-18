@@ -301,6 +301,63 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public void QuarantineWebViewRuntime_ExistingArtifact_RestoresOnFailure()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-webview-quarantine-");
+        var quarantine = install.FullName + "-quarantine";
+        try
+        {
+            var artifact = Path.Combine(install.FullName, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+            File.WriteAllText(artifact, "cache");
+
+            Assert.True(PreviousReleaseRecovery.QuarantineWebViewRuntime(install.FullName, quarantine));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(artifact)));
+            Assert.True(File.Exists(Path.Combine(quarantine, "EBWebView", "BrowserMetrics",
+                "BrowserMetrics-test.pma")));
+
+            PreviousReleaseRecovery.RestoreWebViewRuntime(install.FullName, quarantine);
+            Assert.True(File.Exists(artifact));
+            Assert.False(Directory.Exists(quarantine));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void QuarantineWebViewRuntime_NestedGenerationResume_RestoresToRecordedRoot()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-webview-nested-resume-");
+        var generation = Path.Combine(install.FullName, "Generations", "release-a");
+        var quarantine = install.FullName + "-quarantine";
+        try
+        {
+            var artifact = Path.Combine(generation, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "nested.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+            File.WriteAllText(artifact, "nested-cache");
+            var unrelated = Path.Combine(install.FullName, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "root.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(unrelated)!);
+            File.WriteAllText(unrelated, "root-cache");
+
+            Assert.True(PreviousReleaseRecovery.QuarantineWebViewRuntime(generation, quarantine));
+            PreviousReleaseRecovery.RestoreWebViewRuntime(install.FullName, quarantine);
+
+            Assert.True(File.Exists(artifact));
+            Assert.True(File.Exists(unrelated));
+            Assert.False(Directory.Exists(quarantine));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void HasUnlistedFiles_OperatorBackupConfig_DoesNotRequirePreviousDownload()
     {
         var install = Directory.CreateTempSubdirectory("rb-previous-persistent-data-");

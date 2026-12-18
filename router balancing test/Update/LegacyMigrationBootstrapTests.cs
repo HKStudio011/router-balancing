@@ -422,6 +422,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         Assert.Empty(runner.RunCommands);
         var start = Assert.Single(runner.StartCommands);
         Assert.Equal(Path.Combine(generation, "App", "router-balancing.exe"), start.FileName);
+        Assert.Equal(Path.Combine(_state, "webview2"), start.WebViewDirectory);
     }
 
     [Fact]
@@ -1291,7 +1292,10 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
 
     private static FakeCommand Capture(ProcessStartInfo start) => new(start.FileName,
         start.ArgumentList.Select(argument => argument.ToString()).ToArray(),
-        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"]);
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"],
+        start.Environment.TryGetValue("WEBVIEW2_USER_DATA_FOLDER", out var webviewDirectory)
+            ? webviewDirectory : null);
 }
 
-internal sealed record FakeCommand(string FileName, string[] Arguments, string? DataDirectory);
+internal sealed record FakeCommand(string FileName, string[] Arguments, string? DataDirectory,
+    string? WebViewDirectory);

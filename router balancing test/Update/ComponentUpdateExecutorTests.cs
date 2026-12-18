@@ -307,6 +307,7 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = Path.Combine(Path.GetTempPath(), "rb-webview-runtime");
         ComponentProcessIdentity? captured = null;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -314,6 +315,8 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
                 identity => captured = identity, timeout.Token));
 
         Assert.NotNull(captured);
+        Assert.Equal(Path.Combine(Path.GetTempPath(), "rb-webview-runtime", "webview2"),
+            start.Environment["WEBVIEW2_USER_DATA_FOLDER"]);
         var stillRunning = false;
         try
         {

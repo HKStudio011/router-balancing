@@ -31,6 +31,14 @@ public static class ComponentUpdateProcess
         ArgumentNullException.ThrowIfNull(captureIdentity);
         var readiness = AppReadinessLaunch.Create();
         AppReadinessPipe.ConfigureForProcessStart(start, readiness);
+        if (!start.Environment.TryGetValue("WEBVIEW2_USER_DATA_FOLDER", out var webviewDirectory)
+            || string.IsNullOrEmpty(webviewDirectory))
+        {
+            var runtime = start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"]
+                ?? start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"];
+            if (!string.IsNullOrEmpty(runtime))
+                start.Environment["WEBVIEW2_USER_DATA_FOLDER"] = Path.Combine(runtime, "webview2");
+        }
         start.RedirectStandardOutput = true;
         start.RedirectStandardError = true;
         using var process = Process.Start(start)

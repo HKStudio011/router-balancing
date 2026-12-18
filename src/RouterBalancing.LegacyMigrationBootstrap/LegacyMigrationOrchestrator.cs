@@ -24,9 +24,11 @@ public sealed class LegacyMigrationOrchestrator(
     {
         Directory.CreateDirectory(_stateDirectory);
         var flatQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine");
+        var webviewQuarantine = flatQuarantine + "-webview2";
         try
         {
             PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine);
+            PreviousReleaseRecovery.RestoreWebViewRuntime(_installRoot, webviewQuarantine);
             await LegacyMigrationCleanup.RecoverPendingAsync(_installRoot, _stateDirectory, cancellationToken);
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
             if (decision.Mode == StableLaunchMode.RecoveryRequired && decision.MissingGeneration)
@@ -47,6 +49,8 @@ public sealed class LegacyMigrationOrchestrator(
             {
                 var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
                 var quarantined = false;
+                var webviewQuarantined = PreviousReleaseRecovery.QuarantineWebViewRuntime(
+                    generation!, webviewQuarantine);
                 if (PreviousReleaseRecovery.HasUnlistedFiles(generation!))
                 {
                     using var previousHttp = new HttpClient();
@@ -77,10 +81,14 @@ public sealed class LegacyMigrationOrchestrator(
                     }, cancellationToken);
                     TraceStable("OutcomePersisted");
                     if (quarantined && Directory.Exists(flatQuarantine)) Directory.Delete(flatQuarantine, recursive: true);
+                    if (webviewQuarantined && Directory.Exists(webviewQuarantine))
+                        Directory.Delete(webviewQuarantine, recursive: true);
                     return 0;
                 }
                 catch
                 {
+                    if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                        generation!, webviewQuarantine);
                     if (quarantined) PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
                     throw;
                 }
@@ -267,6 +275,7 @@ public sealed class LegacyMigrationOrchestrator(
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
                 ? persistent : _stateDirectory;
         start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = _stateDirectory;
+        start.Environment["WEBVIEW2_USER_DATA_FOLDER"] = Path.Combine(_stateDirectory, "webview2");
         return start;
     }
 

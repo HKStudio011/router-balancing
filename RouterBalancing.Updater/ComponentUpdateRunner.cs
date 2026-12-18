@@ -34,8 +34,12 @@ internal static class ComponentUpdateRunner
             ?? throw new InvalidDataException("Runtime directory is missing.");
         var progress = UpdateProgressReporter.ForRoleDirectory(roleDirectory);
         var outcome = ComponentUpdateOutcome.RecoveryRequired;
+        var webviewQuarantine = Path.Combine(runtimeDirectory, "legacy-webview2-quarantine");
+        var webviewQuarantined = false;
         try
         {
+            webviewQuarantined = PreviousReleaseRecovery.QuarantineWebViewRuntime(
+                currentPayloadRoot, webviewQuarantine);
             var zip = Required("--zip");
             var signature = Required("--signature");
             var publicKey = Required("--public-key");
@@ -117,6 +121,17 @@ internal static class ComponentUpdateRunner
                     owner, app, CancellationToken.None);
             }
 
+            if (webviewQuarantined)
+            {
+                if (outcome is ComponentUpdateOutcome.Committed or ComponentUpdateOutcome.RolledBack)
+                {
+                    if (Directory.Exists(webviewQuarantine)) Directory.Delete(webviewQuarantine, recursive: true);
+                }
+                else
+                {
+                    PreviousReleaseRecovery.RestoreWebViewRuntime(currentPayloadRoot, webviewQuarantine);
+                }
+            }
             var error = outcome == ComponentUpdateOutcome.RecoveryRequired
                 ? appExecutor.LastError ?? ownerExecutor.LastError ?? combined?.LastError
                 : null;
@@ -126,6 +141,8 @@ internal static class ComponentUpdateRunner
         }
         catch (Exception ex)
         {
+            if (webviewQuarantined)
+                PreviousReleaseRecovery.RestoreWebViewRuntime(currentPayloadRoot, webviewQuarantine);
             Console.Error.WriteLine($"Component update failed: {SensitiveDataRedactor.Redact(ex.ToString())}");
             WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot,
                 SensitiveDataRedactor.Redact(ex.ToString()));

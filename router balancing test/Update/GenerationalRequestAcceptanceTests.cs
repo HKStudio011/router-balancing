@@ -198,6 +198,10 @@ public sealed class GenerationalRequestAcceptanceTests
             var legacy = await LegacyReleasedFixture.EnsureReleasedV1124Async();
             Directory.CreateDirectory(Path.Combine(fixture.InstallRoot, "operator-backup"));
             File.WriteAllText(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json"), "keep");
+            var staleWebView = Path.Combine(fixture.InstallRoot, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(staleWebView)!);
+            File.WriteAllText(staleWebView, "stale-cache");
             var updaterExit = await RunLegacyUpdaterAsync(fixture, publicKey, legacy, package, port);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
@@ -207,6 +211,7 @@ public sealed class GenerationalRequestAcceptanceTests
             Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             Assert.True(File.Exists(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json")));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(staleWebView)));
             TrackRootProcesses(fixture);
             var ownerPort = ReadConfiguredPort(fixture.StateDirectory);
             await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(ownerPort);
