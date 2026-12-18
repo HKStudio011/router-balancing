@@ -80,8 +80,9 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
             await StopApplicationAsync(committed.AppProcessId!.Value);
-            await WaitForHealthAsync(publicPort);
-            var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
+            var configuredPort = ComponentRequestProbe.ReadConfiguredPort(persistentDataDirectory);
+            await WaitForHealthAsync(configuredPort);
+            var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, configuredPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE", clientKey);
 
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
@@ -98,8 +99,8 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.True(stableOutcome.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
             await StopApplicationAsync(stableOutcome.AppProcessId!.Value);
-            await WaitForHealthAsync(publicPort);
-            var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
+            await WaitForHealthAsync(configuredPort);
+            var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, configuredPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART", clientKey);
 
             Assert.Equal(4, DatasetEvidenceReader.CountRecords(datasetDirectory));
@@ -122,6 +123,8 @@ public sealed class DatasetUpdateAcceptanceTests
                 ["datasetRecordCount"] = DatasetEvidenceReader.CountRecords(datasetDirectory),
                 ["migrationState"] = committed.State,
                 ["requestsWithAppUiClosed"] = true,
+                ["migrationPort"] = publicPort,
+                ["configuredPublicPort"] = configuredPort,
                 ["inFlightUpdateWindowObserved"] = true,
                 ["updateBoundaryAtRelease"] = updateBoundaryAtRelease,
                 ["legacyProcessId"] = seededLegacy.Id,

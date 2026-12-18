@@ -112,6 +112,15 @@ internal static class ComponentRequestProbe
         return clientKey;
     }
 
+    public static int ReadConfiguredPort(string dataDirectory)
+    {
+        var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
+            .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
+            .Options;
+        using var settings = new AppSettingsService(new ProbeDbContextFactory(options));
+        return settings.Port;
+    }
+
     private static async Task WaitForSchemaAsync(string dataDirectory, CancellationToken cancellationToken)
     {
         var databasePath = Path.Combine(dataDirectory, "router-balancing.db");

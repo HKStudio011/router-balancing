@@ -223,7 +223,7 @@ public sealed class GenerationalRequestAcceptanceTests
                 file => file.GetProperty("path").GetString()!.Contains("router-balancing.exe.WebView2/",
                     StringComparison.OrdinalIgnoreCase));
             TrackRootProcesses(fixture);
-            var ownerPort = ReadConfiguredPort(fixture.StateDirectory);
+            var ownerPort = ComponentRequestProbe.ReadConfiguredPort(fixture.StateDirectory);
             await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(ownerPort);
 
             var generation = committed.GenerationDirectory
@@ -459,15 +459,6 @@ public sealed class GenerationalRequestAcceptanceTests
     private sealed record RequestEvidence(int ClientStatusCode, bool UpstreamForcedStream,
         int UpstreamRequestCount, string? UpstreamMethod, string? UpstreamPath,
         bool UpstreamProviderAuthenticated, string? UpstreamModel);
-
-    private static int ReadConfiguredPort(string data)
-    {
-        var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
-            .UseSqlite($"Data Source={Path.Combine(data, "router-balancing.db")}")
-            .Options;
-        using var settings = new AppSettingsService(new AcceptanceDbContextFactory(options));
-        return settings.Port;
-    }
 
     private sealed class AcceptanceDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)
         : IDbContextFactory<RouterBalancingDbContext>
