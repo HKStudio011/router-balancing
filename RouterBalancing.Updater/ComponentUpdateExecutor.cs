@@ -7,6 +7,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.Updater;
@@ -30,8 +31,11 @@ public static class ComponentUpdateProcess
         ArgumentNullException.ThrowIfNull(captureIdentity);
         var readiness = AppReadinessLaunch.Create();
         AppReadinessPipe.ConfigureForProcessStart(start, readiness);
+        start.RedirectStandardOutput = true;
+        start.RedirectStandardError = true;
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Application process could not be started.");
+        using var output = new OwnerOutputBuffer(process);
         try
         {
             captureIdentity(new ComponentProcessIdentity(process.Id,
@@ -45,6 +49,7 @@ public static class ComponentUpdateProcess
         {
             if (!process.HasExited) process.Kill();
             await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            Console.Error.WriteLine(SensitiveDataRedactor.Redact(output.Snapshot()));
             throw;
         }
     }
@@ -103,7 +108,7 @@ public static class ComponentUpdateProcess
             }
             catch (InvalidOperationException) when (process.HasExited) { return; }
             // Sau Kill phải chờ exact process exit kể cả cancellation để rollback không start trùng listener.
-            await process.WaitForExitAsync(CancellationToken.None);
+            await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 }
@@ -121,6 +126,9 @@ public sealed class ComponentUpdateExecutor
     private readonly Func<ComponentProcessIdentity, CancellationToken, Task> _stopAppAndWaitAsync;
     private readonly Func<CancellationToken, Task<ComponentBackendEvidence>> _readBackendEvidenceAsync;
     private readonly UpdateProgressReporter _progress;
+
+    /// <summary>Lỗi operation gốc để diagnostics không mất readiness/cleanup cause.</summary>
+    public Exception? LastError { get; private set; }
 
     /// <summary>Khởi tạo executor với process/readiness và backend probes do caller sở hữu.</summary>
     public ComponentUpdateExecutor(string installRoot,
@@ -212,11 +220,14 @@ public sealed class ComponentUpdateExecutor
         var backendChanged = false;
         try
         {
-            await _stopAppAndWaitAsync(app, cancellationToken);
-            appStopped = true;
-            Directory.Move(Path.Combine(_installRoot, "App"), backupApp);
+            if (app.ProcessId != 0)
+            {
+                await _stopAppAndWaitAsync(app, cancellationToken);
+                appStopped = true;
+            }
+            MoveDirectory(Path.Combine(_installRoot, "App"), backupApp);
             backupCreated = true;
-            Directory.Move(stagedApp, Path.Combine(_installRoot, "App"));
+            MoveDirectory(stagedApp, Path.Combine(_installRoot, "App"));
             File.WriteAllBytes(Path.Combine(_installRoot, "bundle.json"), candidateBundle);
             File.WriteAllBytes(Path.Combine(_installRoot, "component-manifest.json"), candidateComponentManifest);
             var start = CreateStartInfo(Path.Combine(_installRoot, "App", "router-balancing.exe"));
@@ -231,12 +242,14 @@ public sealed class ComponentUpdateExecutor
             try { DeleteDirectory(work); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                LastError = ex;
                 return ComponentUpdateOutcome.RecoveryRequired;
             }
             return ComponentUpdateOutcome.Committed;
         }
-        catch
+        catch (Exception ex)
         {
+            LastError = ex;
             _progress.Report("Rollback", new { component = "App" });
             var restored = await TryRestoreAsync(appStopped, backupCreated, candidateIdentity, backupApp, work,
                 currentBundle, currentComponentManifest, backendBefore);
@@ -361,7 +374,7 @@ public sealed class ComponentUpdateExecutor
             {
                 var currentApp = Path.Combine(_installRoot, "App");
                 if (Directory.Exists(currentApp)) Directory.Delete(currentApp, recursive: true);
-                Directory.Move(backupApp, currentApp);
+                MoveDirectory(backupApp, currentApp);
             }
             File.WriteAllBytes(Path.Combine(_installRoot, "bundle.json"), currentBundle);
             var componentPath = Path.Combine(_installRoot, "component-manifest.json");
@@ -390,8 +403,28 @@ public sealed class ComponentUpdateExecutor
     private static string ReadReleaseId(string root)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
-        return document.RootElement.GetProperty("releaseId").GetString()
+        return (document.RootElement.TryGetProperty("releaseId", out var camel)
+                ? camel.GetString()
+                : document.RootElement.GetProperty("ReleaseId").GetString())
             ?? throw new InvalidDataException("Current bundle has no release identity.");
+    }
+
+    private static void MoveDirectory(string source, string destination)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(source, destination);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Windows có thể nhả handle trễ sau exact-PID stop; chỉ retry ngắn rồi fail closed.
+                if (attempt >= 19) throw;
+                Thread.Sleep(100);
+            }
+        }
     }
 
     private static void CopyDirectory(string source, string destination)

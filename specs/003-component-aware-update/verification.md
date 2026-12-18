@@ -33,6 +33,16 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - T032: real released `v1.12.4` rollback request/settings/dataset.
 - T038: full fresh/App-only/Keeper-only/Owner-only/combined/migration/forced-failure matrix, `failed: 0`, `skipped: 0` và đủ artifacts.
 
+## Production-path remediation evidence — 2026-12-18
+
+- Manifest artifact từ `publish-component-package.ps1` deserialize được bằng production options; `ComponentKind` dùng string-enum converter tương thích cả numeric forms.
+- Stable current-payload routing dùng đúng install root và `IAppSettingsService` cho port/LAN; launch record giữ cả hai giá trị. Included updater dispatch qua component executors và Keeper-specific Owner RPC thay vì generation-only path.
+- Packaged **A→B→C self-update PASS**: included updater của B/C thực hiện update, combined backend + App readiness thành công, trust root được forward tới Owner mới và transient App move lock được retry có giới hạn.
+- Forced crash acceptance **5/5 PASS**: App updater crash, Owner/Keeper backend crash và previous runtime/owned health. Offline giữ đúng hai prepared evidence directories; rollback cleanup xóa evidence sau terminal success.
+- Supervisor dùng event-buffered output + one overall exit deadline, không EOF/infinite polling hang. Exact PID+start-time+path cleanup preflight tất cả matches; staging package chỉ bị xóa khi không còn process đang chạy.
+- Independent final re-review của manifest, fresh-stable port/LAN, supervisor deadline và Keeper staging: **Ready: Yes**, không còn Critical/Important/Minor.
+- Final full serial suite: **2207 total / 2165 passed / 0 failed / 42 skipped** trong 10m09s. Các explicit acceptance skips vẫn không được tính là PASS.
+
 ## GitHub CI/release evidence
 
 Pending release PR checks, merge, tag, published prerelease workflow, production signatures/attestation và downloaded asset verification. Kết quả sẽ được thêm sau khi có evidence thật.

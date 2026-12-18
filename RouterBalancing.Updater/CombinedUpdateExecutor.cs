@@ -55,7 +55,8 @@ public sealed class CombinedUpdateExecutor
         _progress.Report("ComponentUpdate", new { component = "Combined" });
         var candidateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateRoot));
         var actions = ComponentUpdatePlanner.Build(manifest).Actions;
-        if (actions.Count < 2) throw new InvalidDataException("Executor only accepts a combined plan.");
+        if (actions.Count < 2 && (actions.Count != 1 || actions[0].Component != ComponentKind.Keeper))
+            throw new InvalidDataException("Executor only accepts a Keeper-only or combined plan.");
         foreach (var kind in Enum.GetValues<ComponentKind>())
         {
             if (manifest.Components.Count(component => component.Kind == kind) != 1)
@@ -311,7 +312,9 @@ public sealed class CombinedUpdateExecutor
     private static string ReadReleaseId(string root)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
-        return document.RootElement.GetProperty("releaseId").GetString()
+        return (document.RootElement.TryGetProperty("releaseId", out var camel)
+                ? camel.GetString()
+                : document.RootElement.GetProperty("ReleaseId").GetString())
             ?? throw new InvalidDataException("Bundle has no release identity.");
     }
 

@@ -52,17 +52,42 @@ internal static class SupervisedUpdateRunner
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            AddArguments(start, "--generation", "--zip", zip, "--signature", signature,
+            var componentMode = File.Exists(Path.Combine(prepared.StagingDirectory, "component-manifest.json"));
+            AddArguments(start, componentMode ? "--component" : "--generation", "--zip", zip, "--signature", signature,
                 "--public-key", publicKey, "--release-id", releaseId,
                 "--staging-root", stagingRoot, "--generations-root", generationsRoot,
                 "--owner-role-directory", roleDirectory);
+            if (componentMode)
+            {
+                AddArguments(start, "--prepared-root", prepared.StagingDirectory,
+                    "--current-payload-root", currentPayloadRoot,
+                    "--old-app-pid", oldAppPid,
+                    "--old-app-started-utc-ticks", oldAppStartedUtcTicks);
+                foreach (var name in new[] { "--public-port", "--data-directory", "--runtime-directory", "--lan-access" })
+                {
+                    if (values.TryGetValue(name, out var value)) AddArguments(start, name, value);
+                }
+            }
             process = Process.Start(start) ?? throw new InvalidOperationException("Included updater could not be started.");
+            using var output = new OwnerOutputBuffer(process);
             progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
-            var standardOutput = process.StandardOutput.ReadToEndAsync();
-            var standardError = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+            await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(2));
             if (process.ExitCode != 0) Console.Error.WriteLine(SensitiveDataRedactor.Redact(
-                $"Included updater failed: {await standardError}{await standardOutput}"));
+                $"Included updater failed: {output.Snapshot()}"));
+            if (process.ExitCode == 0 && componentMode)
+            {
+                var resultPath = Path.Combine(roleDirectory, "component-update-result.json");
+                if (!File.Exists(resultPath)) throw new InvalidDataException("Component update outcome is missing.");
+                using var document = JsonDocument.Parse(File.ReadAllText(resultPath));
+                outcome = document.RootElement.GetProperty("state").GetString() switch
+                {
+                    "Committed" => ComponentUpdateOutcome.Committed,
+                    "RolledBack" => ComponentUpdateOutcome.RolledBack,
+                    _ => throw new InvalidDataException("Component update did not prove a successful terminal outcome."),
+                };
+                WriteOutcome(roleDirectory, progress, outcome, currentPayloadRoot);
+                return 0;
+            }
             if (process.ExitCode == 0)
             {
                 progress.Report("Drain");
@@ -101,33 +126,35 @@ internal static class SupervisedUpdateRunner
     {
         progress.Report("Rollback");
         if (process is null || !await EnsureExitedAsync(process)) return 1;
-        if (string.Equals(ReadReleaseId(currentPayloadRoot), previousReleaseId, StringComparison.OrdinalIgnoreCase))
-        {
-            WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
-            return 1;
-        }
         var failedManifest = JsonSerializer.Deserialize<ComponentUpdateManifest>(
             File.ReadAllText(Path.Combine(prepared.StagingDirectory, "component-manifest.json")), ManifestJsonOptions)
             ?? throw new InvalidDataException("Failed component manifest is missing.");
         var changedKinds = failedManifest.Components.Where(component => component.Changed)
             .Select(component => component.Kind).Distinct().ToArray();
-        if (changedKinds.Length != 1)
+        var appExecutable = Path.Combine(currentPayloadRoot, "App", "router-balancing.exe");
+        var processPaths = new List<string>();
+        if (changedKinds.Length > 0) processPaths.Add(appExecutable);
+        if (changedKinds.Length > 1 || (changedKinds.Length == 1 && changedKinds[0] != ComponentKind.App))
+        {
+            // Cleanup chạy trước mọi terminal return, kể cả combined hoặc release-ID không đổi.
+            processPaths.Add(Path.Combine(currentPayloadRoot, "Owner", "RouterBalancing.SocketOwner.exe"));
+            processPaths.Add(Path.Combine(currentPayloadRoot, "Keeper", "RouterBalancing.Keeper.exe"));
+        }
+        var supervisorStagingRoot = Directory.GetParent(prepared.StagingDirectory)?.FullName;
+        if (supervisorStagingRoot is not null && Directory.Exists(supervisorStagingRoot))
+        {
+            processPaths.AddRange(Directory.EnumerateFiles(supervisorStagingRoot,
+                "RouterBalancing.Keeper.exe", SearchOption.AllDirectories));
+        }
+        await StopExactProcessesAsync(processPaths);
+        if (changedKinds.Length != 1 || string.Equals(
+                ReadReleaseId(currentPayloadRoot), previousReleaseId, StringComparison.OrdinalIgnoreCase))
         {
             WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
             return 1;
         }
 
         var changedComponent = changedKinds[0];
-        var appExecutable = Path.Combine(currentPayloadRoot, "App", "router-balancing.exe");
-        await StopExactProcessAsync(appExecutable);
-        if (changedComponent != ComponentKind.App)
-        {
-            // Backend recovery cần normal App start để attach/start lại đúng previous runtime.
-            await StopExactProcessAsync(Path.Combine(currentPayloadRoot,
-                "Owner", "RouterBalancing.SocketOwner.exe"));
-            await StopExactProcessAsync(Path.Combine(currentPayloadRoot,
-                "Keeper", "RouterBalancing.Keeper.exe"));
-        }
         var previousTag = "v" + previousReleaseId;
         using var previousHttp = new HttpClient();
         if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
@@ -180,35 +207,43 @@ internal static class SupervisedUpdateRunner
         }
     }
 
-    private static async Task StopExactProcessAsync(string executable)
+    private static async Task StopExactProcessesAsync(IReadOnlyCollection<string> executables)
     {
-        var matches = new List<Process>();
+        if (executables.Count == 0) return;
+        var expected = executables.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matches = new List<(Process Process, ComponentProcessIdentity Identity)>();
         try
         {
             foreach (var process in Process.GetProcesses())
             {
                 try
                 {
-                    if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
-                        matches.Add(process);
-                    else
+                    var executable = process.MainModule?.FileName;
+                    if (executable is null || !expected.Contains(executable))
+                    {
                         process.Dispose();
+                        continue;
+                    }
+                    matches.Add((process, new ComponentProcessIdentity(process.Id,
+                        process.StartTime.ToUniversalTime().Ticks, executable)));
                 }
                 catch
                 {
                     process.Dispose();
                 }
             }
-            if (matches.Count > 1) throw new InvalidOperationException("Multiple component processes match the payload path.");
-            if (matches.Count == 0) return;
-            var componentProcess = matches[0];
-            var identity = new ComponentProcessIdentity(componentProcess.Id,
-                componentProcess.StartTime.ToUniversalTime().Ticks, executable);
-            await ComponentUpdateProcess.StopAsync(identity, CancellationToken.None);
+            if (matches.GroupBy(match => match.Identity.ExecutablePath, StringComparer.OrdinalIgnoreCase)
+                .Any(group => group.Count() > 1))
+            {
+                throw new InvalidOperationException("Multiple component processes match a payload path.");
+            }
+            // Mọi identity được preflight trước khi process đầu tiên bị dừng; StopAsync verify lại PID+start-time+path.
+            foreach (var match in matches)
+                await ComponentUpdateProcess.StopAsync(match.Identity, CancellationToken.None);
         }
         finally
         {
-            foreach (var process in matches) process.Dispose();
+            foreach (var match in matches) match.Process.Dispose();
         }
     }
 
@@ -229,7 +264,20 @@ internal static class SupervisedUpdateRunner
         }
     }
 
-    private static async Task WaitForCommitAsync(string roleDirectory)
+    internal static async Task WaitForIncludedExitAsync(Process process, TimeSpan timeout)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            while (!process.HasExited) await Task.Delay(50, deadline.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Included updater did not exit before the supervisor deadline.");
+        }
+    }
+
+    internal static async Task WaitForCommitAsync(string roleDirectory)
     {
         var bootstrap = new OwnerRoleBootstrap(roleDirectory);
         using var owner = new OwnerControlGrpcClient(await bootstrap.ReadCurrentAsync(OwnerRole.Updater));
@@ -283,19 +331,44 @@ internal static class SupervisedUpdateRunner
             ?? throw new InvalidDataException("Current bundle has no release identity.");
     }
 
-    private static void CleanupSupervisorStagingIfExited(Process? process, string stagingDirectory)
+    internal static void CleanupSupervisorStagingIfExited(Process? process, string stagingDirectory)
     {
         try
         {
-            if (process is null || process.HasExited)
+            if (process is not null && !process.HasExited) return;
+            var stagingRoot = Directory.GetParent(stagingDirectory)?.FullName;
+            if (stagingRoot is null || !Directory.Exists(stagingRoot)) return;
+            foreach (var package in Directory.GetDirectories(stagingRoot, "package-*"))
             {
-                if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
+                if (!HasRunningProcessesUnder(package)) Directory.Delete(package, recursive: true);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             Console.Error.WriteLine($"Supervisor staging cleanup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
+    }
+
+    private static bool HasRunningProcessesUnder(string directory)
+    {
+        var prefix = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                if (process.MainModule?.FileName?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+                    return true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Process vừa exit không chặn cleanup package đã xác định.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+        return false;
     }
 
     private static Dictionary<string, string> ParseArguments(string[] args)

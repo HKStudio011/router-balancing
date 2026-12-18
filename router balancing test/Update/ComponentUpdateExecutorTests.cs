@@ -46,6 +46,59 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteAppOnly_NoCurrentAppProcess_StartsCandidateWithoutPathBasedStop()
+    {
+        var install = CreateLayout("old-app", "1.13.5");
+        var candidate = CreateLayout("new-app", "1.14.0");
+        var runner = new FakeProcessRunner();
+        var stops = new List<ComponentProcessIdentity>();
+        var backend = new ComponentBackendEvidence(101, 202, "127.0.0.1:5280");
+        var executor = new ComponentUpdateExecutor(install, runner.StartAppAndWaitAsync,
+            (identity, _) => { stops.Add(identity); return Task.CompletedTask; },
+            _ => Task.FromResult(backend));
+        var noCurrentApp = new ComponentProcessIdentity(0, 0,
+            Path.Combine(install, "App", "router-balancing.exe"));
+
+        var outcome = await executor.ExecuteAppOnlyAsync(CreateManifest(candidate, "1.14.0"),
+            candidate, noCurrentApp, CancellationToken.None);
+
+        Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
+        Assert.Empty(stops);
+        Assert.Equal("new-app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
+        Assert.Single(runner.StartCommands);
+    }
+
+    [Fact]
+    public async Task ExecuteAppOnly_TransientAppLock_RetriesMoveAndCommits()
+    {
+        var install = CreateLayout("old-app", "1.13.5");
+        var candidate = CreateLayout("new-app", "1.14.0");
+        var runner = new FakeProcessRunner();
+        var backend = new ComponentBackendEvidence(101, 202, "127.0.0.1:5280");
+        var executor = new ComponentUpdateExecutor(install, runner.StartAppAndWaitAsync,
+            (_, _) =>
+            {
+                var locked = new FileStream(Path.Combine(install, "App", "router-balancing.exe"),
+                    FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(400);
+                    locked.Dispose();
+                });
+                return Task.CompletedTask;
+            },
+            _ => Task.FromResult(backend));
+        var app = new ComponentProcessIdentity(303, 404,
+            Path.Combine(install, "App", "router-balancing.exe"));
+
+        var outcome = await executor.ExecuteAppOnlyAsync(CreateManifest(candidate, "1.14.0"),
+            candidate, app, CancellationToken.None);
+
+        Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
+        Assert.Equal("new-app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
+    }
+
+    [Fact]
     public async Task ExecuteAppOnly_ReadinessFailure_RestoresOldAppAndManifest()
     {
         var install = CreateLayout("old-app", "1.13.5");
@@ -61,6 +114,8 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
             candidate, app, CancellationToken.None);
 
         Assert.Equal(ComponentUpdateOutcome.RolledBack, outcome);
+        Assert.NotNull(executor.LastError);
+        Assert.Contains("not ready", executor.LastError.Message);
         Assert.Equal("old-app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
         Assert.Equal("1.13.5", GenerationPackageInspector.ValidateCurrentPayload(install).ReleaseId);
         Assert.Equal(2, runner.StartCommands.Count);

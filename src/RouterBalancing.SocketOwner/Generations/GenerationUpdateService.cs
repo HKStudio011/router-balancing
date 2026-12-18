@@ -162,8 +162,12 @@ public sealed class GenerationUpdateService(
             var launchRequest = request.Clone();
         var generationsRoot = Directory.GetParent(Path.GetFullPath(request.FinalDirectory))?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
-        GenerationPackageInspector.ValidateTrusted(launchRequest.FinalDirectory, generationsRoot, launchRequest.ReleaseId,
-            launchRequest.PackagePath, launchRequest.SignaturePath);
+        if (File.Exists(Path.Combine(launchRequest.FinalDirectory, "component-manifest.json")))
+            GenerationPackageInspector.ValidateTrustedCandidate(launchRequest.FinalDirectory, launchRequest.ReleaseId,
+                launchRequest.PackagePath, launchRequest.SignaturePath);
+        else
+            GenerationPackageInspector.ValidateTrusted(launchRequest.FinalDirectory, generationsRoot,
+                launchRequest.ReleaseId, launchRequest.PackagePath, launchRequest.SignaturePath);
         var oldId = registry.Current.Id;
         var newId = Guid.NewGuid();
         var launch = GenerationProcessSupervisor.CreateLaunch(newId, launchRequest.FinalDirectory,
@@ -218,7 +222,9 @@ public sealed class GenerationUpdateService(
     private static string ReadReleaseId(string root)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
-        return document.RootElement.GetProperty("releaseId").GetString()
+        return (document.RootElement.TryGetProperty("releaseId", out var camel)
+                ? camel.GetString()
+                : document.RootElement.GetProperty("ReleaseId").GetString())
             ?? throw new InvalidDataException("Current bundle has no release identity.");
     }
 

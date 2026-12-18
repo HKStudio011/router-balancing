@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using RouterBalancing.Contracts.Updates;
 using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -11,6 +12,13 @@ namespace router_balancing.Services;
 /// <summary>Chạy generation updater và để Owner điều phối handoff mà không quit UI.</summary>
 public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
 {
+    private readonly IAppSettingsService? _appSettings;
+
+    public GenerationalUpdateLauncher(IAppSettingsService? appSettings = null) => _appSettings = appSettings;
+
+    internal (int Port, bool LanAccess) ResolveConnectionSettings() =>
+        (_appSettings?.Port ?? 5280, _appSettings?.LanAccess == true);
+
     private async Task<bool> RunInitialMigrationAsync(string zipPath, string releaseId)
     {
         var installRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
@@ -157,13 +165,30 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
     /// <inheritdoc/>
     public async Task<bool> PrepareAsync(string zipPath, string releaseId)
     {
+        OwnerControlClientFactory.OwnerLaunchSettings settings;
         if (!File.Exists(_launchSettingsPath))
-            return await RunInitialMigrationAsync(zipPath, releaseId);
-        var settings = OwnerControlClientFactory.ParseLaunchSettings(
-            await File.ReadAllTextAsync(_launchSettingsPath));
-        var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
-            ?? throw new InvalidOperationException("Generation directory has no parent.");
-        var stagingRoot = Path.Combine(generationsRoot, "staging");
+        {
+            var stableRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+                .ResolveInstallRoot(AppContext.BaseDirectory);
+            if (!File.Exists(Path.Combine(stableRoot, "component-manifest.json")))
+                return await RunInitialMigrationAsync(zipPath, releaseId);
+            var connection = ResolveConnectionSettings();
+            settings = new OwnerControlClientFactory.OwnerLaunchSettings(
+                Path.Combine(stableRoot, "Owner", "RouterBalancing.SocketOwner.exe"), stableRoot,
+                zipPath, zipPath + ".sig", ReleasePublicKey(), connection.Port,
+                Path.Combine(StoragePathProvider.GetRuntimeDirectory(), "runtime"),
+                LanAccess: connection.LanAccess, CurrentPayload: true);
+        }
+        else
+        {
+            settings = OwnerControlClientFactory.ParseLaunchSettings(
+                await File.ReadAllTextAsync(_launchSettingsPath));
+        }
+        var generationsRoot = settings.CurrentPayload
+            ? settings.GenerationDirectory
+            : Directory.GetParent(settings.GenerationDirectory)?.FullName
+                ?? throw new InvalidOperationException("Generation directory has no parent.");
+        var stagingRoot = Path.Combine(settings.RoleDirectory, "update-staging");
         var progress = UpdateProgressReporter.ForRoleDirectory(settings.RoleDirectory);
         progress.Report("Verification");
         var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot,
@@ -192,6 +217,14 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add(settings.RoleDirectory);
         start.ArgumentList.Add("--current-payload-root");
         start.ArgumentList.Add(settings.GenerationDirectory);
+        start.ArgumentList.Add("--public-port");
+        start.ArgumentList.Add(settings.Port.ToString());
+        start.ArgumentList.Add("--data-directory");
+        start.ArgumentList.Add(StoragePathProvider.GetDataDirectory());
+        start.ArgumentList.Add("--runtime-directory");
+        start.ArgumentList.Add(StoragePathProvider.GetRuntimeDirectory());
+        start.ArgumentList.Add("--lan-access");
+        start.ArgumentList.Add(settings.LanAccess.ToString());
         using var currentApp = Process.GetCurrentProcess();
         start.ArgumentList.Add("--old-app-pid");
         start.ArgumentList.Add(Environment.ProcessId.ToString());

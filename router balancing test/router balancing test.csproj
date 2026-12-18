@@ -81,6 +81,7 @@
     <Compile Include="..\RouterBalancing.Updater\CombinedUpdateExecutor.cs" Link="Update\CombinedUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\OwnerUpdateExecutor.cs" Link="Update\OwnerUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\OwnerOutputBuffer.cs" Link="Update\OwnerOutputBuffer.cs" />
+    <Compile Include="..\RouterBalancing.Updater\SupervisedUpdateRunner.cs" Link="Update\SupervisedUpdateRunner.cs" />
     <Content Include="..\scripts\publish-generation.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-generation.ps1" />
     <Content Include="..\scripts\publish-legacy-bridge.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-legacy-bridge.ps1" />
     <Content Include="..\scripts\publish-component-package.ps1" CopyToOutputDirectory="PreserveNewest" Link="scripts\publish-component-package.ps1" />

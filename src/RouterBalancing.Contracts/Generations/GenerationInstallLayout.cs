@@ -13,6 +13,10 @@ public static class GenerationInstallLayout
         if (app.Name == "App" && app.Parent?.Parent is { Name: "Generations" } generations
             && generations.Parent is not null)
             return generations.Parent.FullName;
+        if (app.Name == "App" && app.Parent is { } stable
+            && File.Exists(Path.Combine(stable.FullName, "bundle.json"))
+            && Directory.Exists(Path.Combine(stable.FullName, "Owner")))
+            return stable.FullName;
         return full;
     }
 }

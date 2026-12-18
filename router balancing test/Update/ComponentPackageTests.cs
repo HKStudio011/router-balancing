@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
 
 namespace router_balancing_test.Update;
@@ -40,7 +42,17 @@ public sealed class ComponentPackageTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(package, "LegacyBackup")));
         Assert.Empty(Directory.EnumerateFiles(package, "*.zip", SearchOption.AllDirectories));
 
-        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(package, "component-manifest.json")));
+        var manifestPath = Path.Combine(package, "component-manifest.json");
+        var productionManifest = JsonSerializer.Deserialize<ComponentUpdateManifest>(
+            File.ReadAllText(manifestPath), new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
+            });
+        Assert.NotNull(productionManifest);
+        Assert.Equal(3, ComponentUpdatePlanner.Build(productionManifest).Actions.Count);
+
+        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
         Assert.Equal("1.14.0", manifest.RootElement.GetProperty("releaseId").GetString());
         var components = manifest.RootElement.GetProperty("components").EnumerateArray()
             .ToDictionary(item => item.GetProperty("kind").GetString()!);

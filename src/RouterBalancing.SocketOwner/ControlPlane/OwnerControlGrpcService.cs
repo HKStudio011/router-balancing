@@ -1,6 +1,9 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Grpc.Core;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Updates;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
 using OwnerControlGrpc = RouterBalancing.Contracts.Owner.V1.OwnerControlService;
@@ -12,6 +15,11 @@ public sealed class OwnerControlGrpcService(
     OwnerControlService control, GenerationUpdateService updates)
     : OwnerControlGrpc.OwnerControlServiceBase
 {
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
+    };
     private long _configurationRevision;
     private readonly SemaphoreSlim _configurationSync = new(1, 1);
     public override Task<GenerationStatus> GetStatus(StatusRequest request, ServerCallContext context) =>
@@ -113,6 +121,21 @@ public sealed class OwnerControlGrpcService(
     public override async Task<Acknowledgement> PrepareHandoff(PrepareHandoffRequest request,
         ServerCallContext context)
     {
+        var componentManifest = Path.Combine(request.FinalDirectory, "component-manifest.json");
+        if (File.Exists(componentManifest))
+        {
+            var manifest = JsonSerializer.Deserialize<ComponentUpdateManifest>(
+                await File.ReadAllTextAsync(componentManifest, context.CancellationToken), ManifestJsonOptions)
+                ?? throw new InvalidDataException("Component manifest is missing.");
+            var actions = ComponentUpdatePlanner.Build(manifest).Actions;
+            if (actions.Count == 1 && actions[0].Component == ComponentKind.Keeper)
+                await updates.PrepareKeeperOnlyAsync(manifest, request, context.CancellationToken);
+            else if (actions.Any(action => action.Component == ComponentKind.Keeper))
+                await updates.PrepareCombinedKeeperAsync(manifest, request, context.CancellationToken);
+            else
+                throw new InvalidDataException("Owner handoff only accepts a Keeper or combined component plan.");
+            return new Acknowledgement { Accepted = true };
+        }
         await updates.PrepareAsync(request, context.CancellationToken);
         return new Acknowledgement { Accepted = true };
     }

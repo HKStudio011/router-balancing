@@ -300,6 +300,36 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
         Assert.Contains("true", start.ArgumentList);
     }
 
+    [Fact]
+    public async Task ExecuteOwnerOnly_ReleasePublicKey_IsForwardedToCandidate()
+    {
+        var install = CreateLayout("old-owner");
+        var candidate = CreateLayout("new-owner", releaseId: "1.14.0");
+        var starts = new List<ProcessStartInfo>();
+        var backend = new ComponentBackendEvidence(202, 101, "127.0.0.1:5280");
+        var executor = new OwnerUpdateExecutor(install, 5280,
+            (start, _, capture, _) =>
+            {
+                starts.Add(start);
+                using var current = Process.GetCurrentProcess();
+                capture(new ComponentProcessIdentity(current.Id, current.StartTime.ToUniversalTime().Ticks,
+                    start.FileName));
+                return Task.FromResult(current.Id);
+            },
+            (_, _) => Task.CompletedTask,
+            _ => Task.FromResult(Reconnect()),
+            () => Task.FromResult(new Acknowledgement()),
+            _ => Task.FromResult(backend), releasePublicKey: "test-release-key");
+        var owner = new ComponentProcessIdentity(303, 404,
+            Path.Combine(install, "Owner", "RouterBalancing.SocketOwner.exe"));
+
+        var outcome = await executor.ExecuteOwnerOnlyAsync(CreateManifest(candidate, "1.14.0"),
+            candidate, owner, CancellationToken.None);
+
+        Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
+        Assert.Equal("test-release-key", Assert.Single(starts).Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"]);
+    }
+
     private static GenerationBootstrap Reconnect() => new("pipe-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(),
         Convert.ToBase64String(new byte[32]), DateTime.UtcNow.Ticks, ReleaseId: "1.13.5");
 

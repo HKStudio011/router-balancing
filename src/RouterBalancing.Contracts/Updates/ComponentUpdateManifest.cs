@@ -1,8 +1,10 @@
+using System.Text.Json.Serialization;
 using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.Contracts.Updates;
 
 /// <summary>Component có payload/process lifetime riêng trong một update.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ComponentKind>))]
 public enum ComponentKind
 {
     App = 0,

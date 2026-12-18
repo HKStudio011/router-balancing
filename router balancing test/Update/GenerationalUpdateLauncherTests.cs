@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.SocketOwner.ControlPlane;
 using router_balancing.Services;
 
@@ -8,6 +10,22 @@ namespace router_balancing_test.Update;
 
 public sealed class GenerationalUpdateLauncherTests
 {
+    [Fact]
+    public void ResolveConnectionSettings_UsesConfiguredPortAndLanAccess()
+    {
+        using var db = new TestDb();
+        DbInitializer.Initialize(db.CreateFactory());
+        var settings = new AppSettingsService(db.CreateFactory());
+        settings.Set(SettingsKeys.Port, 9911);
+        settings.Set(SettingsKeys.LanAccess, true);
+        var launcher = new GenerationalUpdateLauncher(settings);
+
+        var connection = launcher.ResolveConnectionSettings();
+
+        Assert.Equal(9911, connection.Port);
+        Assert.True(connection.LanAccess);
+    }
+
     [Fact]
     public async Task WaitForCommitAsync_NonTerminal_ThrowsTimeout()
     {

@@ -83,6 +83,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
     [InlineData(true, true, false)]
     [InlineData(true, false, true)]
     [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
     public async Task ExecuteCombined_ComponentSubset_OnlyChangesDeclaredPayload(
         bool appChanged, bool ownerChanged, bool keeperChanged)
     {

@@ -28,6 +28,7 @@ public sealed class OwnerUpdateExecutor
     private readonly string? _dataDirectory;
     private readonly string? _runtimeDirectory;
     private readonly bool _lanAccess;
+    private readonly string? _releasePublicKey;
     private readonly UpdateProgressReporter _progress;
 
     /// <summary>Lỗi operation gốc trước khi rollback được thử; không chứa capability.</summary>
@@ -41,7 +42,7 @@ public sealed class OwnerUpdateExecutor
         Func<Task<Acknowledgement>> resumeUpdateAsync,
         Func<CancellationToken, Task<ComponentBackendEvidence>> readBackendEvidenceAsync,
         string? dataDirectory = null, string? runtimeDirectory = null, bool lanAccess = false,
-        UpdateProgressReporter? progress = null)
+        UpdateProgressReporter? progress = null, string? releasePublicKey = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         if (publicPort is <= 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(publicPort));
@@ -56,6 +57,7 @@ public sealed class OwnerUpdateExecutor
         _dataDirectory = dataDirectory;
         _runtimeDirectory = runtimeDirectory;
         _lanAccess = lanAccess;
+        _releasePublicKey = releasePublicKey;
         _progress = progress ?? (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY")
             is { Length: > 0 } runtime
             ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
@@ -225,6 +227,7 @@ public sealed class OwnerUpdateExecutor
         }
         if (_dataDirectory is not null) start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = _dataDirectory;
         if (_runtimeDirectory is not null) start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = _runtimeDirectory;
+        if (_releasePublicKey is not null) start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = _releasePublicKey;
         return start;
     }
 
@@ -379,7 +382,9 @@ public sealed class OwnerUpdateExecutor
     private static string ReadReleaseId(string root)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
-        return document.RootElement.GetProperty("releaseId").GetString()
+        return (document.RootElement.TryGetProperty("releaseId", out var camel)
+                ? camel.GetString()
+                : document.RootElement.GetProperty("ReleaseId").GetString())
             ?? throw new InvalidDataException("Bundle has no release identity.");
     }
 

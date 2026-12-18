@@ -6,6 +6,7 @@ using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
 
 namespace router_balancing_test.Update;
@@ -41,6 +42,9 @@ public sealed class PackagedOwnerSmokeTests
             await Publish("src/RouterBalancing.SocketOwner/RouterBalancing.SocketOwner.csproj", owner);
             await Publish("router-balancing/router-balancing.csproj", app,
                 "-f", "net10.0-windows10.0.19041.0", "-p:UseMonoRuntime=false");
+            File.WriteAllText(Path.Combine(release, "router-balancing.exe"), "root");
+            File.WriteAllText(Path.Combine(release, "router-balancing.runtimeconfig.json"), "same");
+            File.WriteAllText(Path.Combine(release, "hostfxr.dll"), "same");
             WriteComponentManifest(release, "smoke-a", allChanged: false);
             WriteManifest(release, "smoke-a");
             var zip = Path.Combine(root.FullName, "smoke-a.zip");
@@ -98,13 +102,14 @@ public sealed class PackagedOwnerSmokeTests
             File.WriteAllText(updateSignature, key.SignToBase64(File.ReadAllBytes(updateZip)));
             var updaterAHash = HashFile(Path.Combine(app, "RouterBalancing.Updater.exe"));
             var updaterBHash = HashFile(Path.Combine(derivative, "App", "RouterBalancing.Updater.exe"));
-            await RunUpdaterAsync(app, "smoke-b", updateZip, updateSignature, key,
-                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"), release);
+            await RunUpdaterAsync("smoke-b", updateZip, updateSignature, key,
+                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"), release, port);
 
-            var committed = await WaitForCommitAsync(client, status.GenerationId);
+            using var clientB = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui));
+            var committed = await WaitForCommitAsync(clientB, status.GenerationId);
             Assert.Equal("Committed", committed.State);
             Assert.NotEqual(status.GenerationId, committed.DispatchOwnerGenerationId);
-            Assert.False(ownerProcess.HasExited);
+            Assert.True(ownerProcess.HasExited);
 
             var derivativeC = Path.Combine(root.FullName, "package-source", "smoke-c");
             CopyDirectory(derivative, derivativeC);
@@ -120,15 +125,14 @@ public sealed class PackagedOwnerSmokeTests
             var updaterCHash = HashFile(Path.Combine(derivativeC, "App", "RouterBalancing.Updater.exe"));
             Assert.NotEqual(updaterAHash, updaterBHash);
             Assert.NotEqual(updaterBHash, updaterCHash);
-            var updatedApp = Path.Combine(root.FullName, "Generations", "smoke-b", "App");
-            await RunUpdaterAsync(updatedApp, "smoke-c", updateCZip, updateCSignature, key,
-                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"),
-                Path.Combine(root.FullName, "Generations", "smoke-b"));
+            await RunUpdaterAsync("smoke-c", updateCZip, updateCSignature, key,
+                Path.Combine(root.FullName, "Generations"), Path.Combine(data, "runtime"), release, port);
 
-            var committedC = await WaitForCommitAsync(client, committed.DispatchOwnerGenerationId);
+            using var clientC = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui));
+            var committedC = await WaitForCommitAsync(clientC, committed.DispatchOwnerGenerationId);
             Assert.Equal("Committed", committedC.State);
             Assert.NotEqual(committed.DispatchOwnerGenerationId, committedC.DispatchOwnerGenerationId);
-            Assert.False(ownerProcess.HasExited);
+            Assert.True(ownerProcess.HasExited);
         }
         finally
         {
@@ -143,6 +147,27 @@ public sealed class PackagedOwnerSmokeTests
                 await StopAndDeleteWithRetryAsync(root.FullName);
             else Console.WriteLine($"EvidenceRoot={root.FullName}");
         }
+    }
+
+    private static Process? FindProcess(string executable)
+    {
+        var matches = new List<Process>();
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                    matches.Add(process);
+                else process.Dispose();
+            }
+            catch { process.Dispose(); }
+        }
+        if (matches.Count > 1)
+        {
+            foreach (var process in matches) process.Dispose();
+            throw new InvalidOperationException($"Multiple processes match {executable}.");
+        }
+        return matches.FirstOrDefault();
     }
 
     private static void StopProcessesUnder(string root)
@@ -183,13 +208,15 @@ public sealed class PackagedOwnerSmokeTests
         throw new InvalidOperationException("Could not clean packaged smoke processes/files.");
     }
 
-    private static async Task RunUpdaterAsync(string app, string releaseId, string zip, string signature,
-        TestSigningKey key, string generationsRoot, string roleDirectory, string currentPayloadRoot)
+    private static async Task RunUpdaterAsync(string releaseId, string zip, string signature,
+        TestSigningKey key, string generationsRoot, string roleDirectory, string currentPayloadRoot, int publicPort)
     {
+        var prepared = PackageUpdateSupervisor.Prepare(zip, signature, releaseId,
+            Path.Combine(generationsRoot, "staging"), key.PublicKeyBase64);
         var start = new ProcessStartInfo
         {
-            FileName = Path.Combine(app, "RouterBalancing.Updater.exe"),
-            WorkingDirectory = app,
+            FileName = prepared.ExecutablePath,
+            WorkingDirectory = prepared.WorkingDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -213,6 +240,22 @@ public sealed class PackagedOwnerSmokeTests
         start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = Path.GetDirectoryName(roleDirectory)!;
         start.ArgumentList.Add("--current-payload-root");
         start.ArgumentList.Add(currentPayloadRoot);
+        start.ArgumentList.Add("--public-port");
+        start.ArgumentList.Add(publicPort.ToString());
+        start.ArgumentList.Add("--data-directory");
+        start.ArgumentList.Add(Path.GetDirectoryName(roleDirectory)!);
+        start.ArgumentList.Add("--runtime-directory");
+        start.ArgumentList.Add(Path.GetDirectoryName(roleDirectory)!);
+        start.ArgumentList.Add("--lan-access");
+        start.ArgumentList.Add("false");
+        using var currentApp = FindProcess(Path.Combine(currentPayloadRoot, "App", "router-balancing.exe"));
+        if (currentApp is not null)
+        {
+            start.ArgumentList.Add("--old-app-pid");
+            start.ArgumentList.Add(currentApp.Id.ToString());
+            start.ArgumentList.Add("--old-app-started-utc-ticks");
+            start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
+        }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start Updater.");
         await process.WaitForExitAsync();
         if (process.ExitCode != 0)

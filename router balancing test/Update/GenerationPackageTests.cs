@@ -116,6 +116,25 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void OwnerInspector_AcceptsVerifiedCandidateOutsideImmutableLayout()
+    {
+        using var key = new TestSigningKey();
+        var source = CreateGeneration("release-a");
+        var staging = Path.Combine(_root, "staging", "package-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.GetDirectoryName(staging)!);
+        Directory.Move(source, staging);
+        var zip = Path.Combine(_root, "candidate.zip");
+        ZipFile.CreateFromDirectory(staging, zip);
+        var signature = zip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
+
+        var manifest = GenerationPackageInspector.ValidateCandidate(staging, "release-a", zip, signature,
+            key.PublicKeyBase64);
+
+        Assert.Equal("release-a", manifest.ReleaseId);
+    }
+
+    [Fact]
     public async Task PublishScript_FromPrepublishedSources_CreatesManifestAndRefusesOverwrite()
     {
         var app = Path.Combine(_root, "input-app");

@@ -278,7 +278,7 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
             var succeeded = await launcher.PrepareAsync(candidateZip, "1.14.0")
                 .WaitAsync(TimeSpan.FromMinutes(3));
             return new GenerationalLauncherRun(succeeded, current, runtime, roleDirectory,
-                Path.Combine(_root, scenario, "staging"));
+                Path.Combine(roleDirectory, "update-staging"));
         }
         finally
         {

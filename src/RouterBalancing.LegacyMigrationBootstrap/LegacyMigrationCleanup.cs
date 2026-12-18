@@ -443,39 +443,53 @@ internal sealed class LegacyMigrationCleanup(
 
     internal static async Task StopProcessesAsync(string payloadRoot)
     {
-        foreach (var relative in new[]
+        var expected = new[] { "App/router-balancing.exe", "Owner/RouterBalancing.SocketOwner.exe",
+            "Keeper/RouterBalancing.Keeper.exe" }
+            .Select(relative => GenerationBundleManifestLoader.SafePayloadPath(payloadRoot, relative))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matches = new List<(Process Process, string Executable, long StartedUtcTicks)>();
+        try
         {
-            "App/router-balancing.exe",
-            "Owner/RouterBalancing.SocketOwner.exe",
-            "Keeper/RouterBalancing.Keeper.exe",
-        })
-        {
-            var executable = GenerationBundleManifestLoader.SafePayloadPath(payloadRoot, relative);
             foreach (var process in Process.GetProcesses())
             {
-                var matches = false;
                 try
                 {
-                    if (process.HasExited) continue;
-                    matches = string.Equals(process.MainModule?.FileName, executable,
-                        StringComparison.OrdinalIgnoreCase);
-                    if (!matches) continue;
-                    var startedUtcTicks = process.StartTime.ToUniversalTime().Ticks;
-                    process.Kill();
-                    if (process.StartTime.ToUniversalTime().Ticks != startedUtcTicks)
-                        throw new InvalidOperationException("Candidate process identity changed during cleanup.");
-                    await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+                    if (process.HasExited) { process.Dispose(); continue; }
+                    var executable = process.MainModule?.FileName;
+                    if (executable is null || !expected.Contains(executable)) { process.Dispose(); continue; }
+                    matches.Add((process, executable, process.StartTime.ToUniversalTime().Ticks));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
                     or System.ComponentModel.Win32Exception)
                 {
-                    if (matches && !process.HasExited) throw;
-                }
-                finally
-                {
                     process.Dispose();
                 }
             }
+            if (matches.GroupBy(match => match.Executable, StringComparer.OrdinalIgnoreCase)
+                .Any(group => group.Count() > 1))
+                throw new InvalidOperationException("Multiple candidate processes match a payload path.");
+            foreach (var match in matches)
+            {
+                try
+                {
+                    if (match.Process.HasExited) continue;
+                    var executable = match.Process.MainModule?.FileName;
+                    if (!string.Equals(executable, match.Executable, StringComparison.OrdinalIgnoreCase)
+                        || match.Process.StartTime.ToUniversalTime().Ticks != match.StartedUtcTicks)
+                        throw new InvalidOperationException("Candidate process identity changed during cleanup.");
+                    match.Process.Kill();
+                    await match.Process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
+                    or System.ComponentModel.Win32Exception)
+                {
+                    if (!match.Process.HasExited) throw;
+                }
+            }
+        }
+        finally
+        {
+            foreach (var match in matches) match.Process.Dispose();
         }
     }
 
