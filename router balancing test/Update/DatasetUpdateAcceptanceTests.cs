@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.LegacyMigrationBootstrap;
+using RouterBalancing.Updater;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
 namespace router_balancing_test.Update;
@@ -78,7 +79,7 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.Equal("Committed", committed.State);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
-            await StopProcessAsync(committed.AppProcessId!.Value);
+            await StopApplicationAsync(committed.AppProcessId!.Value);
             await WaitForHealthAsync(publicPort);
             var after = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_UPDATE", clientKey);
@@ -96,7 +97,7 @@ public sealed class DatasetUpdateAcceptanceTests
             Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
             Assert.True(stableOutcome.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
-            await StopProcessAsync(stableOutcome.AppProcessId!.Value);
+            await StopApplicationAsync(stableOutcome.AppProcessId!.Value);
             await WaitForHealthAsync(publicPort);
             var restarted = await ComponentRequestProbe.SendAsync(persistentDataDirectory, publicPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, "PROMPT_AFTER_RESTART", clientKey);
@@ -143,5 +144,14 @@ public sealed class DatasetUpdateAcceptanceTests
             TrackRootProcesses(fixture.Released);
             fixture.CopyStateEvidence("dataset-update");
         }
+    }
+
+    private static Task StopApplicationAsync(int processId)
+    {
+        using var process = Process.GetProcessById(processId);
+        var identity = new ComponentProcessIdentity(process.Id,
+            process.StartTime.ToUniversalTime().Ticks,
+            process.MainModule?.FileName ?? throw new InvalidOperationException("App executable path is unavailable."));
+        return ComponentUpdateProcess.StopAsync(identity, TestContext.Current.CancellationToken);
     }
 }
