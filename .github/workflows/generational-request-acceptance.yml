@@ -76,27 +76,16 @@ jobs:
             -c Debug -r win-x64 --self-contained true -p:SelfContained=true -o $bootstrapper
           if ($LASTEXITCODE -ne 0) { throw "Bootstrapper publish failed." }
 
-          $legacyRoot = Join-Path $PWD "acceptance-legacy"
-          New-Item -ItemType Directory -Path $legacyRoot -Force | Out-Null
-          & gh release download v1.12.4 --pattern "router-balancing-v1.12.4-win.zip*" --dir $legacyRoot
-          if ($LASTEXITCODE -ne 0) { throw "Released v1.12.4 download failed." }
-          $legacyZip = Join-Path $legacyRoot "router-balancing-v1.12.4-win.zip"
-          & scripts/Verify-ReleaseSignature.ps1 -PackagePath $legacyZip -SignaturePath "$legacyZip.sig"
-          if ($LASTEXITCODE -ne 0) { throw "Released v1.12.4 signature is invalid." }
-          $legacy = Join-Path $legacyRoot "extracted"
-          Expand-Archive -LiteralPath $legacyZip -DestinationPath $legacy
-
           $key = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
           try {
             $env:UPDATE_SIGNING_KEY = [Convert]::ToBase64String($key.ExportPkcs8PrivateKey())
             $output = Join-Path $PWD "acceptance-update-build"
-            $published = @(& scripts/publish-legacy-bridge.ps1 `
-              -ReleaseId "1.13.5" -PackageId "v1.13.5" -OutputRoot $output `
+            $published = @(& scripts/publish-component-package.ps1 `
+              -ReleaseId "1.13.5" -OutputRoot $output `
               -AppSource (Join-Path $generation "App") `
               -KeeperSource (Join-Path $generation "Keeper") `
               -OwnerSource (Join-Path $generation "Owner") `
-              -BootstrapperSource $bootstrapper `
-              -LegacyBackupSource $legacy)
+              -BootstrapperSource $bootstrapper)
             if ($LASTEXITCODE -ne 0) { throw "Simulated bridge publish failed." }
             $outer = [string]$published[-1]
             Add-Type -AssemblyName System.IO.Compression.FileSystem

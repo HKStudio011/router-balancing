@@ -137,7 +137,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **FR-017**: Logs/outcomes không được chứa API key, capability, private signing material hoặc prompt/response body.
 - **FR-018**: Acceptance phải dùng temporary install/state/AppData, standard Windows user và fake provider; không dùng production AppData hoặc real provider quota. UI scenarios phải chạy trong interactive Windows session thật (RDP loopback `/IT` trên ephemeral runner hoặc Windows VM), không chấp nhận credential-only process làm UI evidence.
 - **FR-019**: Mọi production behavior change phải có failing test trước implementation và passing evidence sau implementation.
-- **FR-020**: Không được release/promote nếu bất kỳ required acceptance nào bị skip, thiếu artifact hoặc chỉ chứng minh process health/fake response.
+- **FR-020**: Không được promote full/latest nếu bất kỳ required acceptance nào bị skip, thiếu artifact hoặc chỉ chứng minh process health/fake response. Prerelease chỉ để manual acceptance có thể được tạo theo quyết định trực tiếp của ngưởi dùng, phải ghi rõ limitations và không được xem là production-ready.
 - **FR-021**: Package updater phải có supervisor độc lập theo dõi process exit/readiness và gọi recovery khi updater crash; updater không được tự chứng nhận thành công hoặc tự khôi phục chính mình khi không còn chạy được.
 - **FR-022**: RPM/TPM của cùng client key phải dùng một fixed window 60 giây trong shared SQLite cho mọi Keeper generation. Admission và token completion ở old/new generation phải cộng vào cùng window bằng transaction ngắn nguyên tử theo key; rollover giữ nguyên retry-after, không được reset quota khi handoff/restart.
 
@@ -162,7 +162,7 @@ Người dùng biết updater đang ở bước nào, còn bao nhiêu việc hay
 - **SC-006**: Mọi update/rollback phase có progress và lỗi/actionable diagnostics; không có khoảng im lặng sau App thoát.
 - **SC-007**: Sau mọi terminal state, không còn candidate process, staging/shadow hoặc failed payload ngoài danh sách được phép giữ; DB/settings/dataset không bị xóa.
 - **SC-008**: Update package không chứa nested previous-generation package hoặc LegacyBackup; dung lượng thật được đo và ghi release notes.
-- **SC-009**: Full required acceptance có `failed: 0`, `skipped: 0` và đủ artifacts cho từng scenario trước release decision.
+- **SC-009**: Full required acceptance có `failed: 0`, `skipped: 0` và đủ artifacts cho từng scenario trước quyết định promote full/latest. Prerelease manual-test không được dùng làm bằng chứng đã đạt tiêu chí này.
 - **SC-010**: Full .NET suite, Windows Release build và independent review đạt trước khi xin quyết định release riêng.
 
 ## Non-goals và ràng buộc

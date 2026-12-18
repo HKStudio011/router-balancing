@@ -266,6 +266,60 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public async Task QuarantinePreviousFlatFiles_MovesOnlyPreviousPayloadAndRestoresOnFailure()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-quarantine-");
+        var quarantine = install.FullName + "-quarantine";
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        try
+        {
+            File.WriteAllText(Path.Combine(install.FullName, "AboutAssets.txt"), "previous-about-assets");
+            Directory.CreateDirectory(Path.Combine(install.FullName, "App"));
+            File.WriteAllText(Path.Combine(install.FullName, "App", "new.dll"), "new");
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"),
+                "{\"releaseId\":\"candidate\",\"files\":[{\"path\":\"App/new.dll\",\"sha256\":\"00\"}]}");
+            File.WriteAllText(Path.Combine(install.FullName, "operator-backup.json"), "keep");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            Assert.True(PreviousReleaseRecovery.HasUnlistedFiles(install.FullName));
+            await recovery.QuarantinePreviousFlatFilesAsync("v1.12.4", install.FullName, quarantine);
+
+            Assert.False(File.Exists(Path.Combine(install.FullName, "AboutAssets.txt")));
+            Assert.True(File.Exists(Path.Combine(quarantine, "AboutAssets.txt")));
+            Assert.True(File.Exists(Path.Combine(install.FullName, "App", "new.dll")));
+            Assert.True(File.Exists(Path.Combine(install.FullName, "operator-backup.json")));
+
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(install.FullName, quarantine);
+            Assert.True(File.Exists(Path.Combine(install.FullName, "AboutAssets.txt")));
+            Assert.False(Directory.Exists(quarantine));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void HasUnlistedFiles_OperatorBackupConfig_DoesNotRequirePreviousDownload()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-persistent-data-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(install.FullName, "operator-backup"));
+            File.WriteAllText(Path.Combine(install.FullName, "operator-backup", "config.json"), "keep");
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"),
+                "{\"releaseId\":\"candidate\",\"files\":[]}");
+
+            Assert.False(PreviousReleaseRecovery.HasUnlistedFiles(install.FullName));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RestoreLegacyAsync_RestoresVerifiedFlatPackageAndPreservesUserData()
     {
         var install = Directory.CreateTempSubdirectory("rb-previous-flat-");
@@ -734,6 +788,8 @@ public sealed class PreviousReleaseRecoveryTests
             {
                 if (flatLegacy)
                 {
+                    using (var writer = new StreamWriter(archive.CreateEntry("AboutAssets.txt").Open()))
+                        writer.Write("previous-about-assets");
                     using (var writer = new StreamWriter(archive.CreateEntry("router-balancing.exe").Open()))
                         writer.Write("previous-legacy");
                     using (var writer = new StreamWriter(archive.CreateEntry("router-balancing.deps.json").Open()))

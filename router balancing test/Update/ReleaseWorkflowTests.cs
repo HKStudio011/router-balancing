@@ -48,6 +48,17 @@ public sealed class ReleaseWorkflowTests
     }
 
     [Fact]
+    public void AcceptanceWorkflow_UsesComponentPackageForSimulatedUpdate()
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows",
+            "generational-request-acceptance.yml"));
+
+        Assert.Contains("scripts/publish-component-package.ps1", workflow);
+        Assert.DoesNotContain("scripts/publish-legacy-bridge.ps1", workflow);
+        Assert.DoesNotContain("LegacyBackupSource", workflow);
+    }
+
+    [Fact]
     public void ReleaseWorkflow_ReleaseTagMatchesUpdaterGenerationIdentity()
     {
         var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "release.yml"));

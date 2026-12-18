@@ -290,7 +290,8 @@ internal sealed class LegacyMigrationCleanup(
         var files = Directory.EnumerateFiles(_installRoot, "*", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(_installRoot, path).Replace('\\', '/'))
             .Where(path => !path.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
-                && !IsMigrationOwned(path))
+                && !IsMigrationOwned(path)
+                && !path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase))
             .Select(path => new GenerationBundleFile(path, HashFile(
                 GenerationBundleManifestLoader.SafePayloadPath(_installRoot, path))))
             .ToArray();

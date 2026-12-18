@@ -418,7 +418,7 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
 
         var exit = await orchestrator.RunAsync(CancellationToken.None);
 
-        Assert.Equal(0, exit);
+        Assert.True(exit == 0, File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-result.json")));
         Assert.Empty(runner.RunCommands);
         var start = Assert.Single(runner.StartCommands);
         Assert.Equal(Path.Combine(generation, "App", "router-balancing.exe"), start.FileName);

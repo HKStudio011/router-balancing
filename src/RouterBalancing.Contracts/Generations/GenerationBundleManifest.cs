@@ -83,10 +83,18 @@ public static class GenerationBundleManifestLoader
             throw new InvalidDataException("Generation entrypoints must be covered by manifest hashes.");
         var diskFiles = Directory.EnumerateFiles(fullDirectory, "*", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(fullDirectory, path).Replace('\\', '/'))
-            .Where(path => !string.Equals(path, "bundle.json", StringComparison.OrdinalIgnoreCase))
+            .Where(path => !string.Equals(path, "bundle.json", StringComparison.OrdinalIgnoreCase)
+                && !IsPersistentData(path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        uniquePaths.Remove("operator-backup/config.json");
         if (!diskFiles.SetEquals(uniquePaths))
-            throw new InvalidDataException("Generation payload contains unlisted files or an incomplete manifest.");
+        {
+            var unlisted = diskFiles.Except(uniquePaths, StringComparer.OrdinalIgnoreCase).Order().FirstOrDefault();
+            if (unlisted is not null)
+                throw new InvalidDataException($"Generation payload contains an unlisted file: {unlisted}");
+            var missing = uniquePaths.Except(diskFiles, StringComparer.OrdinalIgnoreCase).Order().FirstOrDefault();
+            throw new InvalidDataException($"Generation payload manifest is incomplete: {missing}");
+        }
         return manifest;
     }
 
@@ -118,6 +126,9 @@ public static class GenerationBundleManifestLoader
             || releaseId.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-')))
             throw new InvalidDataException("Release identity is invalid.");
     }
+
+    private static bool IsPersistentData(string path) =>
+        path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase);
 
     private static string ValidateRelativePath(string path)
     {

@@ -23,8 +23,10 @@ public sealed class LegacyMigrationOrchestrator(
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_stateDirectory);
+        var flatQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine");
         try
         {
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine);
             await LegacyMigrationCleanup.RecoverPendingAsync(_installRoot, _stateDirectory, cancellationToken);
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
             if (decision.Mode == StableLaunchMode.RecoveryRequired && decision.MissingGeneration)
@@ -44,23 +46,44 @@ public sealed class LegacyMigrationOrchestrator(
             if (decision.Mode == StableLaunchMode.StableLaunch)
             {
                 var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
-                var releaseId = ReadReleaseId(generation);
-                TraceStable("StableResolved");
-                TraceStable("AppStartRequested");
-                _progress.Report("StartupReadiness");
-                var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
-                _progress.Report("StableLaunch", new { processId = appPid });
-                TraceStable($"AppStarted={appPid}");
-                await outcomeStore.WriteAsync(new MigrationOutcome
+                var quarantined = false;
+                if (PreviousReleaseRecovery.HasUnlistedFiles(generation!))
                 {
-                    State = MigrationOutcomeState.Committed,
-                    ReleaseId = releaseId,
-                    GenerationDirectory = generation,
-                    AppProcessId = appPid,
-                    ProcessExitCode = 0,
-                }, cancellationToken);
-                TraceStable("OutcomePersisted");
-                return 0;
+                    using var previousHttp = new HttpClient();
+                    if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
+                        previousHttp.BaseAddress = new Uri(previousBase);
+                    var recovery = new PreviousReleaseRecovery(previousHttp,
+                        GenerationTrustedReleaseKey.PublicKeyBase64, () => Task.FromResult(true));
+                    await recovery.QuarantinePreviousFlatFilesAsync("v1.12.4", generation!,
+                        flatQuarantine, cancellationToken);
+                    quarantined = true;
+                }
+                try
+                {
+                    var releaseId = ReadReleaseId(generation);
+                    TraceStable("StableResolved");
+                    TraceStable("AppStartRequested");
+                    _progress.Report("StartupReadiness");
+                    var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    _progress.Report("StableLaunch", new { processId = appPid });
+                    TraceStable($"AppStarted={appPid}");
+                    await outcomeStore.WriteAsync(new MigrationOutcome
+                    {
+                        State = MigrationOutcomeState.Committed,
+                        ReleaseId = releaseId,
+                        GenerationDirectory = generation,
+                        AppProcessId = appPid,
+                        ProcessExitCode = 0,
+                    }, cancellationToken);
+                    TraceStable("OutcomePersisted");
+                    if (quarantined && Directory.Exists(flatQuarantine)) Directory.Delete(flatQuarantine, recursive: true);
+                    return 0;
+                }
+                catch
+                {
+                    if (quarantined) PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                    throw;
+                }
             }
 
             return await MigrateAsync(cancellationToken);

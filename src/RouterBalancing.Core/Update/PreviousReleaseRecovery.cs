@@ -171,6 +171,103 @@ public sealed class PreviousReleaseRecovery(
         }
     }
 
+    /// <summary>Phát hiện file ngoài signed bundle mà không thay đổi disk.</summary>
+    public static bool HasUnlistedFiles(string installRoot)
+    {
+        var root = Path.GetFullPath(installRoot);
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
+        if (!document.RootElement.TryGetProperty("files", out _)
+            && !document.RootElement.TryGetProperty("Files", out _))
+            return false;
+        var allowed = ReadManifestPaths(root);
+        return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any(file =>
+        {
+            var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+            return !relative.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
+                && !relative.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
+                && !allowed.Contains(relative);
+        });
+    }
+
+    /// <summary>Quarantine chỉ file thuộc previous ZIP nhưng không còn trong candidate bundle.</summary>
+    public async Task QuarantinePreviousFlatFilesAsync(string previousTag, string installRoot,
+        string quarantineDirectory, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(previousTag);
+        ArgumentException.ThrowIfNullOrEmpty(installRoot);
+        ArgumentException.ThrowIfNullOrEmpty(quarantineDirectory);
+        if (!ReleaseTagPattern.IsMatch(previousTag)) throw new InvalidDataException("Previous release identity is invalid.");
+        var root = Path.GetFullPath(installRoot);
+        var quarantine = Path.GetFullPath(quarantineDirectory);
+        if (Directory.Exists(quarantine))
+            throw new InvalidDataException("Previous flat-payload quarantine must be empty or restored first.");
+        var staging = Directory.CreateTempSubdirectory("rb-previous-flat-quarantine-");
+        try
+        {
+            var assetName = $"router-balancing-{previousTag}-win.zip";
+            var packagePath = Path.Combine(staging.FullName, assetName);
+            var signaturePath = packagePath + ".sig";
+            if (!await DownloadAsync(previousTag, assetName, packagePath, signaturePath, cancellationToken)
+                || !PackageSignatureVerifier.Verify(packagePath, signaturePath, publicKeyBase64))
+            {
+                throw new InvalidDataException("Previous flat package could not be downloaded and verified.");
+            }
+            var allowed = ReadManifestPaths(root);
+            using var archive = ZipFile.OpenRead(packagePath);
+            foreach (var entry in archive.Entries)
+            {
+                if (entry.FullName.EndsWith("/", StringComparison.Ordinal)
+                    || allowed.Contains(entry.FullName)) continue;
+                var source = GenerationBundleManifestLoader.SafePayloadPath(root, entry.FullName);
+                if (!File.Exists(source)) continue;
+                var destination = GenerationBundleManifestLoader.SafePayloadPath(quarantine, entry.FullName);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Move(source, destination);
+            }
+        }
+        catch
+        {
+            if (Directory.Exists(quarantine)) RestorePreviousFlatFiles(root, quarantine);
+            throw;
+        }
+        finally
+        {
+            try { staging.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Đưa toàn bộ file trong quarantine về đúng relative path trước rollback.</summary>
+    public static void RestorePreviousFlatFiles(string installRoot, string quarantineDirectory)
+    {
+        if (!Directory.Exists(quarantineDirectory)) return;
+        var root = Path.GetFullPath(installRoot);
+        foreach (var file in Directory.EnumerateFiles(quarantineDirectory, "*", SearchOption.AllDirectories)
+                     .OrderBy(path => path.Length))
+        {
+            var relative = Path.GetRelativePath(quarantineDirectory, file).Replace('\\', '/');
+            var destination = GenerationBundleManifestLoader.SafePayloadPath(root, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Move(file, destination, overwrite: true);
+        }
+        Directory.Delete(quarantineDirectory, recursive: true);
+    }
+
+    private static HashSet<string> ReadManifestPaths(string installRoot)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(installRoot, "bundle.json")));
+        var files = document.RootElement.TryGetProperty("files", out var camel)
+            ? camel
+            : document.RootElement.GetProperty("Files");
+        return files.EnumerateArray().Select(entry =>
+        {
+            var path = entry.TryGetProperty("path", out var camelPath)
+                ? camelPath.GetString()
+                : entry.GetProperty("Path").GetString();
+            return path ?? throw new InvalidDataException("Bundle contains an empty file path.");
+        }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     private static HashSet<string> ReadFailedPayloadPaths(string installRoot)
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

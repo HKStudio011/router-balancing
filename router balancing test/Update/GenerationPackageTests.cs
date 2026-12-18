@@ -28,6 +28,30 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void Validator_UnlistedFile_ReportsRelativePath()
+    {
+        var staging = CreateGeneration("release-a");
+        File.WriteAllText(Path.Combine(staging, "unlisted-file.txt"), "unexpected");
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            GenerationPackageValidator.Validate(staging, "release-a", "win-x64"));
+
+        Assert.Contains("unlisted-file.txt", error.Message);
+    }
+
+    [Fact]
+    public void Validator_OperatorBackupConfig_IsPersistentData()
+    {
+        var staging = CreateGeneration("release-a");
+        Directory.CreateDirectory(Path.Combine(staging, "operator-backup"));
+        File.WriteAllText(Path.Combine(staging, "operator-backup", "config.json"), "keep");
+
+        var manifest = GenerationPackageValidator.Validate(staging, "release-a", "win-x64");
+
+        Assert.Equal("release-a", manifest.ReleaseId);
+    }
+
+    [Fact]
     public void Extraction_RejectsTraversalAndSymlinkWithoutWritingOutsideStaging()
     {
         Directory.CreateDirectory(_root);
