@@ -358,6 +358,27 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public void HasUnlistedFiles_WebViewRuntime_DoesNotRequirePreviousDownload()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-webview-data-");
+        try
+        {
+            var artifact = Path.Combine(install.FullName, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+            File.WriteAllText(artifact, "cache");
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"),
+                "{\"releaseId\":\"candidate\",\"files\":[]}");
+
+            Assert.False(PreviousReleaseRecovery.HasUnlistedFiles(install.FullName));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void HasUnlistedFiles_OperatorBackupConfig_DoesNotRequirePreviousDownload()
     {
         var install = Directory.CreateTempSubdirectory("rb-previous-persistent-data-");

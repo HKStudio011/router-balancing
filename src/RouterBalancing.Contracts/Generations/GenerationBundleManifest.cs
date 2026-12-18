@@ -86,7 +86,7 @@ public static class GenerationBundleManifestLoader
             .Where(path => !string.Equals(path, "bundle.json", StringComparison.OrdinalIgnoreCase)
                 && !IsPersistentData(path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        uniquePaths.Remove("operator-backup/config.json");
+        uniquePaths.RemoveWhere(IsPersistentData);
         if (!diskFiles.SetEquals(uniquePaths))
         {
             var unlisted = diskFiles.Except(uniquePaths, StringComparer.OrdinalIgnoreCase).Order().FirstOrDefault();
@@ -128,7 +128,8 @@ public static class GenerationBundleManifestLoader
     }
 
     private static bool IsPersistentData(string path) =>
-        path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase);
+        path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase);
 
     private static string ValidateRelativePath(string path)
     {

@@ -52,6 +52,20 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void Validator_WebViewRuntime_IsPersistentData()
+    {
+        var staging = CreateGeneration("release-a");
+        var artifact = Path.Combine(staging, "App", "router-balancing.exe.WebView2",
+            "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+        Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+        File.WriteAllText(artifact, "cache");
+
+        var manifest = GenerationPackageValidator.Validate(staging, "release-a", "win-x64");
+
+        Assert.Equal("release-a", manifest.ReleaseId);
+    }
+
+    [Fact]
     public void Extraction_RejectsTraversalAndSymlinkWithoutWritingOutsideStaging()
     {
         Directory.CreateDirectory(_root);

@@ -185,6 +185,7 @@ public sealed class PreviousReleaseRecovery(
             var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
             return !relative.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
                 && !relative.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
+                && !relative.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase)
                 && !allowed.Contains(relative);
         });
     }
