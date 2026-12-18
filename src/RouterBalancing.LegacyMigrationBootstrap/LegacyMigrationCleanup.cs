@@ -291,8 +291,7 @@ internal sealed class LegacyMigrationCleanup(
             .Select(path => Path.GetRelativePath(_installRoot, path).Replace('\\', '/'))
             .Where(path => !path.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
                 && !IsMigrationOwned(path)
-                && !path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
-                && !path.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase))
+                && !GenerationBundleManifestLoader.IsPersistentData(path))
             .Select(path => new GenerationBundleFile(path, HashFile(
                 GenerationBundleManifestLoader.SafePayloadPath(_installRoot, path))))
             .ToArray();

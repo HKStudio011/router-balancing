@@ -109,8 +109,12 @@ public sealed class LegacyMigrationOrchestrator(
         string? releaseId = null;
         var generation = string.Empty;
         var installRootMayHaveChanged = false;
+        var webviewQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine-webview2");
+        var webviewQuarantined = false;
         try
         {
+            webviewQuarantined = PreviousReleaseRecovery.QuarantineWebViewRuntime(
+                _installRoot, webviewQuarantine);
             var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
             metadata = LegacyMigrationMetadata.Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
             releaseId = metadata.ReleaseId;
@@ -150,6 +154,8 @@ public sealed class LegacyMigrationOrchestrator(
         }
         catch (Exception ex) when (ex is not LegacyOwnerCleanupFailedException)
         {
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
             await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
             // Stage vẫn dùng shipped backup; chỉ migration đã bắt đầu mới tải previous package.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
@@ -167,6 +173,8 @@ public sealed class LegacyMigrationOrchestrator(
         }
         catch (Exception ex)
         {
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
             await TryAppendAppLaunchLogAsync($"Error={ex.Message}\n", CancellationToken.None);
             // Startup sau commit cũng phải trở về previous stable; watcher dừng exact candidate processes.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
@@ -195,6 +203,8 @@ public sealed class LegacyMigrationOrchestrator(
             _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
             cleanup.MarkReadyToDelete();
             await cleanup.CommitAsync();
+            if (webviewQuarantined && Directory.Exists(webviewQuarantine))
+                Directory.Delete(webviewQuarantine, recursive: true);
             return 0;
         }
         catch (Exception ex)
@@ -207,6 +217,8 @@ public sealed class LegacyMigrationOrchestrator(
                     ex = new AggregateException(ex, rollbackError);
                 }
             }
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
             return outcomeCommitted && result is not null
                 ? await WriteRecoveryAsync(ex.Message, cancellationToken,
                     result.ReleaseId, _installRoot, result.AppProcessId)

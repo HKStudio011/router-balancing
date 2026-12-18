@@ -311,19 +311,54 @@ public sealed class PreviousReleaseRecoveryTests
                 "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
             Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
             File.WriteAllText(artifact, "cache");
+            var legacyArtifact = Path.Combine(install.FullName, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyArtifact)!);
+            File.WriteAllText(legacyArtifact, "legacy-cache");
 
             Assert.True(PreviousReleaseRecovery.QuarantineWebViewRuntime(install.FullName, quarantine));
             Assert.False(Directory.Exists(Path.GetDirectoryName(artifact)));
-            Assert.True(File.Exists(Path.Combine(quarantine, "EBWebView", "BrowserMetrics",
-                "BrowserMetrics-test.pma")));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(legacyArtifact)));
+            Assert.True(File.Exists(Path.Combine(quarantine, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma")));
+            Assert.True(File.Exists(Path.Combine(quarantine, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma")));
 
             PreviousReleaseRecovery.RestoreWebViewRuntime(install.FullName, quarantine);
             Assert.True(File.Exists(artifact));
+            Assert.True(File.Exists(legacyArtifact));
             Assert.False(Directory.Exists(quarantine));
         }
         finally
         {
             install.Delete(recursive: true);
+            if (Directory.Exists(quarantine)) Directory.Delete(quarantine, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void QuarantineWebViewRuntime_EmptyQuarantineAfterMetadataFailure_Retries()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-webview-metadata-retry-");
+        var quarantine = install.FullName + "-quarantine";
+        try
+        {
+            var artifact = Path.Combine(install.FullName, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-retry.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+            File.WriteAllText(artifact, "cache");
+            Directory.CreateDirectory(quarantine);
+
+            Assert.True(PreviousReleaseRecovery.QuarantineWebViewRuntime(install.FullName, quarantine));
+            Assert.False(File.Exists(artifact));
+
+            PreviousReleaseRecovery.RestoreWebViewRuntime(install.FullName, quarantine);
+            Assert.True(File.Exists(artifact));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+            if (Directory.Exists(quarantine)) Directory.Delete(quarantine, recursive: true);
         }
     }
 
@@ -367,6 +402,10 @@ public sealed class PreviousReleaseRecoveryTests
                 "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
             Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
             File.WriteAllText(artifact, "cache");
+            var legacyArtifact = Path.Combine(install.FullName, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyArtifact)!);
+            File.WriteAllText(legacyArtifact, "legacy-cache");
             File.WriteAllText(Path.Combine(install.FullName, "bundle.json"),
                 "{\"releaseId\":\"candidate\",\"files\":[]}");
 

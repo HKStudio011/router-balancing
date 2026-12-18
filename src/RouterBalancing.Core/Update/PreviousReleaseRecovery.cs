@@ -13,6 +13,8 @@ public sealed class PreviousReleaseRecovery(
     private static readonly Regex ReleaseTagPattern = new(@"^v\d+\.\d+\.\d+$", RegexOptions.Compiled);
     private static readonly string[] CleanupDirectories =
         ["App", "Owner", "Keeper", "Generations", "LegacyMigration", "LegacyBackup"];
+    private static readonly string[] WebViewRuntimePaths =
+        ["App/router-balancing.exe.WebView2", "router-balancing.exe.WebView2"];
 
     /// <summary>Restore component từ previous-tag và chỉ trả RolledBack khi readiness probe xác nhận.</summary>
     public async Task<ComponentUpdateOutcome> RestoreAsync(string previousTag, ComponentKind component,
@@ -184,8 +186,7 @@ public sealed class PreviousReleaseRecovery(
         {
             var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
             return !relative.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
-                && !relative.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
-                && !relative.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase)
+                && !GenerationBundleManifestLoader.IsPersistentData(relative)
                 && !allowed.Contains(relative);
         });
     }
@@ -193,17 +194,40 @@ public sealed class PreviousReleaseRecovery(
     /// <summary>Quarantine WebView2 runtime cache cũ ngoài signed payload và có thể restore khi cần.</summary>
     public static bool QuarantineWebViewRuntime(string payloadRoot, string quarantineDirectory)
     {
-        var source = GenerationBundleManifestLoader.SafePayloadPath(payloadRoot,
-            "App/router-balancing.exe.WebView2");
-        if (!Directory.Exists(source)) return false;
-        var parent = Path.GetDirectoryName(quarantineDirectory)
+        var root = Path.GetFullPath(payloadRoot);
+        var sources = WebViewRuntimePaths
+            .Select(relative => GenerationBundleManifestLoader.SafePayloadPath(root, relative))
+            .Where(Directory.Exists).ToArray();
+        if (sources.Length == 0) return false;
+        _ = Path.GetDirectoryName(quarantineDirectory)
             ?? throw new InvalidDataException("WebView2 quarantine has no parent.");
         if (Directory.Exists(quarantineDirectory))
-            throw new InvalidDataException("WebView2 quarantine must not already exist.");
-        Directory.CreateDirectory(parent);
-        Directory.Move(source, quarantineDirectory);
-        File.WriteAllText(Path.Combine(quarantineDirectory, "payload-root.txt"), Path.GetFullPath(payloadRoot));
-        return true;
+        {
+            if (Directory.EnumerateFileSystemEntries(quarantineDirectory).Any())
+                throw new InvalidDataException("WebView2 quarantine must not already exist.");
+            Directory.Delete(quarantineDirectory);
+        }
+        var moved = false;
+        try
+        {
+            Directory.CreateDirectory(quarantineDirectory);
+            File.WriteAllText(Path.Combine(quarantineDirectory, "payload-root.txt"), root);
+            foreach (var source in sources)
+            {
+                var relative = Path.GetRelativePath(root, source);
+                var destination = GenerationBundleManifestLoader.SafePayloadPath(quarantineDirectory, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                Directory.Move(source, destination);
+                moved = true;
+            }
+            return true;
+        }
+        catch
+        {
+            if (moved) RestoreWebViewRuntime(root, quarantineDirectory);
+            else if (Directory.Exists(quarantineDirectory)) Directory.Delete(quarantineDirectory, recursive: true);
+            throw;
+        }
     }
 
     /// <summary>Đưa WebView2 quarantine về payload khi readiness/recovery thất bại.</summary>
@@ -219,11 +243,21 @@ public sealed class PreviousReleaseRecovery(
                 throw new InvalidDataException("WebView2 quarantine payload root is invalid.");
             destinationRoot = Path.GetFullPath(recorded);
         }
-        var destination = GenerationBundleManifestLoader.SafePayloadPath(destinationRoot,
-            "App/router-balancing.exe.WebView2");
-        if (Directory.Exists(destination))
+        var restores = WebViewRuntimePaths
+            .Select(relative => new
+            {
+                Source = GenerationBundleManifestLoader.SafePayloadPath(quarantineDirectory, relative),
+                Destination = GenerationBundleManifestLoader.SafePayloadPath(destinationRoot, relative),
+            })
+            .Where(item => Directory.Exists(item.Source)).ToArray();
+        if (restores.Any(item => Directory.Exists(item.Destination)))
             throw new InvalidDataException("WebView2 restore destination already exists.");
-        Directory.Move(quarantineDirectory, destination);
+        foreach (var item in restores)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(item.Destination)!);
+            Directory.Move(item.Source, item.Destination);
+        }
+        Directory.Delete(quarantineDirectory, recursive: true);
     }
 
     /// <summary>Quarantine chỉ file thuộc previous ZIP nhưng không còn trong candidate bundle.</summary>

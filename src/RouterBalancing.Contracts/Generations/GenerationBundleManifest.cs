@@ -127,9 +127,11 @@ public static class GenerationBundleManifestLoader
             throw new InvalidDataException("Release identity is invalid.");
     }
 
-    private static bool IsPersistentData(string path) =>
+    /// <summary>Runtime data được phép nằm ngoài signed manifest; mọi path khác vẫn phải khớp hash.</summary>
+    public static bool IsPersistentData(string path) =>
         path.Equals("operator-backup/config.json", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase);
+        || path.StartsWith("App/router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("router-balancing.exe.WebView2/", StringComparison.OrdinalIgnoreCase);
 
     private static string ValidateRelativePath(string path)
     {

@@ -202,6 +202,10 @@ public sealed class GenerationalRequestAcceptanceTests
                 "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
             Directory.CreateDirectory(Path.GetDirectoryName(staleWebView)!);
             File.WriteAllText(staleWebView, "stale-cache");
+            var staleLegacyWebView = Path.Combine(fixture.InstallRoot, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(staleLegacyWebView)!);
+            File.WriteAllText(staleLegacyWebView, "stale-legacy-cache");
             var updaterExit = await RunLegacyUpdaterAsync(fixture, publicKey, legacy, package, port);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
@@ -212,6 +216,12 @@ public sealed class GenerationalRequestAcceptanceTests
             Assert.True(committed.AppProcessId > 0);
             Assert.True(File.Exists(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json")));
             Assert.False(Directory.Exists(Path.GetDirectoryName(staleWebView)));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(staleLegacyWebView)));
+            using var stableBundle = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(fixture.InstallRoot, "bundle.json")));
+            Assert.DoesNotContain(stableBundle.RootElement.GetProperty("files").EnumerateArray(),
+                file => file.GetProperty("path").GetString()!.Contains("router-balancing.exe.WebView2/",
+                    StringComparison.OrdinalIgnoreCase));
             TrackRootProcesses(fixture);
             var ownerPort = ReadConfiguredPort(fixture.StateDirectory);
             await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(ownerPort);
