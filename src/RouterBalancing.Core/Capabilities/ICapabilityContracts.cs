@@ -11,11 +11,12 @@ namespace RouterBalancing.Core.Capabilities;
 /// <param name="Modalities">Phát biểu modality theo chiều input/output (value false = KnownAbsent).</param>
 /// <param name="ReasoningEfforts">Các mức effort model hỗ trợ — chỉ khẳng định thuận:
 /// bảng effort không có KnownAbsent, negative của reasoning nằm ở
-/// <c>Capabilities[Reasoning]=false</c>.</param>
+/// <c>Capabilities[Reasoning]=false</c>. <see langword="null"/> = không phát biểu, giữ nguyên;
+/// tập rỗng = nguồn khẳng định không còn mức nào.</param>
 public sealed record CapabilityPatch(
     IReadOnlyDictionary<CapabilityKind, bool> Capabilities,
     IReadOnlyDictionary<(ModalityDirection Direction, ModalityKind Modality), bool> Modalities,
-    IReadOnlySet<string> ReasoningEfforts)
+    IReadOnlySet<string>? ReasoningEfforts)
 {
     /// <summary>Định danh namespace trong <see cref="ClearKeys"/> cho dòng ModelCapability.</summary>
     public const string CapabilityKeyKind = "capability";
@@ -74,7 +75,9 @@ public interface IModelCapabilityWriter
     /// <param name="patch">Các phát biểu; key không có trong patch giữ nguyên.</param>
     /// <param name="sourceIsCompleteList">
     /// true khi nguồn là full-list — mọi mục không được nêu trong patch THẬT SỰ
-    /// model không hỗ trợ, nên mới được phép sinh negative (C-P).
+    /// model không hỗ trợ, nên mới được phép sinh negative (C-P). Nếu
+    /// <see cref="CapabilityPatch.ReasoningEfforts"/> khác null, effort cùng nguồn biến mất
+    /// khỏi snapshot cũng bị xóa; nguồn khác không bị đụng.
     /// </param>
     Task ApplyAsync(long modelId, CapabilitySource source, CapabilityPatch patch,
         bool sourceIsCompleteList, CancellationToken ct = default);

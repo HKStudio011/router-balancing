@@ -5,9 +5,10 @@ namespace RouterBalancing.SocketOwner.Handoff;
 
 /// <summary>Điều phối old/new generation qua prepare, ingress cutover, seal và activation.</summary>
 public sealed class GenerationHandoffCoordinator(GenerationClientRegistry registry,
-    HandoffJournal? journal = null)
+    HandoffJournal? journal = null, TimeSpan? barrierTimeout = null)
 {
     private readonly SemaphoreSlim _handoffGate = new(1, 1);
+    private readonly TimeSpan _barrierTimeout = barrierTimeout ?? TimeSpan.FromSeconds(30);
     private HandoffSession? _session;
     private ulong _epoch;
     private Task? _abortedCleanup;
@@ -46,38 +47,62 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     }
 
     /// <summary>Chuyển request mới sang new Holding; old tiếp tục drain.</summary>
-    public Task CutoverAsync() => RunSerializedAsync(CutoverCoreAsync);
+    public async Task CutoverAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await RunSerializedAsync(() => CutoverCoreAsync(cancellationToken), cancellationToken);
+        }
+        catch (Grpc.Core.RpcException ex) when (cancellationToken.IsCancellationRequested
+            && ex.StatusCode == Grpc.Core.StatusCode.Cancelled)
+        {
+            throw new OperationCanceledException("Handoff cutover was canceled.", ex, cancellationToken);
+        }
+    }
 
-    private async Task CutoverCoreAsync()
+    private async Task CutoverCoreAsync(CancellationToken cancellationToken)
     {
         var session = RequireSession();
         var newGeneration = registry.Get(session.NewGenerationId);
         var oldGeneration = registry.Get(session.OldGenerationId);
         var command = Command(session, session.NewGenerationId.ToString());
-        var status = await newGeneration.Control.OpenIngressAsync(command);
+        var status = await newGeneration.Control.OpenIngressAsync(command, cancellationToken: cancellationToken);
         if (status.State != GenerationStatus.Types.State.HoldingIngress
             || !status.ReadyForIngress || status.DispatchAllowed)
             throw new InvalidOperationException("New generation is not ready for Holding ingress.");
         registry.SetIngress(session.NewGenerationId, holding: true);
-        await registry.WaitForSubmissionsAsync(session.OldGenerationId);
-        command.GenerationId = session.OldGenerationId.ToString();
-        await oldGeneration.Control.CloseIngressAsync(command);
+        // Đánh dấu cutover trước mọi wait/RPC tiếp theo để rollback luôn withdraw Holding requests.
         session.BeginIngressCutover();
+        await WaitForSubmissionsAsync(session, session.OldGenerationId, cancellationToken);
+        command.GenerationId = session.OldGenerationId.ToString();
+        await oldGeneration.Control.CloseIngressAsync(command, cancellationToken: cancellationToken);
     }
 
     /// <summary>Seal old rồi commit dispatch lease cho new và retire old.</summary>
-    public Task ActivateAsync() => RunSerializedAsync(ActivateCoreAsync);
+    public async Task ActivateAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await RunSerializedAsync(() => ActivateCoreAsync(cancellationToken), cancellationToken);
+        }
+        catch (Grpc.Core.RpcException ex) when (cancellationToken.IsCancellationRequested
+            && ex.StatusCode == Grpc.Core.StatusCode.Cancelled)
+        {
+            throw new OperationCanceledException("Handoff activation was canceled before commit.", ex, cancellationToken);
+        }
+    }
 
-    private async Task ActivateCoreAsync()
+    private async Task ActivateCoreAsync(CancellationToken cancellationToken)
     {
         var session = RequireSession();
         var oldGeneration = registry.Get(session.OldGenerationId);
         var newGeneration = registry.Get(session.NewGenerationId);
         var command = Command(session, session.OldGenerationId.ToString());
-        var seal = await oldGeneration.Control.TrySealAsync(command);
+        var seal = await oldGeneration.Control.TrySealAsync(command, cancellationToken: cancellationToken);
         if (!seal.Sealed)
             throw new InvalidOperationException("Old generation has not reached quiescence.");
 
+        cancellationToken.ThrowIfCancellationRequested();
         session.BeginActivation(new DrainCertificate(
             Guid.Parse(seal.Certificate.HandoffId), seal.Certificate.HandoffEpoch,
             Guid.Parse(seal.Certificate.GenerationId), seal.Certificate.SealedEpoch,
@@ -85,11 +110,38 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         var newStatus = await newGeneration.Control.GetStatusAsync(new StatusRequest
         {
             GenerationId = session.NewGenerationId.ToString(),
-        });
+        }, cancellationToken: cancellationToken);
         if (newStatus.State != GenerationStatus.Types.State.HoldingIngress
             || !newStatus.ReadyForIngress || newStatus.DispatchAllowed)
             throw new InvalidOperationException("New generation is no longer ready for activation.");
-        await registry.WaitForPublicWritersAsync(session.OldGenerationId);
+        await WaitForPublicWritersAsync(session, session.OldGenerationId, cancellationToken);
+        Acknowledgement datasetDrain;
+        try
+        {
+            datasetDrain = await oldGeneration.Control.DrainDatasetAsync(command,
+                deadline: DateTime.UtcNow.Add(_barrierTimeout), cancellationToken: cancellationToken);
+        }
+        catch (Grpc.Core.RpcException ex) when (cancellationToken.IsCancellationRequested
+            && ex.StatusCode == Grpc.Core.StatusCode.Cancelled)
+        {
+            throw;
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            RequireRecovery("Dataset drain timed out before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+        catch (Grpc.Core.RpcException ex)
+        {
+            RequireRecovery("Dataset drain failed before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+        if (!datasetDrain.Accepted)
+        {
+            RequireRecovery("Dataset writer retained pending records before new generation activation.");
+            throw new InvalidOperationException(session.FailureReason);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         session.CommitActivation();
         journal?.Record(session);
         registry.SetDispatchOwner(session.NewGenerationId);
@@ -226,8 +278,11 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         if (newStatus.State == GenerationStatus.Types.State.HoldingIngress)
         {
+            // Accepted có thể đã tới Owner nhưng chưa được consume xong; chờ submission lease
+            // chuyển exchange sang Pending trước khi Keeper validate/rút toàn bộ batch.
+            await WaitForSubmissionsAsync(session, session.NewGenerationId);
             var command = Command(session, session.NewGenerationId.ToString());
-            var withdrawn = await newGeneration.Control.WithdrawPendingAsync(command);
+            var withdrawn = await WithdrawPendingAsync(session, newGeneration, command);
             var rollback = new HandoffRollbackService(registry.Exchanges);
             rollback.Rollback(session, withdrawn.Requests);
         }
@@ -237,9 +292,15 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
             session.CompleteRollback();
         }
         if (session.State == HandoffLifecycleState.RecoveryRequired)
+        {
+            journal?.Record(session);
             throw new InvalidOperationException(session.FailureReason);
+        }
         _abortedCleanup = RetireAbortedAsync(session, newGeneration, newStatus.State);
     }
+
+    /// <summary>Chờ public writers đã detach khỏi candidate trước khi process registry được retire.</summary>
+    internal Task WaitForAbortedCleanupAsync() => _abortedCleanup ?? Task.CompletedTask;
 
     private async Task RetireAbortedAsync(HandoffSession session, GenerationClient newGeneration,
         GenerationStatus.Types.State? newState)
@@ -251,7 +312,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         try
         {
-            await registry.WaitForPublicWritersAsync(session.NewGenerationId);
+            await WaitForPublicWritersAsync(session, session.NewGenerationId);
             var command = Command(session, session.NewGenerationId.ToString());
             await newGeneration.Control.ShutdownAsync(command);
         }
@@ -259,9 +320,63 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         {
             Console.Error.WriteLine($"Aborted generation cleanup failed: {ex.Status.Detail}");
         }
-        finally
+        // Timeout từ barrier phải propagate và giữ candidate cho recovery; chỉ retire sau detach
+        // hoặc sau Shutdown RPC đã được xử lý theo nhánh cleanup hiện có.
+        registry.Retire(session.NewGenerationId);
+    }
+
+    private async Task WaitForSubmissionsAsync(HandoffSession session, Guid generationId,
+        CancellationToken cancellationToken = default)
+    {
+        try
         {
-            registry.Retire(session.NewGenerationId);
+            using var deadline = new CancellationTokenSource(_barrierTimeout);
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+            await registry.WaitForSubmissionsAsync(generationId, operation.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            RequireRecovery("Owner submission barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+    }
+
+    private async Task WaitForPublicWritersAsync(HandoffSession session, Guid generationId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var deadline = new CancellationTokenSource(_barrierTimeout);
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+            await registry.WaitForPublicWritersAsync(generationId, operation.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            RequireRecovery("Public writer detach barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
+        }
+    }
+
+    private async Task<WithdrawPendingResponse> WithdrawPendingAsync(HandoffSession session,
+        GenerationClient newGeneration, HandoffCommand command)
+    {
+        try
+        {
+            return await newGeneration.Control.WithdrawPendingAsync(command,
+                deadline: DateTime.UtcNow.Add(_barrierTimeout));
+        }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+        {
+            RequireRecovery("Keeper withdrawal barrier timed out; recovery is required.");
+            throw new InvalidOperationException(session.FailureReason, ex);
         }
     }
 
@@ -296,6 +411,13 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         return new HandoffObservabilitySnapshot(session.HandoffId, session.HandoffEpoch,
             session.State, registry.Current.Id, oldStatus, newStatus, session.FailureReason);
+    }
+
+    private async Task RunSerializedAsync(Func<Task> action, CancellationToken cancellationToken)
+    {
+        await _handoffGate.WaitAsync(cancellationToken);
+        try { await action(); }
+        finally { _handoffGate.Release(); }
     }
 
     private async Task RunSerializedAsync(Func<Task> action)

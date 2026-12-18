@@ -127,6 +127,12 @@ public sealed class ModelSelector(IExecutionList executions) : IModelSelector
                 return await executions.CanEnterAsync(leaf.Candidate.Provider.Id, ct)
                     ? executions.GetInFlight(leaf.Candidate.Provider.Id)
                     : null;
+            case ComboUnit { Mode: ComboMode.Fallback } fallback:
+                // FB chỉ được chọn qua child đầu: eligibility/min phải đi cùng đường đó,
+                // không được vay capacity từ child sau mà SelectInNodeAsync không bao giờ chọn.
+                return fallback.Children.Count == 0
+                    ? null
+                    : await MinInFlightOfEligibleAsync(fallback.Children[0], ct);
             case ComboUnit unit:
                 int? min = null;
                 foreach (var child in unit.Children)

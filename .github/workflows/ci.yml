@@ -21,6 +21,7 @@ env:
   DOTNET_VERSION: '10.0.x'
   PROJECT_PATH: router-balancing/router-balancing.csproj
   TEST_PROJECT: router balancing test/router balancing test.csproj
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   build-and-test:

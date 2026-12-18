@@ -16,6 +16,7 @@ public sealed class ClientKeyAuthCache : IDisposable
     private readonly IClientKeyService _keys;
     private readonly object _gate = new();
     private ClientKeyAuthInfo[]? _snapshot;
+    private long _generation;
     private bool _dirty = true;
     private bool _disposed;
 
@@ -28,11 +29,13 @@ public sealed class ClientKeyAuthCache : IDisposable
 
     public ClientKeyAuthInfo[] GetEnabled()
     {
+        long generation;
         lock (_gate)
         {
             if (_snapshot is not null && !_dirty) return _snapshot;
-            // Clear TRƯỚC khi đọc DB: KeysChanged bắn trong lúc đọc sẽ set lại _dirty,
-            // để lock2 phân biệt "invalidate đến sau query" với trạng thái dirty cũ.
+            // Capture generation cùng lúc clear dirty: refresh chỉ được commit nếu không có
+            // invalidation mới sau query, kể cả khi một refresh khác đã clear dirty trước.
+            generation = _generation;
             _dirty = false;
         }
 
@@ -58,11 +61,12 @@ public sealed class ClientKeyAuthCache : IDisposable
 
         lock (_gate)
         {
-            // _dirty=true → có KeysChanged trong lúc đọc → fresh thiếu thay đổi, không ghi đè;
-            // _snapshot null (lần load đầu) vẫn nhận fresh để không trả null, _dirty giữ cho lần gọi sau.
-            if (!_dirty || _snapshot is null)
+            // Chỉ generation mới nhất được ghi snapshot: refresh cũ không thể ghi đè bản mới
+            // chỉ vì refresh mới đã clear _dirty. Nếu chưa có snapshot, trả fresh cho caller
+            // nhưng giữ dirty để lần gọi sau đọc lại thay vì đánh dấu bản cũ là clean.
+            if (!_dirty && generation == _generation)
                 _snapshot = fresh;
-            return _snapshot!;
+            return _snapshot ?? fresh;
         }
     }
 
@@ -73,7 +77,11 @@ public sealed class ClientKeyAuthCache : IDisposable
 
     private void SetDirty()
     {
-        lock (_gate) { _dirty = true; }
+        lock (_gate)
+        {
+            _generation++;
+            _dirty = true;
+        }
     }
 
     public void Dispose()

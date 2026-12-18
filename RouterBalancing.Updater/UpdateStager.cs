@@ -64,7 +64,12 @@ internal static class UpdateStager
         if (Directory.Exists(final) || File.Exists(final))
         {
             if (packagePath is not null && Directory.Exists(final) && SignedManifestMatches(packagePath, final))
+            {
+                // bundle.json khớp chỉ chứng minh signed metadata; executable/DLL trên disk vẫn phải
+                // được revalidate trước khi retry coi existing generation là staged thành công.
+                GenerationPackageValidator.Validate(final, releaseId, "win-x64");
                 return final;
+            }
             throw new InvalidDataException("Generation release already exists and is immutable.");
         }
         GenerationPackageValidator.Validate(staging, releaseId, "win-x64");
@@ -91,16 +96,25 @@ internal static class UpdateStager
         }
     }
 
-    /// <summary>Thư mục staging chung dưới %TEMP% — dọn sạch bản cũ trước khi trích.</summary>
-    internal static string ExtractToStaging(string zipPath)
-    {
-        var staging = Path.Combine(Path.GetTempPath(), "RouterBalancing_Update", "staging");
-        if (Directory.Exists(staging))
-            Directory.Delete(staging, recursive: true);
-        Directory.CreateDirectory(staging);
+    /// <summary>Trích vào unique staging directory để hai updater/test runs không xóa hoặc ghi đè lẫn nhau.</summary>
+    internal static string ExtractToStaging(string zipPath) => ExtractToStaging(zipPath,
+        Path.Combine(Path.GetTempPath(), "RouterBalancing_Update"));
 
-        ZipFile.ExtractToDirectory(zipPath, staging, overwriteFiles: true);
-        return staging;
+    internal static string ExtractToStaging(string zipPath, string stagingParent)
+    {
+        var staging = Path.Combine(Path.GetFullPath(stagingParent),
+            "staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            ZipFile.ExtractToDirectory(zipPath, staging, overwriteFiles: true);
+            return staging;
+        }
+        catch
+        {
+            Directory.Delete(staging, recursive: true);
+            throw;
+        }
     }
 
     /// <summary>

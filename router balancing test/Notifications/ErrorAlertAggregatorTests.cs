@@ -3,6 +3,7 @@ using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Notifications;
 using RouterBalancing.Core.Stats;
 using System.Collections.Concurrent;
+using System.Reflection;
 using router_balancing_test.Engine;
 
 namespace router_balancing_test.Notifications;
@@ -301,6 +302,27 @@ public class ErrorAlertAggregatorTests
         Assert.Equal(1, f.Aggregator.Flush());
         var alert = Assert.Single(f.Alerts);
         Assert.Equal(1000, alert.Count);
+    }
+
+    [Fact]
+    public void Observe_LargeBurst_BoundsBufferButCountsEveryEntry()
+    {
+        using var f = new Fixture();
+        for (var i = 0; i < 5000; i++)
+        {
+            f.Aggregator.Observe(Entry(LogSeverity.Error, LogCategory.App, $"error-{i}"));
+        }
+
+        var entries = (List<LogEntry>)typeof(ErrorAlertAggregator)
+            .GetField("_entries", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(f.Aggregator)!;
+        Assert.True(entries.Count <= 1024, $"Buffer retained {entries.Count} entries.");
+
+        f.Advance(ErrorAlertAggregator.AggregationWindowSec);
+        Assert.Equal(1, f.Aggregator.Flush());
+        var alert = Assert.Single(f.Alerts);
+        Assert.Equal(5000, alert.Count);
+        Assert.Equal("5000|30|error-4999", alert.Message);
     }
 
     [Fact]

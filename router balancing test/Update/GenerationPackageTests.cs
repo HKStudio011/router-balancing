@@ -28,6 +28,48 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void Validator_UnlistedFile_ReportsRelativePath()
+    {
+        var staging = CreateGeneration("release-a");
+        File.WriteAllText(Path.Combine(staging, "unlisted-file.txt"), "unexpected");
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            GenerationPackageValidator.Validate(staging, "release-a", "win-x64"));
+
+        Assert.Contains("unlisted-file.txt", error.Message);
+    }
+
+    [Fact]
+    public void Validator_OperatorBackupConfig_IsPersistentData()
+    {
+        var staging = CreateGeneration("release-a");
+        Directory.CreateDirectory(Path.Combine(staging, "operator-backup"));
+        File.WriteAllText(Path.Combine(staging, "operator-backup", "config.json"), "keep");
+
+        var manifest = GenerationPackageValidator.Validate(staging, "release-a", "win-x64");
+
+        Assert.Equal("release-a", manifest.ReleaseId);
+    }
+
+    [Fact]
+    public void Validator_WebViewRuntimeLayouts_ArePersistentData()
+    {
+        var staging = CreateGeneration("release-a");
+        var artifact = Path.Combine(staging, "App", "router-balancing.exe.WebView2",
+            "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+        Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+        File.WriteAllText(artifact, "cache");
+        var legacyArtifact = Path.Combine(staging, "router-balancing.exe.WebView2",
+            "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma");
+        Directory.CreateDirectory(Path.GetDirectoryName(legacyArtifact)!);
+        File.WriteAllText(legacyArtifact, "legacy-cache");
+
+        var manifest = GenerationPackageValidator.Validate(staging, "release-a", "win-x64");
+
+        Assert.Equal("release-a", manifest.ReleaseId);
+    }
+
+    [Fact]
     public void Extraction_RejectsTraversalAndSymlinkWithoutWritingOutsideStaging()
     {
         Directory.CreateDirectory(_root);
@@ -73,6 +115,22 @@ public sealed class GenerationPackageTests : IDisposable
     }
 
     [Fact]
+    public void ExistingGeneration_WithSameManifestButTamperedPayload_IsRejected()
+    {
+        var source = CreateGeneration("release-a");
+        var zip = Path.Combine(_root, "release.zip");
+        ZipFile.CreateFromDirectory(source, zip);
+        var first = UpdateStager.ExtractToUniqueStaging(zip, Path.Combine(_root, "work"));
+        var second = UpdateStager.ExtractToUniqueStaging(zip, Path.Combine(_root, "work"));
+        var generations = Path.Combine(_root, "Generations");
+        var final = UpdateStager.CommitGeneration(first, generations, "release-a");
+        File.AppendAllText(Path.Combine(final, "App", "router-balancing.exe"), "tampered");
+
+        Assert.Throws<InvalidDataException>(() =>
+            UpdateStager.CommitGeneration(second, generations, "release-a", zip));
+    }
+
+    [Fact]
     public void OwnerInspector_RevalidatesSignatureHashAndFinalPath()
     {
         using var key = new TestSigningKey();
@@ -97,6 +155,25 @@ public sealed class GenerationPackageTests : IDisposable
             "release-a", zip, signature, key.PublicKeyBase64));
         Assert.Throws<InvalidDataException>(() => GenerationPackageValidator.ValidateSignature(
             zip, signature, key.PublicKeyBase64));
+    }
+
+    [Fact]
+    public void OwnerInspector_AcceptsVerifiedCandidateOutsideImmutableLayout()
+    {
+        using var key = new TestSigningKey();
+        var source = CreateGeneration("release-a");
+        var staging = Path.Combine(_root, "staging", "package-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.GetDirectoryName(staging)!);
+        Directory.Move(source, staging);
+        var zip = Path.Combine(_root, "candidate.zip");
+        ZipFile.CreateFromDirectory(staging, zip);
+        var signature = zip + ".sig";
+        File.WriteAllText(signature, key.SignToBase64(File.ReadAllBytes(zip)));
+
+        var manifest = GenerationPackageInspector.ValidateCandidate(staging, "release-a", zip, signature,
+            key.PublicKeyBase64);
+
+        Assert.Equal("release-a", manifest.ReleaseId);
     }
 
     [Fact]

@@ -34,6 +34,8 @@ namespace router_balancing
     {
         public static MauiApp CreateMauiApp()
         {
+            // WebView cache là runtime state; ghi trong payload sẽ làm manifest/hash validation thất bại.
+            WebViewRuntimeEnvironment.Configure(StoragePathProvider.GetRuntimeDirectory());
             // Instance thứ 2 thoát luôn — trước khi tạo bất kỳ service nào.
             // Environment.Exit an toàn ở đây vì CreateMauiApp chạy trước khi window được tạo.
             if (!SingleInstanceGuard.TryAcquire())

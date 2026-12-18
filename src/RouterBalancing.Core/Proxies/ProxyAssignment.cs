@@ -10,4 +10,7 @@ public sealed record ProxyAssignment
     public bool IsProvider { get; init; }
     public ProxyMode? Mode { get; init; }
     public IReadOnlyList<long> ProxyIds { get; init; } = [];
+
+    /// <summary>Account đang override tập provider; true + tập rỗng nghĩa là direct.</summary>
+    public bool ProxyOverrideEnabled { get; init; }
 }

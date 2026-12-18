@@ -152,15 +152,18 @@ internal sealed class GatedUpstream : IUpstreamClient
     private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SharedUpstreamObservation? _observation;
     private readonly string _generation;
+    private readonly bool _validChatResponse;
     internal int Calls;
     internal Task Entered => _entered.Task;
     internal Task Cancelled => _cancelled.Task;
     internal void Release() => _release.TrySetResult();
 
-    internal GatedUpstream(SharedUpstreamObservation? observation = null, string generation = "")
+    internal GatedUpstream(SharedUpstreamObservation? observation = null, string generation = "",
+        bool validChatResponse = false)
     {
         _observation = observation;
         _generation = generation;
+        _validChatResponse = validChatResponse;
     }
 
     public async Task<HttpResponseMessage> PostAsync(Provider provider, string apiKey, string path,
@@ -172,9 +175,14 @@ internal sealed class GatedUpstream : IUpstreamClient
         try
         {
             await _release.Task.WaitAsync(ct);
+            var payload = _validChatResponse
+                ? "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+                  "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                  "data: [DONE]\n\n"
+                : "data: {\"x\":1}\n\ndata: [DONE]\n\n";
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("data: {\"x\":1}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
+                Content = new StringContent(payload, Encoding.UTF8, "text/event-stream"),
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

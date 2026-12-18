@@ -135,7 +135,8 @@ public static class FreeModelDetector
 
     /// <summary>
     /// reasoning_options → danh sách (spec §5): "toggle" thành literal "toggle" (công tắc think),
-    /// values của option "effort" đầu tiên; cả hai vắng → null. Toggle luôn đứng đầu list.
+    /// values của option "effort" đầu tiên; field vắng/chỉ option lạ → null, mảng rỗng →
+    /// phát biểu không có effort. Toggle luôn đứng đầu list.
     /// </summary>
     private static IReadOnlyList<string>? ThinkEffortsOf(JsonElement item)
     {
@@ -160,17 +161,22 @@ public static class FreeModelDetector
             else if (!effortSeen && string.Equals(type, "effort", StringComparison.OrdinalIgnoreCase))
             {
                 effortSeen = true;
-                if (option.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Array)
+                if (!option.TryGetProperty("values", out var values)
+                    || values.ValueKind != JsonValueKind.Array)
+                    return null;
+                foreach (var value in values.EnumerateArray())
                 {
-                    foreach (var value in values.EnumerateArray())
-                    {
-                        if (value.ValueKind == JsonValueKind.String) efforts.Add(value.GetString()!);
-                    }
+                    // values sai kiểu/non-string là unknown, không phải empty snapshot;
+                    // chỉ values=[] thật sự mới được xóa effort cũ của cùng Catalog source.
+                    if (value.ValueKind != JsonValueKind.String) return null;
+                    efforts.Add(value.GetString()!);
                 }
             }
         }
 
-        if (!hasToggle && efforts.Count == 0) return null;
+        // Option lạ không đủ cơ sở để xóa effort đã biết; array rỗng hoặc effort.values rỗng
+        // vẫn là full snapshot rõ ràng và phải trả list rỗng thay vì null.
+        if (!hasToggle && !effortSeen && options.GetArrayLength() > 0) return null;
 
         var result = new List<string>(efforts.Count + (hasToggle ? 1 : 0));
         if (hasToggle) result.Add("toggle");

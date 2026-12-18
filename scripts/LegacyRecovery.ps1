@@ -6,11 +6,17 @@ param(
     } else {
         Join-Path $env:APPDATA "router-balancing"
     }),
+    [string]$RuntimeDirectory = $(if ($env:ROUTER_BALANCING_RUNTIME_DIRECTORY) {
+        $env:ROUTER_BALANCING_RUNTIME_DIRECTORY
+    } else {
+        $StateDirectory
+    }),
     [switch]$NoLaunch
 )
 
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Path $StateDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $RuntimeDirectory -Force | Out-Null
 $outcomePath = Join-Path $StateDirectory "legacy-recovery-result.json"
 
 function Write-RecoveryOutcome([string]$State, [string]$ErrorMessage, [Nullable[int]]$LegacyProcessId) {
@@ -101,19 +107,25 @@ try {
         if ($actual -ne $file.Hash) { throw "Restored legacy hash mismatch: $($file.Path)" }
     }
 
-    Move-GenerationalStateToQuarantine -RuntimeStateDirectory $StateDirectory
+    Move-GenerationalStateToQuarantine -RuntimeStateDirectory $RuntimeDirectory
     $legacyProcessId = $null
     $outcomeState = "FilesRestored"
     if (-not $NoLaunch) {
+        [int]$readinessSeconds = 60
+        if ($env:ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS) {
+            [void][int]::TryParse($env:ROUTER_BALANCING_READINESS_TIMEOUT_SECONDS, [ref]$readinessSeconds)
+        }
+        $readinessTimeout = [TimeSpan]::FromSeconds($readinessSeconds)
         $startInfo = [Diagnostics.ProcessStartInfo]::new()
         $startInfo.FileName = Join-Path $root "router-balancing.exe"
         $startInfo.WorkingDirectory = $root
         $startInfo.UseShellExecute = $false
         $startInfo.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = [IO.Path]::GetFullPath($StateDirectory)
+        $startInfo.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = [IO.Path]::GetFullPath($RuntimeDirectory)
         $legacyProcess = [Diagnostics.Process]::Start($startInfo)
         if ($null -eq $legacyProcess) { throw "Legacy App could not be started." }
         $legacyProcessId = $legacyProcess.Id
-        Wait-LegacyReadiness -Process $legacyProcess -Timeout ([TimeSpan]::FromSeconds(60))
+        Wait-LegacyReadiness -Process $legacyProcess -Timeout $readinessTimeout
         $outcomeState = "RolledBack"
     }
     Write-RecoveryOutcome -State $outcomeState -ErrorMessage $null -LegacyProcessId $legacyProcessId

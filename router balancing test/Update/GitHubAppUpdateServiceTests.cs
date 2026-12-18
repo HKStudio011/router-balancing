@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using RouterBalancing.Core.Update;
 
 namespace router_balancing_test.Update;
@@ -32,6 +33,9 @@ public class GitHubAppUpdateServiceTests
 
     private static ReleaseInfo Release(string tag, params ReleaseAsset[] assets) =>
         new(tag, $"https://github.com/HKStudio011/router-balancing/releases/tag/{tag}", null, [.. assets]);
+
+    private static ReleaseAsset Asset(string name) =>
+        new(name, $"https://github.com/HKStudio011/router-balancing/releases/download/{name.Split("-win")[0]}/{name}");
 
     [Fact]
     public async Task CheckForUpdatesAsync_ReturnsRelease_WhenSuccess()
@@ -67,6 +71,95 @@ public class GitHubAppUpdateServiceTests
         var service = ServiceWith(new JsonHandler("<html>gateway timeout</html>"));
 
         Assert.Null(await service.CheckForUpdatesAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_ReturnsCurrentReleaseWithZipAndSignature()
+    {
+        var current = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"),
+            Asset("router-balancing-v1.12.4-win.zip.sig"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(current));
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        var release = await service.CheckPreviousReleaseAsync();
+
+        Assert.NotNull(release);
+        Assert.Equal("v1.12.4", release.TagName);
+        Assert.Equal(2, handler.AssetRequests.Count);
+        Assert.All(handler.AssetRequests, request => Assert.Equal(HttpMethod.Head, request.Method));
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_MissingSignature_ReturnsNullInsteadOfFallingBack()
+    {
+        var previous = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(previous));
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_CurrentTagMissing_ReturnsNull()
+    {
+        var handler = new PreviousReleaseHandler("{}", releaseMissing: true);
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
+    }
+
+    [Fact]
+    public async Task CheckPreviousReleaseAsync_AssetUnavailable_ReturnsNull()
+    {
+        var previous = Release("v1.12.4", Asset("router-balancing-v1.12.4-win.zip"),
+            Asset("router-balancing-v1.12.4-win.zip.sig"));
+        var handler = new PreviousReleaseHandler(JsonSerializer.Serialize(previous),
+            failSignature: true);
+        var service = ServiceWith(handler, "1.12.4.0");
+
+        Assert.Null(await service.CheckPreviousReleaseAsync());
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_CallerCancelsHeaders_Throws()
+    {
+        var handler = new BlockingHeaderHandler();
+        var service = ServiceWith(handler);
+        using var cancellation = new CancellationTokenSource();
+        var check = service.CheckForUpdatesAsync(cancellation.Token);
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => check.WaitAsync(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            handler.Allow.TrySetResult();
+            try { await check; } catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_CallerCancelsBodyRead_Throws()
+    {
+        var content = new BlockingContent();
+        var service = ServiceWith(new StaticContentHandler(content));
+        using var cancellation = new CancellationTokenSource();
+        var check = service.CheckForUpdatesAsync(cancellation.Token);
+        await content.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => check.WaitAsync(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            content.Allow.TrySetResult();
+            try { await check; } catch (OperationCanceledException) { }
+        }
     }
 
     [Fact]
@@ -118,8 +211,7 @@ public class GitHubAppUpdateServiceTests
             Assert.NotNull(service.DownloadedSignaturePath);
             Assert.True(File.Exists(service.DownloadedSignaturePath));
             Assert.Equal(signatureBase64, await File.ReadAllTextAsync(service.DownloadedSignaturePath));
-            Assert.NotEmpty(progress.Reports);
-            Assert.Equal(100, progress.Reports[^1]);
+            Assert.Equal([33, 66, 100], progress.Reports);
         }
         finally
         {
@@ -207,10 +299,12 @@ public class GitHubAppUpdateServiceTests
         using var http = new HttpClient();
         var service = new GitHubAppUpdateService(http, "1.0.0.0", key.PublicKeyBase64,
             downloadIdleTimeout: TimeSpan.FromMinutes(1));
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var cancellation = new CancellationTokenSource();
 
-        var path = await service.DownloadUpdateAsync(server.Release(), null, cancellation.Token)
-            .WaitAsync(TimeSpan.FromMilliseconds(500));
+        var download = service.DownloadUpdateAsync(server.Release(), null, cancellation.Token);
+        await server.FirstChunkSent.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        var path = await download.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Null(path);
         Assert.Null(service.DownloadedZipPath);
@@ -519,7 +613,36 @@ public class GitHubAppUpdateServiceTests
     }
 
     [Fact]
-    public async Task DownloadUpdateAsync_FailureAfterSuccess_ClearsPathAndDeletesPartialFile()
+    public async Task DownloadUpdateAsync_ConcurrentRuns_UseSeparatePackagePaths()
+    {
+        var payload = "0123456789ABCDEFGHIJ0123456789"u8.ToArray();
+        using var key = new TestSigningKey();
+        var release = SignedRelease(payload, key, out var signatureBase64);
+        var service = ServiceWith(new SignedZipHandler(payload, signatureBase64),
+            publicKeyBase64: key.PublicKeyBase64);
+
+        var paths = await Task.WhenAll(
+            service.DownloadUpdateAsync(release, null),
+            service.DownloadUpdateAsync(release, null));
+
+        try
+        {
+            Assert.NotEqual(paths[0], paths[1]);
+            Assert.All(paths, path => Assert.True(File.Exists(path)));
+        }
+        finally
+        {
+            foreach (var path in paths.Where(path => path is not null)
+                .Select(path => Path.GetDirectoryName(path)!)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadUpdateAsync_FailureAfterSuccess_DoesNotDeletePreviousSuccessfulDownload()
     {
         // 30 bytes / chunk 10: attempt 1 tải trọn zip + sig; attempt 2 ghi zip rồi ném IOException giữa chừng
         var payload = "0123456789ABCDEFGHIJ0123456789"u8.ToArray();
@@ -541,13 +664,14 @@ public class GitHubAppUpdateServiceTests
             // Attempt 2 fail giữa chừng: path không được trỏ tới zip truncated, file rác phải bị xóa
             Assert.Null(secondResult);
             Assert.Null(service.DownloadedZipPath);
-            Assert.False(File.Exists(firstPath));
+            Assert.True(File.Exists(firstPath),
+                "A later failed run must not delete the earlier successful package.");
         }
         finally
         {
-            if (firstPath is not null)
+            if (firstPath is not null && Directory.Exists(Path.GetDirectoryName(firstPath)))
             {
-                File.Delete(firstPath);
+                Directory.Delete(Path.GetDirectoryName(firstPath)!, recursive: true);
             }
             if (service.DownloadedSignaturePath is not null)
             {
@@ -569,6 +693,31 @@ public class GitHubAppUpdateServiceTests
     }
 
     // ===== HTTP doubles (pattern FreeModelSyncServiceTests) =====
+
+    private sealed class PreviousReleaseHandler(string releasesJson, bool releaseMissing = false,
+        bool failSignature = false) : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, string Url)> AssetRequests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var url = request.RequestUri!.ToString();
+            if (url.Contains("/releases/tags/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(releaseMissing
+                    ? HttpStatusCode.NotFound
+                    : HttpStatusCode.OK)
+                {
+                    Content = new StringContent(releasesJson),
+                });
+            }
+            AssetRequests.Add((request.Method, url));
+            var status = failSignature && url.EndsWith(".sig", StringComparison.Ordinal)
+                ? HttpStatusCode.NotFound
+                : HttpStatusCode.OK;
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
 
     private sealed class JsonHandler(string json) : HttpMessageHandler
     {
@@ -731,6 +880,55 @@ public class GitHubAppUpdateServiceTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private sealed class BlockingHeaderHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Allow { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            var blocked = Task.Delay(Timeout.Infinite, cancellationToken);
+            await (await Task.WhenAny(Allow.Task, blocked));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ReleaseJson),
+            };
+        }
+    }
+
+    private sealed class StaticContentHandler(HttpContent content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+    }
+
+    private sealed class BlockingContent : HttpContent
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Allow { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(
+            Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            var blocked = Task.Delay(Timeout.Infinite, cancellationToken);
+            await (await Task.WhenAny(Allow.Task, blocked));
+            await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(ReleaseJson));
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     private sealed class ThrottledDownloadServer : IDisposable
     {
         private readonly byte[] _payload;
@@ -741,6 +939,9 @@ public class GitHubAppUpdateServiceTests
         private readonly HttpListener _listener = new();
         private readonly CancellationTokenSource _shutdown = new();
         private readonly Task _serve;
+        private readonly TaskCompletionSource _firstChunkSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task FirstChunkSent => _firstChunkSent.Task;
 
         public ThrottledDownloadServer(byte[] payload, string signature, int chunkSize, TimeSpan chunkDelay,
             int? stallAfterChunks = null)
@@ -793,6 +994,7 @@ public class GitHubAppUpdateServiceTests
                                 var count = Math.Min(_chunkSize, _payload.Length - offset);
                                 await context.Response.OutputStream.WriteAsync(_payload.AsMemory(offset, count));
                                 await context.Response.OutputStream.FlushAsync();
+                                _firstChunkSent.TrySetResult();
                                 if (_stallAfterChunks == offset / _chunkSize + 1)
                                     await Task.Delay(Timeout.Infinite, _shutdown.Token);
                                 await Task.Delay(_chunkDelay, _shutdown.Token);

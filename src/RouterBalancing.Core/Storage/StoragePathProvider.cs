@@ -11,6 +11,15 @@ public static class StoragePathProvider
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "router-balancing");
 
+    /// <summary>Runtime role/epoch/update state tách khỏi DB/settings; fallback giữ layout cũ.</summary>
+    public static string GetRuntimeDirectory() => ResolveRuntimeDirectory(
+        Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY"), GetDataDirectory());
+
+    internal static string ResolveRuntimeDirectory(string? overrideDirectory, string persistentDirectory) =>
+        overrideDirectory is { Length: > 0 }
+            ? Path.GetFullPath(overrideDirectory)
+            : Path.GetFullPath(persistentDirectory);
+
     /// <summary>Đường dẫn file SQLite: %AppData%/router-balancing/router-balancing.db.</summary>
     public static string GetDatabasePath() =>
         Path.Combine(GetDataDirectory(), "router-balancing.db");

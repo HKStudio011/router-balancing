@@ -1,4 +1,5 @@
 using System.Text.Json;
+using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Logging;
@@ -33,7 +34,23 @@ public sealed class OwnerEventRelay : IDisposable
         {
             try
             {
-                var events = await _owner.WatchEventsAsync(0, ["trace", "log"]);
+                var status = await _owner.GetStatusAsync(_cts.Token);
+                var events = new List<KeeperEvent>();
+                if (status.GenerationIds.Count == 0)
+                {
+                    // Owner cũ chưa có membership: tương thích bằng full snapshot + local
+                    // cursor filter, không bao giờ nâng global watermark làm mất event mới.
+                    events.AddRange(await _owner.WatchEventsAsync(0, ["trace", "log"], generationId: null, _cts.Token));
+                }
+                else
+                {
+                    foreach (var generationId in status.GenerationIds.OrderBy(id => id, StringComparer.Ordinal))
+                    {
+                        var afterEventId = _cursors.GetValueOrDefault(generationId);
+                        events.AddRange(await _owner.WatchEventsAsync(
+                            afterEventId, ["trace", "log"], generationId, _cts.Token));
+                    }
+                }
                 foreach (var item in events.OrderBy(e => e.EventId)
                              .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
                 {
@@ -52,6 +69,14 @@ public sealed class OwnerEventRelay : IDisposable
                             if (log is not null) _log.Notify(log);
                             break;
                     }
+                }
+                if (status.GenerationIds.Count > 0)
+                {
+                    // Membership mới đã được poll xong: generation biến mất khỏi registry
+                    // không thể trả thêm event, nên cursor retired được prune an toàn.
+                    foreach (var retired in _cursors.Keys
+                        .Where(id => !status.GenerationIds.Contains(id, StringComparer.Ordinal)).ToList())
+                        _cursors.Remove(retired);
                 }
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }

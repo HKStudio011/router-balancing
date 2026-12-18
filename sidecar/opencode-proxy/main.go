@@ -35,7 +35,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -114,15 +113,21 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 	proxyURL := r.Header.Get("X-Proxy-Url")
 	transport, err := buildTransport(proxyURL)
 	if err != nil {
-		// 502 để host phân biệt lỗi cấu hình proxy với lỗi upstream thật.
+		if proxyURL != "" {
+			w.Header().Set("X-Proxy-Failure", "connect")
+		}
 		http.Error(w, fmt.Sprintf("bad proxy url: %v", err), http.StatusBadGateway)
 		return
 	}
 
-	// Body đọc tối đa 32MB — chat request có attachments nhỏ, vượt là lỗi client.
-	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	// Đọc cap+1 để phân biệt đúng 32MiB với body vượt cap; không forward prefix hỏng.
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20+1))
 	if err != nil {
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(body) > 32<<20 {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -202,6 +207,9 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 		if prepared.title != nil {
 			writeSynthesizedTitle(w, prepared.title)
 			return
+		}
+		if proxyURL != "" {
+			w.Header().Set("X-Proxy-Failure", "connect")
 		}
 		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
 		return
@@ -415,6 +423,9 @@ func buildTransport(proxyURL string) (*http.Transport, error) {
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2: true,
+		// Transport vốn được tạo theo request nên keep-alive chỉ giữ idle socket/goroutine
+		// sau completion; không có reuse để giữ lại.
+		DisableKeepAlives: true,
 	}
 	if proxyURL == "" {
 		return transport, nil
@@ -431,13 +442,18 @@ func buildTransport(proxyURL string) (*http.Transport, error) {
 			password, _ := u.User.Password()
 			auth = &proxy.Auth{User: u.User.Username(), Password: password}
 		}
-		dialer, err := proxy.SOCKS5("tcp", u.Host, auth, proxy.Direct)
+		// Base dialer có connect timeout và ContextDialer để cả TCP connect lẫn
+		// SOCKS handshake dừng khi downstream disconnect/cancel.
+		baseDialer := &net.Dialer{Timeout: 15 * time.Second}
+		dialer, err := proxy.SOCKS5("tcp", u.Host, auth, baseDialer)
 		if err != nil {
 			return nil, err
 		}
-		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialer.Dial(network, addr)
+		contextDialer, ok := dialer.(proxy.ContextDialer)
+		if !ok {
+			return nil, fmt.Errorf("SOCKS5 dialer does not support context cancellation")
 		}
+		transport.DialContext = contextDialer.DialContext
 	case "http", "https":
 		transport.Proxy = http.ProxyURL(u)
 	default:

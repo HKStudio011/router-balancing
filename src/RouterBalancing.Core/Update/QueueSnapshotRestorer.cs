@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Server;
 
 namespace RouterBalancing.Core.Update;
 
@@ -105,6 +106,8 @@ public sealed class QueueSnapshotRestorer(IRequestQueue queue, IApiMonitorStore 
         ctx.Response.Body = Stream.Null;
         ctx.RequestAborted = CancellationToken.None;
         ctx.Response.StatusCode = 200;
+        ctx.Items[ClientKeyItems.RequestId] = item.Id;
+        if (item.ClientKeyId is { } clientKeyId) ctx.Items[ClientKeyItems.Id] = clientKeyId;
         var body = Convert.FromBase64String(item.BodyBase64);
         var request = new ProxyRequest(item.Id, priority, item.Model, body, ctx, endpoint);
 
@@ -134,7 +137,7 @@ public sealed class QueueSnapshotRestorer(IRequestQueue queue, IApiMonitorStore 
         monitor.StartRequest(item.Id, item.Model, body);
         trace.Publish(new TraceEvent(item.Id, TraceStage.Received, item.Model,
             null, null, null, null, null, DateTimeOffset.Now,
-            Priority: request.Priority, Endpoint: item.Endpoint));
+            Priority: request.Priority, Endpoint: item.Endpoint, ClientKeyId: item.ClientKeyId));
     }
 
     /// <summary>

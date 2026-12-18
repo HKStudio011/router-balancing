@@ -132,6 +132,9 @@ public sealed partial class OpenCodeSidecarService : IOpenCodeSidecarService
             if (_killOnCloseJob is not null && !_killOnCloseJob.Assign(process))
             {
                 _logger.LogWarning("Could not assign OpenCode sidecar to kill-on-close job object");
+                TryKill(process);
+                process.Dispose();
+                return false;
             }
 
             string? baseUrl;

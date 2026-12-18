@@ -345,6 +345,48 @@ public class ProxyRequestHandlerTests
     }
 
     [Fact]
+    public async Task ForwardAsync_WhenErrorBodyExceedsCap_ReturnsBoundedErrorAndCancelsUpstream()
+    {
+        var provider = SeedProvider();
+        var upstream = new StubUpstream(() => Upstream(400, new string('x', 128 * 1024)));
+        var sut = Create(upstream);
+        var ctx = Ctx();
+
+        var outcome = await sut.ForwardAsync(ctx, provider, ModelOf(provider), Body(ValidJson),
+            AccountIdOf(provider), ProxyProtocols.Chat, TestContext.Current.CancellationToken);
+
+        var passthrough = Assert.IsType<DispatchOutcome.Passthrough>(outcome);
+        Assert.Equal(400, passthrough.Status);
+        Assert.True(passthrough.Body.Length < 1024,
+            $"Error body must be bounded instead of buffered verbatim: {passthrough.Body.Length} bytes.");
+        var body = Encoding.UTF8.GetString(passthrough.Body);
+        Assert.Contains("exceeded", body, StringComparison.OrdinalIgnoreCase);
+        Assert.True(upstream.LastCt.IsCancellationRequested,
+            "Upstream must be cancelled after the bounded reader detects excess bytes.");
+    }
+
+    [Fact(Timeout = 8000)]
+    public async Task ForwardAsync_WhenErrorBodyIdles_ReturnsFatalProviderAndCancelsUpstream()
+    {
+        var provider = SeedProvider();
+        var upstream = new StubUpstream(() => new HttpResponseMessage((HttpStatusCode)429)
+        {
+            Content = new BlockingSseContent(deliverFirstChunk: false),
+        });
+        var sut = Create(upstream, settings: new StubSettings { UpstreamIdleTimeoutSec = 1 });
+        var ctx = Ctx();
+
+        var outcome = await sut.ForwardAsync(ctx, provider, ModelOf(provider), Body(ValidJson),
+            AccountIdOf(provider), ProxyProtocols.Chat, TestContext.Current.CancellationToken);
+
+        var fatal = Assert.IsType<DispatchOutcome.Fatal>(outcome);
+        Assert.Equal(FailoverLevel.Provider, fatal.Level);
+        Assert.Null(fatal.Status);
+        Assert.True(upstream.LastCt.IsCancellationRequested,
+            "Idle watchdog must cancel the upstream before returning provider-fatal.");
+    }
+
+    [Fact]
     public async Task ForwardAsync_WhenUpstream400_ReturnsPassthroughWithoutWritingResponse()
     {
         var log = new CapturingLog();

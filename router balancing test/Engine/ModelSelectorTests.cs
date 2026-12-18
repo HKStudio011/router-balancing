@@ -240,6 +240,31 @@ public class ModelSelectorTests : IDisposable
     }
 
     [Fact]
+    public async Task TrySelect_TreeRoundRobin_FallbackEligibilityFollowsFirstChild()
+    {
+        var full = SeedProvider("full", maxConcurrent: 1);
+        var fallbackFree = SeedProvider("fallback-free");
+        var roundRobinFree = SeedProvider("round-robin-free", maxConcurrent: 1);
+        await OccupyAsync(full, 1);
+        var sut = CreateSut();
+        var root = new ComboUnit("root", ComboMode.RoundRobin,
+        [
+            new ComboUnit("fallback", ComboMode.Fallback,
+            [
+                new CandidateLeaf(Candidate(full)),
+                new CandidateLeaf(Candidate(fallbackFree)),
+            ]),
+            new CandidateLeaf(Candidate(roundRobinFree)),
+        ]);
+        var selection = new SelectionSuccess(
+            [Candidate(full), Candidate(fallbackFree), Candidate(roundRobinFree)],
+            ComboMode.RoundRobin, "root", root);
+
+        Assert.Equal(roundRobinFree, (await sut.TrySelectAsync(selection, default))!.Provider.Id);
+        Assert.Equal(roundRobinFree, (await sut.TrySelectAsync(selection, default))!.Provider.Id);
+    }
+
+    [Fact]
     public async Task TrySelect_TreeRoundRobin_TwoUnits_CursorRotatesAcrossUnits()
     {
         // ghost: chỉ có trong flat Candidates — flat RR quay có ghost → 2/2 split FAIL nếu chưa tree-aware

@@ -79,6 +79,25 @@ namespace RouterBalancing.Core.Storage.Migrations
                     b.ToTable("ClientKeys");
                 });
 
+            modelBuilder.Entity("RouterBalancing.Core.Domain.ClientKeyRateWindow", b =>
+                {
+                    b.Property<long>("ClientKeyId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Requests")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Tokens")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("WindowStartedAtTicks")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ClientKeyId");
+
+                    b.ToTable("ClientKeyRateWindows");
+                });
+
             modelBuilder.Entity("RouterBalancing.Core.Domain.Combo", b =>
                 {
                     b.Property<long>("Id")
@@ -563,6 +582,17 @@ namespace RouterBalancing.Core.Storage.Migrations
                     b.HasIndex("SubjectKind", "Date");
 
                     b.ToTable("UsageDaily");
+                });
+
+            modelBuilder.Entity("RouterBalancing.Core.Domain.ClientKeyRateWindow", b =>
+                {
+                    b.HasOne("RouterBalancing.Core.Domain.ClientKey", "ClientKey")
+                        .WithMany()
+                        .HasForeignKey("ClientKeyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ClientKey");
                 });
 
             modelBuilder.Entity("RouterBalancing.Core.Domain.ComboItem", b =>

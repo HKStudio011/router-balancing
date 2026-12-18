@@ -17,7 +17,8 @@ public class OpenCodeCatalogParserTests
         Assert.False(big.SupportsVision);            // attachment:false = biết chắc false (khác null = chưa rõ)
         Assert.True(big.SupportsTools);
         Assert.True(big.SupportsThink);
-        Assert.Null(big.ThinkEfforts);               // reasoning_options rỗng
+        Assert.NotNull(big.ThinkEfforts);            // reasoning_options rỗng = phát biểu không có effort
+        Assert.Empty(big.ThinkEfforts);
         Assert.Equal(new[] { "text" }, big.InputModalities);
         Assert.Equal(new[] { "text" }, big.OutputModalities);
         Assert.Equal(200000, big.ContextWindow);
@@ -27,6 +28,28 @@ public class OpenCodeCatalogParserTests
         Assert.True(deepseek.SupportsVision);
         Assert.Equal(new[] { "low", "high", "max" }, deepseek.ThinkEfforts);
         Assert.Equal(new[] { "text", "image" }, deepseek.InputModalities);
+    }
+
+    [Fact]
+    public void ParseOpenCodeCatalog_MissingReasoningOptions_ReturnsNullEfforts()
+    {
+        var model = Assert.Single(FreeModelDetector.ParseOpenCodeCatalog(
+            """{"opencode":{"models":{"missing":{"cost":{"input":0,"output":0}}}}}"""));
+
+        Assert.Null(model.ThinkEfforts);
+    }
+
+    [Theory]
+    [InlineData("""[{"type":"effort"}]""")]
+    [InlineData("""[{"type":"effort","values":"high"}]""")]
+    [InlineData("""[{"type":"effort","values":[1]}]""")]
+    public void ParseOpenCodeCatalog_InvalidEffortValues_ReturnsNullEfforts(string reasoningOptions)
+    {
+        const string prefix = """{"opencode":{"models":{"m":{"cost":{"input":0,"output":0},"reasoning_options":""";
+        var model = Assert.Single(FreeModelDetector.ParseOpenCodeCatalog(
+            prefix + reasoningOptions + "}}}}"));
+
+        Assert.Null(model.ThinkEfforts);
     }
 
     [Fact]

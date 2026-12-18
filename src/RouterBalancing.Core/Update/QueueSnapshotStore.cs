@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RouterBalancing.Core.Engine;
+using RouterBalancing.Core.Server;
 
 namespace RouterBalancing.Core.Update;
 
@@ -30,6 +31,7 @@ public sealed record QueueSnapshot(
 /// <c>HttpContext.Items</c>; restorer tái tạo pipe tương ứng cho item này.
 /// </param>
 /// <param name="EnqueuedAt">Thời điểm vào queue — giữ để thứ tự/priority aging không mất sau restart.</param>
+/// <param name="ClientKeyId">ID client key đã auth (không phải secret); null cho snapshot v1/request mở.</param>
 public sealed record QueueSnapshotItem(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("priority")] int Priority,
@@ -37,7 +39,8 @@ public sealed record QueueSnapshotItem(
     [property: JsonPropertyName("body_base64")] string BodyBase64,
     [property: JsonPropertyName("endpoint")] string Endpoint,
     [property: JsonPropertyName("is_stream")] bool IsStream,
-    [property: JsonPropertyName("enqueued_at")] DateTimeOffset EnqueuedAt);
+    [property: JsonPropertyName("enqueued_at")] DateTimeOffset EnqueuedAt,
+    [property: JsonPropertyName("client_key_id")] long? ClientKeyId = null);
 
 /// <summary>
 /// Ghi/đọc snapshot hàng đợi ra file JSON — cầu nối để request chưa dispatch sống sót
@@ -46,8 +49,8 @@ public sealed record QueueSnapshotItem(
 /// </summary>
 public static class QueueSnapshotStore
 {
-    /// <summary>Phiên bản schema hiện hành — file khác phiên bản bị ném <see cref="NotSupportedException"/> để restorer tự xoá.</summary>
-    public const int CurrentVersion = 1;
+    /// <summary>Schema v2 có client-key ID; v1 vẫn được đọc, các version khác bị ném <see cref="NotSupportedException"/>.</summary>
+    public const int CurrentVersion = 2;
 
     // WriteIndented: snapshot do người dùng/nhà phát hiện đọc tay khi debug, không cần tối ưu kích thước
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
@@ -73,7 +76,8 @@ public static class QueueSnapshotStore
                 Convert.ToBase64String(request.Body),
                 request.Endpoint.ToString().ToLowerInvariant(),
                 request.Context.Items.ContainsKey(SsePipeItems.Key),
-                request.EnqueuedAt));
+                request.EnqueuedAt,
+                ClientKeyItems.IdOf(request.Context)));
         }
 
         var snapshot = new QueueSnapshot(CurrentVersion, DateTimeOffset.UtcNow, items);
@@ -105,7 +109,7 @@ public static class QueueSnapshotStore
             throw new JsonException($"Snapshot rỗng tại {path}");
         }
 
-        if (snapshot.Version != CurrentVersion)
+        if (snapshot.Version is not (1 or CurrentVersion))
         {
             throw new NotSupportedException(
                 $"Snapshot phiên bản {snapshot.Version} không khớp phiên bản hiện tại {CurrentVersion}.");

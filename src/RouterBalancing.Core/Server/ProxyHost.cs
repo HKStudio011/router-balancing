@@ -32,6 +32,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
     private readonly IDatasetSink _dataset;
     private readonly DrainGate _drain;
     private readonly IProviderQuotaGate _quotaGate;
+    private readonly string _snapshotPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WebApplication? _app;
     private bool _disposed;
@@ -45,7 +46,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
     public ProxyHost(IAppSettingsService settings, ILogService log, IDbContextFactory<RouterBalancingDbContext> db,
         ISecretProtector protector, IClientKeyService clientKeys, IProxyPool pool, ITraceFeed trace,
         IApiMonitorStore monitor, IDatasetSink dataset, IRequestJournalWriter journalWriter, DrainGate drainGate,
-        IProviderQuotaGate quotaGate)
+        IProviderQuotaGate quotaGate, string? snapshotPath = null)
     {
         _settings = settings;
         _log = log;
@@ -58,6 +59,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
         _dataset = dataset;
         _drain = drainGate;
         _quotaGate = quotaGate;
+        _snapshotPath = snapshotPath ?? StoragePathProvider.GetQueueSnapshotPath();
         // eager-create singleton (mirror ITraceFeed) — writer tự subscribe feed trong ctor,
         // không endpoint nào inject IRequestJournalWriter nên resolve tại đây
         _ = journalWriter;
@@ -117,7 +119,7 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
             // nên không tranh Take; RestoreAsync tự xoá file đã thấy (spec §8). Lỗi đọc file
             // đã được nuốt trong restorer — chỉ lỗi hiếm (đĩa đầy…) mới nổ ra ngoài.
             await app.Services.GetRequiredService<QueueSnapshotRestorer>()
-                .RestoreAsync(StoragePathProvider.GetQueueSnapshotPath(), cancellationToken);
+                .RestoreAsync(_snapshotPath, cancellationToken);
 
             // StartAsync có thể thất bại thật (port bị đánh cắp giữa FindAvailable và
             // Listen, hoặc ct hủy) — nếu không dispose thì service provider/socket rò rỉ
@@ -192,82 +194,67 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
         await StartAsync(cancellationToken);
     }
 
-    public IReadOnlyList<QueuedTraceItem> QueuedSnapshot()
-    {
-        // Capture local: StopAsync dispose + set null song song — đọc field 2 lần
-        // có thể vướng instance vừa bị dispose
-        var app = _app;
-        if (app is null)
-            return [];
-        return app.Services.GetRequiredService<IRequestQueue>().Snapshot()
-            .Select(r => new QueuedTraceItem(r.Id, r.Model))
-            .ToList();
-    }
+    public IReadOnlyList<QueuedTraceItem> QueuedSnapshot() => ReadAppState(
+        app => app.Services.GetRequiredService<IRequestQueue>().Snapshot()
+            .Select(r => new QueuedTraceItem(r.Id, r.Model)).ToList(),
+        []);
 
-    public RequestCancelResult CancelRequest(string id)
-    {
-        // Queue chỉ sống trong container DI của proxy — MAUI không có đường HTTP tới
-        // cancel endpoint, bridge qua app.Services đúng pattern QueuedSnapshot (spec §5.1).
-        // Capture local như QueuedSnapshot: StopAsync dispose + set null song song.
-        var app = _app;
-        if (app is null)
-            return RequestCancelResult.NotRunning;
-        return app.Services.GetRequiredService<IRequestCancelService>().Cancel(id);
-    }
+    public RequestCancelResult CancelRequest(string id) => ReadAppState(
+        app => app.Services.GetRequiredService<IRequestCancelService>().Cancel(id),
+        RequestCancelResult.NotRunning);
 
-    public QueuedRequestInfo? TryGetQueued(string id)
-    {
-        // Capture local như CancelRequest: StopAsync dispose + set null song song.
-        var app = _app;
-        if (app is null)
-            return null;
-        return app.Services.GetRequiredService<IRequestQueue>().Snapshot()
+    public QueuedRequestInfo? TryGetQueued(string id) => ReadAppState(
+        app => app.Services.GetRequiredService<IRequestQueue>().Snapshot()
             .Where(r => r.Id == id)
             .Select(r => new QueuedRequestInfo(r.Id, r.Model, r.Priority))
-            .FirstOrDefault();
-    }
+            .FirstOrDefault(),
+        null);
 
-    public RequestPriorityResult SetRequestPriority(string id, RequestPriority priority)
-    {
-        // Bridge qua app.Services đúng pattern CancelRequest — nguồn sự thật
-        // IRequestPriorityService (cùng IRequestQueue.SetPriority với HTTP-less UI path).
-        var app = _app;
-        if (app is null)
-            return RequestPriorityResult.NotRunning;
-        return app.Services.GetRequiredService<IRequestPriorityService>().SetPriority(id, priority);
-    }
+    public RequestPriorityResult SetRequestPriority(string id, RequestPriority priority) => ReadAppState(
+        app => app.Services.GetRequiredService<IRequestPriorityService>().SetPriority(id, priority),
+        RequestPriorityResult.NotRunning);
 
-    public int GetTotalInFlight()
+    public int GetTotalInFlight() => ReadAppState(
+        app => app.Services.GetRequiredService<IExecutionList>().TotalInFlight, 0);
+
+    private T ReadAppState<T>(Func<WebApplication, T> read, T fallback)
     {
-        // Capture local như QueuedSnapshot: StopAsync dispose + set null song song.
-        var app = _app;
-        if (app is null)
-            return 0;
-        return app.Services.GetRequiredService<IExecutionList>().TotalInFlight;
+        _gate.Wait();
+        try
+        {
+            var app = _app;
+            return app is null ? fallback : read(app);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<bool> TryWriteQueueSnapshotAsync()
     {
-        // Bridge qua app.Services đúng pattern QueuedSnapshot — queue chỉ sống trong
-        // container DI của proxy, coordinator MAUI không có đường đọc trực tiếp.
-        // Coordinator chỉ gọi khi IsRunning (spec §9.2); nhánh null dưới đây là chống
-        // race StopAsync giữa check IsRunning và gọi — coi như ghi fail, update abort an toàn.
-        var app = _app;
-        if (app is null)
-            return false;
+        await _gate.WaitAsync();
         try
         {
-            var queue = app.Services.GetRequiredService<IRequestQueue>();
-            await QueueSnapshotStore.SaveAsync(queue.Snapshot(),
-                StoragePathProvider.GetQueueSnapshotPath());
-            return true;
+            var app = _app;
+            if (app is null) return false;
+            try
+            {
+                var queue = app.Services.GetRequiredService<IRequestQueue>();
+                await QueueSnapshotStore.SaveAsync(queue.Snapshot(), _snapshotPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // Coordinator xử lý tiếp được (bỏ qua snapshot) — không được để lỗi ghi file
+                // nổ ra ngoài làm đứt chuỗi update; Warn kèm exception để điều tra được nguyên nhân
+                _log.Warn($"Không ghi được queue snapshot: {ex.Message}");
+                return false;
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            // Coordinator xử lý tiếp được (bỏ qua snapshot) — không được để lỗi ghi file
-            // nổ ra ngoài làm đứt chuỗi update; Warn kèm exception để điều tra được nguyên nhân
-            _log.Warn($"Không ghi được queue snapshot: {ex.Message}");
-            return false;
+            _gate.Release();
         }
     }
 

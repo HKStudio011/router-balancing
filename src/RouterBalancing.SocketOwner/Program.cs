@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using RouterBalancing.SocketOwner.Generations;
 using RouterBalancing.SocketOwner.Handoff;
 using RouterBalancing.SocketOwner.PublicHttp;
+using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Core.Logging;
 
 if (!OperatingSystem.IsWindows())
 {
@@ -30,26 +32,45 @@ try
         ? value : throw new ArgumentException($"Missing {name} argument.");
     var generationDirectory = Path.GetFullPath(Required("--generation-dir"));
     StartupTrace("ArgumentsParsed");
-    var releaseId = Path.GetFileName(generationDirectory);
-    var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
-        ?? throw new InvalidOperationException("Generation directory has no parent.");
-    GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
-        Required("--package"), Required("--signature"));
+    var currentPayload = values.TryGetValue("--current-payload", out var currentValue)
+        && bool.Parse(currentValue);
+    var releaseId = currentPayload
+        ? GenerationPackageInspector.ValidateCurrentPayload(generationDirectory).ReleaseId
+        : Path.GetFileName(generationDirectory);
+    if (!currentPayload)
+    {
+        var generationsRoot = Directory.GetParent(generationDirectory)?.FullName
+            ?? throw new InvalidOperationException("Generation directory has no parent.");
+        GenerationPackageInspector.ValidateTrusted(generationDirectory, generationsRoot, releaseId,
+            Required("--package"), Required("--signature"));
+    }
     StartupTrace("PackageValidated");
     var port = values.TryGetValue("--port", out var configuredPort)
         ? int.Parse(configuredPort) : 5280;
     using var registry = new GenerationClientRegistry();
     using var processes = new GenerationProcessRegistry();
     var generationId = Guid.NewGuid();
-    var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
-        initializeStorage: true, releaseId: releaseId);
-    StartupTrace("KeeperStarting");
-    initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
-    StartupTrace("KeeperStarted");
-    processes.Register(initialKeeper);
-    await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
-        launch.ReleaseId, launch.ProcessStartedUtcTicks);
-    StartupTrace("KeeperRegistered");
+    if (values.TryGetValue("--attach-keeper", out var attachValue) && bool.Parse(attachValue))
+    {
+        StartupTrace("KeeperAttaching");
+        var reconnect = await GenerationReconnect.ReadAsync(Console.OpenStandardInput());
+        generationId = reconnect.GenerationId;
+        await registry.RegisterAsync(generationId, reconnect.PipeName, reconnect.Capability,
+            reconnect.ReleaseId, reconnect.ProcessStartedUtcTicks);
+        StartupTrace("KeeperAttached");
+    }
+    else
+    {
+        var launch = GenerationProcessSupervisor.CreateLaunch(generationId, generationDirectory,
+            initializeStorage: true, releaseId: releaseId);
+        StartupTrace("KeeperStarting");
+        initialKeeper = await GenerationProcessSupervisor.StartAsync(launch);
+        StartupTrace("KeeperStarted");
+        processes.Register(initialKeeper);
+        await registry.RegisterAsync(generationId, launch.PipeName, launch.Capability,
+            launch.ReleaseId, launch.ProcessStartedUtcTicks);
+        StartupTrace("KeeperRegistered");
+    }
     var coordinator = new GenerationHandoffCoordinator(registry,
         new HandoffJournal(Path.Combine(RuntimeDataDirectory(), "handoff-journal.json")));
     await coordinator.RecoverAsync();
@@ -80,7 +101,8 @@ try
     builder.Services.AddSingleton(control);
     builder.Services.AddSingleton<OwnerControlGrpcService>();
     builder.Services.AddSingleton<GenerationUpdateService>(sp => new GenerationUpdateService(
-        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>(), port));
+        registry, coordinator, processes, sp.GetRequiredService<IHostApplicationLifetime>(), port,
+        progress: GenerationUpdateService.CreateRuntimeProgress()));
     builder.Logging.ClearProviders();
     var app = builder.Build();
     PublicRequestEndpoints.Map(app, registry);
@@ -93,17 +115,17 @@ try
 }
 catch (Exception ex)
 {
-    StartupTrace("Failure=" + ex.Message);
+    StartupTrace("Failure=" + SensitiveDataRedactor.Redact(ex.Message));
     if (initialKeeper is not null)
     {
         try { await initialKeeper.StopIfIdentityMatchesAsync(); }
         catch (Exception cleanupException)
         {
-            Console.Error.WriteLine($"Initial Keeper cleanup failed: {cleanupException.Message}");
+            Console.Error.WriteLine($"Initial Keeper cleanup failed: {SensitiveDataRedactor.Redact(cleanupException.Message)}");
             return 3;
         }
     }
-    Console.Error.WriteLine($"Socket Owner startup failed: {ex.Message}");
+    Console.Error.WriteLine($"Socket Owner startup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
     return 1;
 }
 
@@ -122,9 +144,11 @@ static void StartupTrace(string stage)
 }
 
 static string RuntimeDataDirectory() =>
-    Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
-        ? Path.GetFullPath(overrideDirectory)
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+    Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime
+        ? Path.GetFullPath(runtime)
+        : Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } data
+            ? Path.GetFullPath(data)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
 
 static Dictionary<string, string> ParseArguments(string[] args)
 {

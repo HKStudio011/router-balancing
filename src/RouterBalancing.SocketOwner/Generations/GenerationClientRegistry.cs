@@ -1,3 +1,4 @@
+using Grpc.Core;
 using Grpc.Net.Client;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.SocketOwner.Handoff;
@@ -8,14 +9,19 @@ namespace RouterBalancing.SocketOwner.Generations;
 /// <summary>Một generation đang được Owner dùng để phục vụ public requests.</summary>
 public sealed class GenerationClient : IDisposable
 {
-    internal GenerationClient(Guid id, GrpcChannel channel, string? releaseId = null)
+    internal GenerationClient(Guid id, GrpcChannel channel, string? releaseId = null,
+        GenerationBootstrap? reconnect = null)
     {
         Id = id;
         ReleaseId = releaseId ?? "current";
+        Reconnect = reconnect;
         Channel = channel;
         Requests = new KeeperRequestService.KeeperRequestServiceClient(channel);
         Control = new KeeperControlService.KeeperControlServiceClient(channel);
     }
+
+    /// <summary>Reconnect metadata chỉ giữ trong memory cho Owner update, không ghi log/disk.</summary>
+    internal GenerationBootstrap? Reconnect { get; }
 
     /// <summary>Runtime generation identity.</summary>
     public Guid Id { get; }
@@ -50,6 +56,7 @@ public sealed class GenerationClientRegistry : IDisposable
     private GenerationClient? _ingress;
     private long _admissionOrder;
     private bool _disposed;
+    private bool _paused;
     private readonly PublicHttp.PublicBodyBufferGate _bodyBufferGate = new();
 
     /// <summary>Tạo registry với pipe hiện tại và giới hạn Holding hữu hạn.</summary>
@@ -129,12 +136,26 @@ public sealed class GenerationClientRegistry : IDisposable
     /// <summary>Reserve pre-admission buffer budget trước khi đọc public body.</summary>
     public PublicHttp.PublicBodyBufferGate.Lease? BeginBodyBuffering() => _bodyBufferGate.TryAcquire();
 
+    /// <summary>Chặn admission mới trong planned Owner update, giữ requests hiện có drain.</summary>
+    public void PauseIngress()
+    {
+        lock (_sync) _paused = true;
+    }
+
+    /// <summary>Mở lại admission khi update bị hủy trước khi Owner process dừng.</summary>
+    public void ResumeIngress()
+    {
+        lock (_sync) _paused = false;
+    }
+
     /// <summary>Chọn generation, reserve Holding capacity và cấp admission order như một operation.</summary>
     public GenerationAdmission Admit(long bodyBytes)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_sync)
         {
+            if (_paused) throw new RpcException(new Status(StatusCode.Unavailable,
+                "Owner update is draining new admissions."));
             var generation = _ingress ?? Current;
             _holdingCapacities.TryGetValue(generation.Id, out var capacity);
             capacity?.TryAcquire(bodyBytes);
@@ -156,17 +177,17 @@ public sealed class GenerationClientRegistry : IDisposable
     }
 
     /// <summary>Chờ mọi pre-fence validation/submission quyết định xong trước Close/Withdraw.</summary>
-    public async Task WaitForSubmissionsAsync(Guid generationId)
+    public async Task WaitForSubmissionsAsync(Guid generationId, CancellationToken cancellationToken = default)
     {
         while (Count(_submissionCounts, generationId) > 0)
-            await Task.Delay(10);
+            await Task.Delay(10, cancellationToken);
     }
 
     /// <summary>Chờ public response writers của old kết thúc trước activation/retire.</summary>
-    public async Task WaitForPublicWritersAsync(Guid generationId)
+    public async Task WaitForPublicWritersAsync(Guid generationId, CancellationToken cancellationToken = default)
     {
         while (Count(_publicWriterCounts, generationId) > 0)
-            await Task.Delay(10);
+            await Task.Delay(10, cancellationToken);
     }
 
     private int Count(Dictionary<Guid, int> counters, Guid generationId)
@@ -223,7 +244,9 @@ public sealed class GenerationClientRegistry : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var channel = KeeperChannelFactory.Create(pipeName, capability,
             capability is null ? null : generationId);
-        var candidate = new GenerationClient(generationId, channel, releaseId);
+        var candidate = new GenerationClient(generationId, channel, releaseId,
+            new GenerationBootstrap(pipeName, generationId, capability ?? string.Empty,
+                processStartedUtcTicks ?? DateTime.UtcNow.Ticks, ReleaseId: releaseId ?? "current"));
         bool standalone;
         lock (_sync) standalone = _current is null;
         try

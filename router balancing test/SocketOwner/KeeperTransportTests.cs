@@ -57,6 +57,27 @@ public sealed class KeeperTransportTests
         Assert.Equal(StatusCode.Cancelled, error.StatusCode);
     }
 
+    [Theory]
+    [InlineData(5 * 1024 * 1024)]
+    [InlineData(RequestEnvelopeValidator.MaxBodyBytes)]
+    public async Task Transport_PublicBodyWithinLimit_IsAccepted(int bodyBytes)
+    {
+        var pipe = Guid.NewGuid().ToString("N");
+        var state = new ProbeRequestService.State();
+        await using var app = KeeperGrpcHost.Build(pipe, services => services.AddSingleton(state),
+            app => app.MapGrpcService<ProbeRequestService>(), detailedErrors: true);
+        await app.StartAsync();
+        using var channel = KeeperChannelFactory.Create(pipe);
+        var client = new KeeperRequestService.KeeperRequestServiceClient(channel);
+        var request = Envelope($"large-{bodyBytes}");
+        request.Body = ByteString.CopyFrom(new byte[bodyBytes]);
+        using var call = client.Execute(request);
+
+        Assert.True(await call.ResponseStream.MoveNext());
+        Assert.Equal(ResponseFrame.PayloadOneofCase.Accepted, call.ResponseStream.Current.PayloadCase);
+        Assert.Equal($"large-{bodyBytes}", Assert.Single(state.Accepted));
+    }
+
     [Fact]
     public async Task Transport_AllowsMoreThan100OutstandingRequests()
     {

@@ -1,4 +1,11 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.Contracts.Owner.V1;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.Handoff;
 
 namespace RouterBalancing.SocketOwner.Generations;
@@ -9,17 +16,142 @@ public sealed class GenerationUpdateService(
     GenerationHandoffCoordinator coordinator,
     GenerationProcessRegistry processes,
     Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
-    int publicPort = 5280)
+    int publicPort = 5280,
+    string? currentPayloadRoot = null,
+    TimeSpan? handoffTimeout = null,
+    UpdateProgressReporter? progress = null)
 {
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
+    };
     private readonly SemaphoreSlim _prepareGate = new(1, 1);
+    private readonly UpdateProgressReporter _progress = progress ??
+        (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime
+            ? new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"))
+            : new UpdateProgressReporter());
     private Task _completion = Task.CompletedTask;
     private readonly int _publicPort = publicPort;
+    private readonly string _currentPayloadRoot = currentPayloadRoot ?? ResolveCurrentPayloadRoot();
+    private readonly TimeSpan _handoffTimeout = handoffTimeout ?? TimeSpan.FromMinutes(2);
+    private readonly object _handoffSync = new();
+    private CancellationTokenSource? _handoffCancellation;
 
     /// <summary>Handoff hiện tại, dùng cho status và acceptance tests.</summary>
     public Task Completion => _completion;
 
+    /// <summary>Chờ handoff kết thúc và fail closed nếu terminal state không phải Committed.</summary>
+    public async Task WaitForCommittedHandoffAsync(CancellationToken cancellationToken = default)
+    {
+        await Completion.WaitAsync(cancellationToken);
+        if (coordinator.Current?.State is not HandoffLifecycleState.Committed)
+            throw new InvalidOperationException("Keeper handoff did not reach committed readiness.");
+        _progress.Report("Readiness", new { component = "Keeper" });
+    }
+
+    /// <summary>Yêu cầu controlled rollback trước activation; committed handoff không bị hủy ngược.</summary>
+    public Task<Acknowledgement> CancelHandoffAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_handoffSync)
+        {
+            var handoff = coordinator.Current;
+            if (_handoffCancellation is null || handoff is null || handoff.ActivationCommittedAt is not null
+                || handoff.State is HandoffLifecycleState.Committed or HandoffLifecycleState.Aborted
+                or HandoffLifecycleState.RollingBack or HandoffLifecycleState.RecoveryRequired
+                or HandoffLifecycleState.Faulted)
+            {
+                return Task.FromResult(new Acknowledgement { Accepted = false });
+            }
+            _handoffCancellation.Cancel();
+            return Task.FromResult(new Acknowledgement { Accepted = true });
+        }
+    }
+
+    /// <summary>Ghi launch record stable-root chỉ sau khi final bundle khớp signed candidate.</summary>
+    public Task FinalizeCombinedLaunchAsync(PrepareHandoffRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        GenerationPackageInspector.ValidateCurrentPayload(_currentPayloadRoot);
+        var stableHash = HashFile(Path.Combine(_currentPayloadRoot, "bundle.json"));
+        var candidateHash = HashFile(Path.Combine(request.FinalDirectory, "bundle.json"));
+        if (!stableHash.Equals(candidateHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Stable combined payload does not match the signed candidate bundle.");
+        return PersistLaunchAsync(request, _currentPayloadRoot, currentPayload: true);
+    }
+
+    /// <summary>Validate Keeper-only manifest rồi dùng full Owner-controlled handoff hiện có.</summary>
+    public Task PrepareKeeperOnlyAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken = default) =>
+        PrepareKeeperCoreAsync(manifest, request, cancellationToken, combined: false);
+
+    /// <summary>Chạy Keeper đầu trong combined plan; App/Owner changed được để các stage sau xử lý.</summary>
+    public Task PrepareCombinedKeeperAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken = default) =>
+        PrepareKeeperCoreAsync(manifest, request, cancellationToken, combined: true);
+
+    private async Task PrepareKeeperCoreAsync(ComponentUpdateManifest manifest, PrepareHandoffRequest request,
+        CancellationToken cancellationToken, bool combined)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(request);
+        var actions = ComponentUpdatePlanner.Build(manifest).Actions;
+        if ((!combined && (actions.Count != 1 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
+                || actions[0].Component != ComponentKind.Keeper))
+            || (combined && (actions.Count < 2 || actions[0].Kind != ComponentUpdateActionKind.KeeperHandoff
+                || actions[0].Component != ComponentKind.Keeper)))
+        {
+            throw new InvalidDataException(combined
+                ? "Only Keeper as the first action of a combined plan is accepted."
+                : "Only a Keeper-only plan is accepted.");
+        }
+        if (request.ReleaseId != manifest.ReleaseId)
+            throw new InvalidDataException("Handoff release does not match the component manifest.");
+        foreach (var kind in Enum.GetValues<ComponentKind>())
+        {
+            if (manifest.Components.Count(component => component.Kind == kind) != 1)
+                throw new InvalidDataException("Every component must have exactly one manifest entry.");
+        }
+        ValidateDiskManifest(request.FinalDirectory, manifest);
+        var bundle = GenerationBundleManifestLoader.LoadAndValidate(
+            request.FinalDirectory, request.ReleaseId, "win-x64");
+        var current = GenerationBundleManifestLoader.LoadAndValidate(
+            _currentPayloadRoot, ReadReleaseId(_currentPayloadRoot), "win-x64");
+        foreach (var component in manifest.Components)
+        {
+            var prefix = ComponentPrefix(component.Kind);
+            var bundleFiles = bundle.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            if (!SameFiles(component.Files, bundleFiles))
+                throw new InvalidDataException($"Component files do not match the bundle: {component.Kind}.");
+            if (!component.Changed)
+            {
+                if (component.Files.Count == 0)
+                    throw new InvalidDataException($"Unchanged component has no evidence: {component.Kind}.");
+                var currentFiles = current.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                if (!SameFiles(component.Files, currentFiles))
+                    throw new InvalidDataException($"Unchanged component file set differs from current payload: {component.Kind}.");
+                foreach (var file in component.Files)
+                {
+                    var currentPath = GenerationBundleManifestLoader.SafePayloadPath(_currentPayloadRoot, file.Path);
+                    if (!File.Exists(currentPath) || !HashFile(currentPath).Equals(file.Sha256,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException($"Unchanged component differs from current payload: {component.Kind}.");
+                    }
+                }
+            }
+        }
+        _progress.Report("ComponentUpdate", new { component = "Keeper" });
+        await PrepareCoreAsync(request, cancellationToken, persistLaunch: !combined);
+    }
+
     /// <summary>Revalidate, launch new Keeper rồi bắt đầu handoff; updater không activate trực tiếp.</summary>
-    public async Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default)
+    public Task PrepareAsync(PrepareHandoffRequest request, CancellationToken cancellationToken = default) =>
+        PrepareCoreAsync(request, cancellationToken, persistLaunch: true);
+
+    private async Task PrepareCoreAsync(PrepareHandoffRequest request, CancellationToken cancellationToken,
+        bool persistLaunch)
     {
         await _prepareGate.WaitAsync(cancellationToken);
         try
@@ -30,8 +162,12 @@ public sealed class GenerationUpdateService(
             var launchRequest = request.Clone();
         var generationsRoot = Directory.GetParent(Path.GetFullPath(request.FinalDirectory))?.FullName
             ?? throw new InvalidOperationException("Generation directory has no parent.");
-        GenerationPackageInspector.ValidateTrusted(launchRequest.FinalDirectory, generationsRoot, launchRequest.ReleaseId,
-            launchRequest.PackagePath, launchRequest.SignaturePath);
+        if (File.Exists(Path.Combine(launchRequest.FinalDirectory, "component-manifest.json")))
+            GenerationPackageInspector.ValidateTrustedCandidate(launchRequest.FinalDirectory, launchRequest.ReleaseId,
+                launchRequest.PackagePath, launchRequest.SignaturePath);
+        else
+            GenerationPackageInspector.ValidateTrusted(launchRequest.FinalDirectory, generationsRoot,
+                launchRequest.ReleaseId, launchRequest.PackagePath, launchRequest.SignaturePath);
         var oldId = registry.Current.Id;
         var newId = Guid.NewGuid();
         var launch = GenerationProcessSupervisor.CreateLaunch(newId, launchRequest.FinalDirectory,
@@ -42,7 +178,9 @@ public sealed class GenerationUpdateService(
             processes.Register(process);
             await coordinator.PrepareAsync(oldId, newId, launch.PipeName, launch.Capability,
                 launch.ReleaseId, launch.ProcessStartedUtcTicks);
-            coordinator.CommitFinalizer = () => PersistCommittedLaunchAsync(launchRequest);
+            coordinator.CommitFinalizer = persistLaunch
+                ? () => PersistCommittedLaunchAsync(launchRequest)
+                : () => Task.CompletedTask;
         }
         catch
         {
@@ -52,8 +190,18 @@ public sealed class GenerationUpdateService(
         // Updater chỉ là caller prepare; disconnect/exit của nó không được hủy handoff.
         var handoff = coordinator.Current
             ?? throw new InvalidOperationException("Handoff session was not initialized.");
-        _completion = RunHandoffAsync(oldId, newId, handoff, launchRequest, CancellationToken.None);
-        _ = _completion.ContinueWith(_ => _prepareGate.Release());
+        var handoffCancellation = new CancellationTokenSource();
+        lock (_handoffSync) _handoffCancellation = handoffCancellation;
+        _completion = RunHandoffAsync(oldId, newId, handoff, launchRequest, handoffCancellation.Token);
+        _ = _completion.ContinueWith(_ =>
+        {
+            lock (_handoffSync)
+            {
+                if (ReferenceEquals(_handoffCancellation, handoffCancellation)) _handoffCancellation = null;
+            }
+            handoffCancellation.Dispose();
+            _prepareGate.Release();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         await Task.CompletedTask;
         }
         catch
@@ -63,16 +211,108 @@ public sealed class GenerationUpdateService(
         }
     }
 
-    private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest)
+    private static string ResolveCurrentPayloadRoot()
     {
-        var stateDirectory = Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } overrideDirectory
-            ? Path.GetFullPath(overrideDirectory)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "router-balancing");
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        return directory.Name.Equals("Owner", StringComparison.OrdinalIgnoreCase) && directory.Parent is not null
+            ? directory.Parent.FullName
+            : directory.FullName;
+    }
+
+    private static string ReadReleaseId(string root)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "bundle.json")));
+        return (document.RootElement.TryGetProperty("releaseId", out var camel)
+                ? camel.GetString()
+                : document.RootElement.GetProperty("ReleaseId").GetString())
+            ?? throw new InvalidDataException("Current bundle has no release identity.");
+    }
+
+    private static string ComponentPrefix(ComponentKind kind) => kind switch
+    {
+        ComponentKind.App => "App/",
+        ComponentKind.Owner => "Owner/",
+        ComponentKind.Keeper => "Keeper/",
+        _ => throw new InvalidDataException("Unknown component kind."),
+    };
+
+    private static string HashFile(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private static bool SameFiles(IEnumerable<ComponentFile> expected,
+        IEnumerable<GenerationBundleFile> actual)
+    {
+        var expectedArray = expected.ToArray();
+        var actualArray = actual.ToArray();
+        if (expectedArray.Length != actualArray.Length
+            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
+            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
+            return false;
+        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
+            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool SameFiles(IEnumerable<ComponentFile> expected,
+        IEnumerable<ComponentFile> actual)
+    {
+        var expectedArray = expected.ToArray();
+        var actualArray = actual.ToArray();
+        if (expectedArray.Length != actualArray.Length
+            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
+            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
+            return false;
+        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
+            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void ValidateDiskManifest(string candidateDirectory, ComponentUpdateManifest planned)
+    {
+        ComponentUpdateManifest? disk;
+        try
+        {
+            disk = JsonSerializer.Deserialize<ComponentUpdateManifest>(File.ReadAllText(
+                Path.Combine(candidateDirectory, "component-manifest.json")), ManifestJsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("Candidate component manifest is invalid.", ex);
+        }
+        if (disk is null || disk.ReleaseId != planned.ReleaseId
+            || disk.ProtocolMajor != planned.ProtocolMajor
+            || disk.ProtocolMinorMinimum != planned.ProtocolMinorMinimum
+            || disk.ProtocolMinorMaximum != planned.ProtocolMinorMaximum
+            || disk.Components.Count != planned.Components.Count)
+        {
+            throw new InvalidDataException("Candidate component manifest does not match the plan.");
+        }
+        foreach (var expected in planned.Components)
+        {
+            var matching = disk.Components.Where(component => component.Kind == expected.Kind).ToArray();
+            if (matching.Length != 1) throw new InvalidDataException("Candidate component identities are invalid.");
+            var actual = matching[0];
+            if (actual.Changed != expected.Changed || actual.Version != expected.Version
+                || !SameFiles(expected.Files, actual.Files))
+            {
+                throw new InvalidDataException("Candidate component manifest does not match the plan.");
+            }
+        }
+    }
+
+    private Task PersistCommittedLaunchAsync(PrepareHandoffRequest launchRequest) =>
+        PersistLaunchAsync(launchRequest, launchRequest.FinalDirectory, currentPayload: false);
+
+    private Task PersistLaunchAsync(PrepareHandoffRequest launchRequest, string generationDirectory,
+        bool currentPayload)
+    {
+        var stateDirectory = ResolveRuntimeStateDirectory();
         Directory.CreateDirectory(stateDirectory);
         var record = new
         {
-            ownerExecutablePath = Path.Combine(launchRequest.FinalDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
-            generationDirectory = launchRequest.FinalDirectory,
+            ownerExecutablePath = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory,
+            currentPayload,
             packagePath = launchRequest.PackagePath,
             signaturePath = launchRequest.SignaturePath,
             publicKeyBase64 = RouterBalancing.Contracts.Generations.GenerationTrustedReleaseKey.PublicKeyBase64,
@@ -86,46 +326,93 @@ public sealed class GenerationUpdateService(
         return Task.CompletedTask;
     }
 
+    internal static UpdateProgressReporter CreateRuntimeProgress() =>
+        new(Path.Combine(ResolveRuntimeStateDirectory(), "update-progress.jsonl"));
+
+    private static string ResolveRuntimeStateDirectory()
+    {
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_RUNTIME_DIRECTORY") is { Length: > 0 } runtime)
+            return Path.GetFullPath(runtime);
+        if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } data)
+            return Path.GetFullPath(data);
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "router-balancing");
+    }
+
     /// <summary>Retire registered generations rồi stop Owner host theo explicit operator action.</summary>
     public async Task StopListenerAsync()
     {
-        await processes.RetireAllAsync();
+        await processes.RetireAllAsync(TimeSpan.FromSeconds(30));
         if (lifetime is not null) _ = Task.Run(lifetime.StopApplication);
+    }
+
+    /// <summary>Snapshot Aborted chỉ được đọc sau writer detach và candidate retirement.</summary>
+    public async Task WaitForRollbackCleanupIfAbortedAsync(Guid handoffId, Guid generationId,
+        CancellationToken cancellationToken = default)
+    {
+        if (coordinator.Current?.HandoffId == handoffId)
+            await coordinator.WaitForAbortedCleanupAsync().WaitAsync(cancellationToken);
+        // Prepare handoff mới đã chờ cleanup coordinator cũ; chỉ retire đúng identity từ snapshot.
+        await processes.RetireAsync(generationId).WaitAsync(cancellationToken);
+    }
+
+    /// <summary>Chờ withdrawn detach khỏi public streams rồi mới dừng đúng candidate process.</summary>
+    public async Task RetireAbortedAsync(Guid generationId)
+    {
+        await coordinator.WaitForAbortedCleanupAsync();
+        await processes.RetireAsync(generationId);
     }
 
     private async Task RunHandoffAsync(Guid oldId, Guid newId, HandoffSession handoff,
         PrepareHandoffRequest launchRequest,
         CancellationToken cancellationToken)
     {
+        using var deadline = new CancellationTokenSource(_handoffTimeout);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            await coordinator.CutoverAsync();
+            _progress.Report("Drain", new { component = "Keeper" });
+            await coordinator.CutoverAsync(operation.Token);
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                operation.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    await coordinator.ActivateAsync();
+                    await coordinator.ActivateAsync(operation.Token);
                     break;
                 }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("quiescence", StringComparison.Ordinal))
                 {
-                    await Task.Delay(50, cancellationToken);
+                    await Task.Delay(50, operation.Token);
                 }
             }
             if (handoff.State != HandoffLifecycleState.Committed)
                 throw new InvalidOperationException("Handoff did not reach a committed state.");
-            await processes.RetireAsync(oldId);
+            await processes.RetireAsync(oldId, TimeSpan.FromSeconds(30));
         }
         catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
+            List<Exception> rollbackFailures = [];
+            _progress.Report("Rollback", new { component = "Keeper" });
             try { await coordinator.RollbackAsync(); }
             catch (Exception rollbackError)
             {
+                rollbackFailures.Add(rollbackError);
                 Console.Error.WriteLine($"Handoff rollback failed: {rollbackError.Message}");
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Controlled rollback failed; recovery is required.");
             }
-            await processes.RetireAsync(newId);
+            try { await RetireAbortedAsync(newId); }
+            catch (Exception cleanupError)
+            {
+                rollbackFailures.Add(cleanupError);
+                if (coordinator.Current?.State != HandoffLifecycleState.RecoveryRequired)
+                    coordinator.RequireRecovery("Candidate cleanup could not be confirmed; recovery is required.");
+            }
+            if (rollbackFailures.Count > 0)
+                throw new InvalidOperationException("Handoff rollback failed; recovery is required.",
+                    new AggregateException(rollbackFailures));
         }
         catch (Exception ex)
         {

@@ -59,6 +59,28 @@ public class CooldownTrackerTests
     }
 
     [Fact]
+    public async Task Resolve_DirectOverrideEmpty_DoesNotInheritProviderCooldown()
+    {
+        var tracker = new CooldownTracker(
+            () => [new ProxyRuntimeStatus(1, "http://p1", true, T)],
+            _ => Task.FromResult<IReadOnlyDictionary<long, IReadOnlyList<ProxyUsage>>>(
+                new Dictionary<long, IReadOnlyList<ProxyUsage>>
+                {
+                    [1] = [new ProxyUsage(100, "prov", IsProvider: true, null)],
+                }),
+            (pid, _) => Task.FromResult<IReadOnlyList<ProxyAssignment>>(
+            [
+                new() { Id = 100, Name = "prov", IsProvider = true },
+                new() { Id = 11, Name = "direct", ProxyIds = [], ProxyOverrideEnabled = true },
+            ]));
+
+        var map = await tracker.ResolveAsync(CancellationToken.None);
+
+        Assert.NotNull(map);
+        Assert.False(map.ContainsKey("direct"));
+    }
+
+    [Fact]
     public async Task Resolve_ReturnsNone_WhenDirect()
     {
         // Proxy sống / không proxy down → map rỗng (authoritative) — caller clear badge

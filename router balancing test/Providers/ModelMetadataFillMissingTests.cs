@@ -25,8 +25,9 @@ public class ModelMetadataFillMissingTests : IDisposable
 
     public void Dispose() => _testDb.Dispose();
 
-    private ModelMetadataService ServiceWith(IModelMetadataProvider provider, TimeSpan? fillTimeout = null) =>
-        new(_db, new NullLog(), [provider], new ModelCapabilityWriter(_db, new NullLog()),
+    private ModelMetadataService ServiceWith(IModelMetadataProvider provider,
+        TimeSpan? fillTimeout = null, params IModelMetadataProvider[] additionalProviders) =>
+        new(_db, new NullLog(), [provider, .. additionalProviders], new ModelCapabilityWriter(_db, new NullLog()),
             new ModelCapabilityReader(_db), fillTimeout);
 
     private async Task<(long ProviderId, IReadOnlyList<long> ModelIds)> SeedProviderAsync(params string[] modelIds)
@@ -92,6 +93,38 @@ public class ModelMetadataFillMissingTests : IDisposable
 
         Assert.Equal(0, filled);
         Assert.Empty(provider.ModelIds);
+    }
+
+    [Fact]
+    public async Task FillMissingAsync_WhenCallerCancelsDuringFetch_Throws()
+    {
+        var (providerId, _) = await SeedProviderAsync("blocked");
+        var provider = new RecordingProvider(async (_, _, ct) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return null;
+        });
+        var fallback = new RecordingProvider((_, _, _) => Task.FromResult<ModelMetadata?>(Facts()));
+        var service = ServiceWith(provider, additionalProviders: fallback);
+        using var cts = new CancellationTokenSource();
+        var fillTask = service.FillMissingAsync(providerId, cts.Token);
+        await WaitForModelIdsAsync(provider, expected: 1);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fillTask.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Single(provider.ModelIds);
+        Assert.Empty(fallback.ModelIds);
+    }
+
+    private static async Task WaitForModelIdsAsync(RecordingProvider provider, int expected)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (provider.ModelIds.Count < expected)
+        {
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Provider was not called.");
+            await Task.Delay(10);
+        }
     }
 
     [Fact]

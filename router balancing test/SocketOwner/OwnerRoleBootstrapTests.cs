@@ -50,6 +50,19 @@ public sealed class OwnerRoleBootstrapTests : IDisposable
             _bootstrap.ReadAsync(OwnerRole.Ui, original.OwnerEpoch));
     }
 
+    [Fact]
+    public async Task RotateAsync_MalformedRoleRecord_AllowsFreshEpochAndRole()
+    {
+        await _bootstrap.IssueAsync(OwnerRole.Ui, "old-pipe");
+        await File.WriteAllTextAsync(Path.Combine(_directory, "ui-owner.json"), "{broken");
+
+        var epoch = await _bootstrap.RotateAsync();
+        var recreated = await _bootstrap.IssueAsync(OwnerRole.Ui, "new-pipe");
+
+        Assert.Equal(epoch, recreated.OwnerEpoch);
+        Assert.Equal("new-pipe", recreated.PipeName);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);

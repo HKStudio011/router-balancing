@@ -65,6 +65,35 @@ public sealed class PublicRequestEndpointsTests : IDisposable
         Assert.Contains("chatcmpl-aggregated", plainBody);
     }
 
+    [Theory]
+    [InlineData(" High ", RequestPriority.High)]
+    [InlineData("highest", RequestPriority.Highest)]
+    [InlineData(" MAX ", RequestPriority.Highest)]
+    public async Task ChatPriorityHeader_UsesLegacyParsing(string header, RequestPriority expected)
+    {
+        var upstream = new GatedUpstream();
+        await StartAsync(upstream);
+        TraceEvent? received = null;
+        var trace = _keeperApp!.Services.GetRequiredService<ITraceFeed>();
+        trace.Published += item =>
+        {
+            if (item.Stage == TraceStage.Received) received = item;
+        };
+        var client = _ownerApp!.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = ChatBody(stream: false),
+        };
+        request.Headers.Add("X-Priority", header);
+        var responseTask = client.SendAsync(request);
+        await upstream.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(received);
+        Assert.Equal(expected, received.Priority);
+        upstream.Release();
+        await responseTask;
+    }
+
     [Fact]
     public async Task CancelQueuedRequest_UsesCurrentContract()
     {
@@ -111,6 +140,44 @@ public sealed class PublicRequestEndpointsTests : IDisposable
     }
 
     [Fact]
+    public async Task PublicEndpoints_WhenPaused_Return503()
+    {
+        var upstream = new GatedUpstream();
+        upstream.Release();
+        await StartAsync(upstream);
+        var client = _ownerApp!.GetTestClient();
+        _registry!.PauseIngress();
+
+        var models = await client.GetAsync("/v1/models");
+        var requests = await client.GetAsync("/v1/requests");
+        var chat = await client.PostAsync("/v1/chat/completions", ChatBody(stream: false));
+        var cancel = await client.PostAsync("/v1/requests/missing/cancel", null);
+        var priority = await client.PostAsync("/v1/requests/missing/priority",
+            new StringContent("{\"priority\":\"high\"}", Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, models.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, requests.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, chat.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, cancel.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, priority.StatusCode);
+    }
+
+    [Fact]
+    public async Task Models_WhenHoldingCapacityExhausted_Returns503()
+    {
+        var upstream = new GatedUpstream();
+        upstream.Release();
+        await StartAsync(upstream, holdingRequestLimit: 1);
+        var client = _ownerApp!.GetTestClient();
+        _registry!.SetIngress(_registry.Ingress.Id, holding: true);
+        using var admission = _registry.Admit(0);
+
+        var response = await client.GetAsync("/v1/models");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Models_WhenClientKeyEnabledWithoutCredential_Returns401()
     {
         await _clientKeys.CreateAsync(new ClientKeyDraft("owner-models", null, null));
@@ -125,7 +192,7 @@ public sealed class PublicRequestEndpointsTests : IDisposable
         Assert.Contains("invalid_api_key", await response.Content.ReadAsStringAsync());
     }
 
-    private async Task StartAsync(IUpstreamClient upstream)
+    private async Task StartAsync(IUpstreamClient upstream, int? holdingRequestLimit = null)
     {
         using var db = _db.CreateFactory().CreateDbContext();
         db.Providers.Add(new Provider
@@ -155,7 +222,9 @@ public sealed class PublicRequestEndpointsTests : IDisposable
         _keeperApp.MapGrpcService<KeeperControlService>();
         await _keeperApp.StartAsync();
 
-        _registry = new GenerationClientRegistry();
+        _registry = holdingRequestLimit is null
+            ? new GenerationClientRegistry()
+            : new GenerationClientRegistry(holdingRequestLimit: holdingRequestLimit.Value);
         await _registry.RegisterAsync(Guid.NewGuid(), pipe);
 
         var ownerBuilder = WebApplication.CreateSlimBuilder();

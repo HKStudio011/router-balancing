@@ -45,7 +45,7 @@ public sealed class OpenCodeSidecarHandler : DelegatingHandler
 
         if (!await _sidecar.EnsureStartedAsync(ct).ConfigureAwait(false) || _sidecar.BaseUrl is null)
         {
-            throw ProxyConnectFailure("OpenCode sidecar unavailable (binary missing or failed to start).");
+            throw new SidecarUnavailableException("OpenCode sidecar unavailable (binary missing or failed to start).");
         }
 
         var sidecarRequest = await CloneForSidecarAsync(request, _sidecar.BaseUrl, ct).ConfigureAwait(false);

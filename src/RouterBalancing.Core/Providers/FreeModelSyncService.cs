@@ -192,10 +192,10 @@ public sealed class FreeModelSyncService : IFreeModelSyncService
                 + string.Join(", ", unknownTokens.Distinct(StringComparer.Ordinal)) + ".");
         }
 
-        var efforts = info.ThinkEfforts is null
-            ? new HashSet<string>()
+        IReadOnlySet<string>? efforts = info.ThinkEfforts is null
+            ? null
             : new HashSet<string>(info.ThinkEfforts); // literal "toggle" là level hợp lệ — generator Task 4 đọc nó từ view
-        if (capabilities.Count == 0 && modalities.Count == 0 && efforts.Count == 0) return null;
+        if (capabilities.Count == 0 && modalities.Count == 0 && efforts is null) return null;
         return new CapabilityPatch(capabilities, modalities, efforts);
     }
 

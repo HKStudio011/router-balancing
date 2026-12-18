@@ -16,15 +16,27 @@ public sealed class RequestUsageSink(
     {
         var totalTokens = promptTokens + completionTokens;
 
-        // TPM window là gate thật (in-memory) — cộng TRƯỚC, không phụ thuộc DB (spec §5/§10).
-        // Không có usage thì totalTokens = 0, không ảnh hưởng cửa sổ.
-        if (clientKeyId is long keyId && totalTokens > 0)
-            limiter.AddTokens(keyId, totalTokens);
-
         if (clientKeyId is null && providerAccountId is null) return;
 
         try
         {
+            // TPM window là gate thật trong shared SQLite — cộng TRƯỚC để late completion ở
+            // generation cũ vẫn chặn request kế tiếp ở generation mới (spec §5/§10).
+            // Cùng nằm trong containment: lỗi quota store không được phá response 2xx.
+            if (clientKeyId is long keyId && totalTokens > 0)
+            {
+                try
+                {
+                    limiter.AddTokens(keyId, totalTokens);
+                }
+                catch (Exception ex)
+                {
+                    // Response đã 2xx không được đổi outcome; vẫn tiếp tục usage telemetry
+                    // khác để lỗi quota completion không xóa cả audit trail.
+                    SafeLog(() => log.Error("Không cộng được token vào rate-limit window.", ex, LogCategory.App));
+                }
+            }
+
             if (clientKeyId is long keyIdForDb && totalTokens > 0)
                 await keys.RecordTokensAsync(keyIdForDb, promptTokens, completionTokens, ct);
 

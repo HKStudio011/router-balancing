@@ -20,6 +20,12 @@ public interface IRequestQueue
     /// <summary>Gỡ request theo id — cancel API / RequestAborted callback gọi. Fire Changed để dispatcher re-evaluate head.</summary>
     bool TryRemove(string id, [NotNullWhen(true)] out ProxyRequest? request);
 
+    /// <summary>
+    /// Validate rồi gỡ toàn bộ batch trong cùng critical section với Take/TryRemove.
+    /// Trả <see langword="false"/> và không mutate queue nếu một id không còn tồn tại hoặc bị lặp.
+    /// </summary>
+    bool TryRemoveBatch(IReadOnlyList<string> ids, out IReadOnlyList<ProxyRequest> removed);
+
     /// <summary>Đổi mức ưu tiên (chưa expose endpoint — cho UI slice sau).</summary>
     bool SetPriority(string id, RequestPriority priority);
 

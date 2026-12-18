@@ -17,5 +17,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RouterBalancing.Contracts\RouterBalancing.Contracts.csproj" />
+    <ProjectReference Include="..\RouterBalancing.Core\RouterBalancing.Core.csproj" />
   </ItemGroup>
 </Project>

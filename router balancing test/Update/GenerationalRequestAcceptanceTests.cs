@@ -16,6 +16,7 @@ using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Server;
+using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
@@ -176,7 +177,8 @@ public sealed class GenerationalRequestAcceptanceTests
         var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY")
             ?? throw new InvalidOperationException("The ephemeral update public key is required.");
         var expectedAppVersion = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_APP_VERSION");
-        using var fixture = new LegacyReleasedFixture();
+        using var fixture = new LegacyReleasedFixture(
+            deleteOnDispose: Environment.GetEnvironmentVariable("RB_KEEP_EVIDENCE") != "1");
         var evidence = Path.Combine(
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_EVIDENCE")
                 ?? Path.Combine(fixture.Root, "evidence"),
@@ -190,18 +192,39 @@ public sealed class GenerationalRequestAcceptanceTests
         {
             Assert.True(PackageSignatureVerifier.Verify(package, package + ".sig", publicKey),
                 "The simulated update package signature is invalid.");
+            var packageLength = new FileInfo(package).Length;
+            var packageSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package))).ToLowerInvariant();
             var port = FreePort();
             var legacy = await LegacyReleasedFixture.EnsureReleasedV1124Async();
+            Directory.CreateDirectory(Path.Combine(fixture.InstallRoot, "operator-backup"));
+            File.WriteAllText(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json"), "keep");
+            var staleWebView = Path.Combine(fixture.InstallRoot, "App", "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-test.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(staleWebView)!);
+            File.WriteAllText(staleWebView, "stale-cache");
+            var staleLegacyWebView = Path.Combine(fixture.InstallRoot, "router-balancing.exe.WebView2",
+                "EBWebView", "BrowserMetrics", "BrowserMetrics-legacy.pma");
+            Directory.CreateDirectory(Path.GetDirectoryName(staleLegacyWebView)!);
+            File.WriteAllText(staleLegacyWebView, "stale-legacy-cache");
             var updaterExit = await RunLegacyUpdaterAsync(fixture, publicKey, legacy, package, port);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             migrationState = committed.State;
             appProcessId = committed.AppProcessId;
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
+            Assert.True(File.Exists(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json")));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(staleWebView)));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(staleLegacyWebView)));
+            using var stableBundle = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(fixture.InstallRoot, "bundle.json")));
+            Assert.DoesNotContain(stableBundle.RootElement.GetProperty("files").EnumerateArray(),
+                file => file.GetProperty("path").GetString()!.Contains("router-balancing.exe.WebView2/",
+                    StringComparison.OrdinalIgnoreCase));
             TrackRootProcesses(fixture);
-            await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(port);
+            var ownerPort = ComponentRequestProbe.ReadConfiguredPort(fixture.StateDirectory);
+            await LegacyReleasedUpdateAcceptanceTests.WaitForHealthAsync(ownerPort);
 
             var generation = committed.GenerationDirectory
                 ?? throw new InvalidOperationException("Committed generation path is missing.");
@@ -220,7 +243,7 @@ public sealed class GenerationalRequestAcceptanceTests
             provider = await StartFakeProviderAsync();
             var providerUri = new Uri(provider.Urls.Single());
             var providerBaseUrl = $"{providerUri.Scheme}://{providerUri.Host}:{providerUri.Port}";
-            var request = await AssertRequestRoundTripAsync(fixture.StateDirectory, port, providerBaseUrl);
+            var request = await AssertRequestRoundTripAsync(fixture.StateDirectory, ownerPort, providerBaseUrl);
             Assert.False(app.HasExited);
             Assert.Equal(1, CountProcessesUnder(ownerDirectory));
 
@@ -244,8 +267,8 @@ public sealed class GenerationalRequestAcceptanceTests
                 ["upstreamPath"] = request.UpstreamPath,
                 ["upstreamProviderAuthenticated"] = request.UpstreamProviderAuthenticated,
                 ["upstreamModel"] = request.UpstreamModel,
-                ["packageLength"] = new FileInfo(package).Length,
-                ["packageSha256"] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package))).ToLowerInvariant(),
+                ["packageLength"] = packageLength,
+                ["packageSha256"] = packageSha256,
             });
         }
         catch (Exception ex)

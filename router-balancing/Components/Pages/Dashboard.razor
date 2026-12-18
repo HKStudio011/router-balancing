@@ -1,6 +1,7 @@
 @page "/"
 @using RouterBalancing.Core.Engine
 @using RouterBalancing.Core.Settings
+@using RouterBalancing.Contracts.Readiness
 @implements IDisposable
 @inject IProxyHost Proxy
 @inject ILogService Log
@@ -14,7 +15,7 @@
     <div class="flex items-center justify-between">
         <div>
             <div class="text-sm opacity-70">@L["dashboard.status.label"]</div>
-            <div class="mt-1 text-lg font-medium">
+            <div id="dashboard-proxy-status" class="mt-1 text-lg font-medium">
                 @(Proxy.IsRunning ? L["dashboard.status.running"] : L["dashboard.status.stopped"])
             </div>
             @if (Proxy.IsRunning)
@@ -70,7 +71,37 @@
 <StatsPanel />
 
 @code {
+    private readonly CancellationTokenSource _readinessCancellation = new();
+    private int _readinessStarted;
+
     protected override void OnInitialized() => Proxy.StateChanged += OnStateChanged;
+
+    /// <summary>Chỉ ACK sau khi Dashboard thật sự render Running; normal start không tạo pipe.</summary>
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!OperatingSystem.IsWindows() || !Proxy.IsRunning
+            || Interlocked.Exchange(ref _readinessStarted, 1) != 0) return;
+        _ = PublishReadinessAsync();
+    }
+
+    private async Task PublishReadinessAsync()
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            await AppReadinessPipe.PublishAsync(process, TimeSpan.FromSeconds(60),
+                _readinessCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_readinessCancellation.IsCancellationRequested)
+        {
+            // Component đang dispose; không ghi warning cho shutdown bình thường.
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or TimeoutException or InvalidOperationException)
+        {
+            Log.Warn("One-shot Dashboard readiness acknowledgement failed.");
+        }
+    }
 
     private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
 
@@ -126,5 +157,7 @@
     public void Dispose()
     {
         Proxy.StateChanged -= OnStateChanged;
+        _readinessCancellation.Cancel();
+        _readinessCancellation.Dispose();
     }
 }

@@ -60,47 +60,55 @@ CodeGraph đã được cài sẵn — SQLite knowledge graph của symbols/edge
 
 | Công cụ | Vị trí cài đặt | Vai trò |
 |---|---|---|
-| **Superpowers** | Plugin của OpenCode | Process skills cho brainstorming, thiết kế, TDD, triển khai, delegation, review và verification. Bắt đầu bằng `using-superpowers`, rồi dùng process skill phù hợp trước implementation skill. |
-| **Spec Kit (`speckit`)** | Các command `/speckit.*` của OpenCode | Quản lý spec, technical plan, tasks và acceptance criteria; là **nguồn sự thật của dự án**. `analyze` kiểm tra consistency, `converge` hoàn thiện các phần còn thiếu sau implementation. |
-| **CodeGraph** | Đã cài sẵn | Khảo sát symbols, call paths và blast radius trước khi dùng grep/read rải rác khi repo có `.codegraph/`; xem section CodeGraph ở trên. Không tự `codegraph init`. |
-| **OCR Delegate** | Đã cài sẵn | Host-agent tự điều phối review: `ocr delegate preview` lấy file/mode/ref metadata, `ocr delegate rule` lấy resolved rules. Không gọi LLM qua OCR ở chế độ này. |
+| **Superpowers** | Plugin của OpenCode | Điều phối brainstorming, thiết kế, TDD, triển khai, delegation, review và verification. Bắt đầu bằng `using-superpowers`, rồi dùng process skill phù hợp trước implementation skill. |
+| **Spec Kit (`speckit`)** | Các command `/speckit.*` của OpenCode | Quản lý requirements, spec, technical plan, tasks và acceptance criteria; là **nguồn sự thật duy nhất cho các artifact này**. `analyze` kiểm tra consistency, `converge` đối chiếu và hoàn thiện sau implementation. |
+| **CodeGraph** | Đã cài sẵn | Khảo sát symbols, dependencies, call paths và blast radius khi repo có `.codegraph/`; xem section CodeGraph ở trên. Không tự `codegraph init`. |
+| **OCR Delegate** | Đã cài sẵn | Hỗ trợ host-agent điều phối independent review: `ocr delegate preview` lấy file/mode/ref metadata, `ocr delegate rule` lấy resolved rules. Không gọi LLM qua OCR ở chế độ này. |
 | **`security-audit`** | Skill đã cài sẵn | Đánh giá bảo mật với phạm vi và mức độ phù hợp yêu cầu; findings phải có evidence và severity. |
 | **`frontend-design`** | Skill đã cài sẵn | Định hướng aesthetic, typography và lựa chọn UI có chủ đích khi tạo hoặc reshape giao diện. |
-| **Visual Companion** | Thuộc `brainstorming` của Superpowers | Trình bày mockup/diagram/prototype bằng browser khi việc nhìn trực quan hữu ích hơn text; chỉ dùng sau khi người dùng chấp nhận. |
+| **Visual Companion** | Thuộc `brainstorming` của Superpowers | Trình bày mockup/diagram/prototype bằng browser khi hình ảnh hữu ích hơn text; chỉ đề xuất just-in-time và dùng sau khi người dùng chấp nhận. |
+| **Matt Pocock Skills** | Bộ skill đã cài sẵn | Bổ trợ kỹ thuật chuyên biệt như `grilling`, `domain-modeling`, `codebase-design`, `diagnosing-bugs`, `code-review` và các skill phù hợp khác. |
+| **Ponytail** | Đã cài sẵn | Ưu tiên thay đổi nhỏ nhất đáp ứng đầy đủ yêu cầu, tái sử dụng code hiện có và hạn chế abstraction, dependency hoặc tính năng không cần thiết. |
 
 Chỉ dùng công cụ khi phù hợp ngữ cảnh, không phải vì công cụ có sẵn. Khi cần flags chi tiết, đọc `--help` hoặc tài liệu chính thức thay vì đoán.
 
 ## Agent Workflow
 
-Sử dụng **Spec Kit** và **Superpowers** như **một quy trình duy nhất**:
+Sử dụng **Spec Kit và Superpowers như một quy trình thống nhất**, kết hợp **Matt Pocock Skills và Ponytail** làm công cụ bổ trợ:
 
-- **Spec Kit** quản lý spec, technical plan, tasks và acceptance criteria, đồng thời là nguồn sự thật của dự án.
+- **Spec Kit** quản lý requirements, spec, technical plan, tasks và acceptance criteria, đồng thời là nguồn sự thật duy nhất cho các artifact này.
 - **Superpowers** phụ trách brainstorming, thiết kế, TDD, triển khai, delegation, review và verification dựa trên artifact của Spec Kit.
-- Kết quả brainstorming là đầu vào cho `specify`; không giữ một design doc song song làm nguồn sự thật trừ khi người dùng yêu cầu.
-- **Không tạo plan hoặc task list trùng lặp.** Không dùng `writing-plans` để tạo plan song song với `/speckit.plan`; chỉ dùng khi người dùng yêu cầu một workflow ngoài Spec Kit. Nếu phạm vi thay đổi, cập nhật Spec Kit trước khi tiếp tục.
-- `/speckit.implement` là entry point đọc và điều phối tasks; các skill Superpowers phù hợp thực hiện TDD/execution và verification bên trong bước triển khai.
+- **Matt Pocock Skills** bổ trợ kỹ thuật chuyên biệt: `grilling` làm rõ yêu cầu, `domain-modeling` và `codebase-design` hỗ trợ thiết kế, `diagnosing-bugs` chẩn đoán lỗi, `code-review` đánh giá chất lượng code và các skill khác khi phù hợp.
+- **Ponytail** áp dụng xuyên suốt thiết kế, triển khai và review để ưu tiên tái sử dụng và giải pháp đơn giản. Không đánh đổi tính đúng đắn, bảo mật, xử lý lỗi, kiểm thử hoặc khả năng bảo trì để giảm số dòng code.
+- Kết quả brainstorming là đầu vào cho `specify`; không giữ design doc song song làm nguồn sự thật trừ khi người dùng yêu cầu. Không tạo spec, plan hoặc task list trùng lặp; `writing-plans` chỉ dùng cho workflow ngoài Spec Kit khi được yêu cầu.
+- `/speckit.implement` là entry point đọc và điều phối tasks; các skill Superpowers phù hợp thực hiện TDD/execution và verification trong bước triển khai. Nếu phạm vi hoặc thiết kế thay đổi, cập nhật artifact của Spec Kit trước khi tiếp tục.
 
-Quy trình mặc định:
+**Luồng đầy đủ, được rút gọn theo nguyên tắc 8 và 11:**
 
-**CodeGraph khảo sát → Superpowers brainstorming → Spec Kit lập spec/plan/tasks → Superpowers triển khai → test/OCR Delegate review/security-audit→ Spec Kit convergence.**
+**CodeGraph khảo sát → Superpowers brainstorming + Matt Pocock `grilling` khi cần → Spec Kit lập spec/plan/tasks + `domain-modeling`/`codebase-design` khi cần → Superpowers triển khai + Ponytail + TDD → test + review phù hợp (`code-review`, `ponytail-review`, OCR Delegate) + `security-audit` theo rủi ro → Spec Kit convergence.**
 
-Cụ thể:
+**Nguyên tắc thực thi:**
 
-1. **Khảo sát:** dùng CodeGraph khi có index để hiểu code và blast radius; dùng `systematic-debugging` trước khi sửa bug/test failure/regression.
-2. **Làm rõ và thiết kế:** dùng `brainstorming`; khi là UI, bổ sung `frontend-design`. Visual Companion chỉ được đề xuất just-in-time và dùng sau khi người dùng chấp nhận.
-3. **Tạo artifact:** `/speckit.specify` → `/speckit.clarify` khi cần → `/speckit.plan` → `/speckit.tasks` → `/speckit.analyze`.
-4. **Triển khai:** đi theo tasks của Spec Kit, dùng Superpowers TDD/execution; test RED trước production change khi áp dụng TDD.
-5. **Kiểm chứng và review:** chạy focused/full tests phù hợp, chọn `ocr_review` hoặc OCR Delegate cho review; dùng `security-audit` khi nhiệm vụ có yêu cầu bảo mật.
-6. **Hội tụ:** `/speckit.converge` để kiểm tra implementation với spec/acceptance criteria và bổ sung phần còn thiếu.
-
-Chỉ đánh dấu hoàn thành khi implementation đáp ứng spec, acceptance criteria và đã được kiểm thử hoặc xác minh.
+1. **CodeGraph:** Khi có index, khảo sát codebase, dependencies, kiến trúc hiện tại và blast radius trước khi thay đổi. Tận dụng kết quả trong brainstorming, planning và review.
+2. **Brainstorming và Grilling:** Superpowers điều phối làm rõ yêu cầu và thiết kế. Dùng `grilling` khi yêu cầu mơ hồ, thiếu ràng buộc hoặc còn quyết định quan trọng chưa chốt; không hỏi lại những gì đã rõ.
+3. **Specification và Planning:** Spec Kit quản lý toàn bộ spec, technical plan, tasks và acceptance criteria. `domain-modeling` và `codebase-design` chỉ bổ trợ phân tích, không tạo tài liệu hoặc kế hoạch song song. Luồng artifact mặc định: `/speckit.specify` → `/speckit.clarify` khi cần → `/speckit.plan` → `/speckit.tasks` → `/speckit.analyze`.
+4. **Implementation:** Superpowers điều phối triển khai, delegation và TDD. Ponytail định hướng giải pháp đơn giản nhất đáp ứng spec; ưu tiên sửa và tái sử dụng code hiện có trước khi tạo abstraction, module hoặc dependency mới.
+5. **Testing và Debugging:** Áp dụng TDD cho logic phù hợp, test RED trước production change và thêm regression test khi sửa lỗi. Dùng `systematic-debugging` trước khi sửa bug/test failure/regression; dùng `diagnosing-bugs` cho lỗi phức tạp hoặc chưa rõ nguyên nhân trong cùng luồng chẩn đoán. Không thay xác minh thực tế bằng suy đoán.
+6. **Review và Security:** Chọn Superpowers review, Matt Pocock `code-review` và `ponytail-review` theo nhiệm vụ, không chạy trùng cùng một review seat. Dùng OCR Delegate cho independent review và `security-audit` cho thay đổi nhạy cảm về bảo mật. Tổng hợp findings và loại bỏ trùng lặp.
+7. **Frontend và Visual Verification:** Dùng `frontend-design` và Visual Companion theo mức độ khi thiết kế, triển khai hoặc đánh giá giao diện. Xác minh trực quan khi phù hợp; Visual Companion chỉ dùng sau khi người dùng chấp nhận.
+8. **Điều phối Skills:** Chỉ kích hoạt skill phù hợp. Không chạy nhiều workflow cùng chức năng hoặc tạo vòng lặp planning/review không cần thiết; Superpowers giữ vai trò điều phối chính.
+9. **Phạm vi thay đổi:** Không tự mở rộng yêu cầu, refactor ngoài phạm vi hoặc thêm dependency không cần thiết. Nếu cần thay đổi ngoài spec, cập nhật Spec Kit và xác nhận các quyết định ảnh hưởng đáng kể trước khi triển khai.
+10. **Thứ tự ưu tiên:** Spec Kit quyết định requirements và acceptance criteria; Superpowers điều phối quy trình; Matt Pocock cung cấp kỹ thuật chuyên biệt; Ponytail kiểm soát tính đơn giản. Khi có xung đột, ưu tiên yêu cầu trực tiếp của người dùng, tính đúng đắn, bảo mật và khả năng kiểm chứng.
+11. **Quy trình linh hoạt:** Với nhiệm vụ nhỏ, rõ ràng và ít rủi ro, rút gọn brainstorming, grilling, planning và review không cần thiết; vẫn kiểm thử hoặc xác minh kết quả phù hợp.
+12. **Convergence:** Chỉ đánh dấu hoàn thành khi implementation đáp ứng spec, acceptance criteria và đã được kiểm thử hoặc xác minh. Dùng `/speckit.converge` để đối chiếu, cập nhật trạng thái tasks và báo cáo rõ phần chưa kiểm chứng hoặc rủi ro còn lại.
+13. **Git:** Có thể tạo branch nhưng **không tạo worktree trừ khi được yêu cầu**. Quy tắc áp dụng cho cả agent chính và subagent.
 
 ### Quy tắc sử dụng công cụ bổ trợ
 
 - **Review trực tiếp bằng OCR LLM:** dùng `ocr_review` cho workspace/commit/range; dùng `preview` khi cần chốt scope trước. Dùng `ocr_health` khi nghi vấn cấu hình/kết nối OCR.
 - **OCR Delegate:** không dùng trùng với `ocr_review` cho cùng một review seat; host-agent tự thực hiện review bằng metadata/rules do delegate trả về.
-- **Security:** full `security-audit` workflow chỉ khi explicit audit/pentest/full review/report; không tự biến bugfix thường thành pentest.
-- **UI:** `frontend-design` không bắt buộc cho mọi CSS/bug nhỏ. Visual Companion không dùng cho quyết định thuần kỹ thuật hoặc requirements còn mơ hồ; requirements/tradeoffs luôn làm rõ bằng text trước và không tự mở browser khi chưa có chấp thuận.
+- **Security:** full `security-audit` workflow chỉ khi explicit audit/pentest/full review/report; thay đổi nhạy cảm về bảo mật dùng focused review, không tự biến bugfix thường thành pentest.
+- **UI:** `frontend-design` không bắt buộc cho mọi CSS/bug nhỏ. Visual Companion không dùng cho quyết định thuần kỹ thuật hoặc requirements còn mơ hồ; làm rõ requirements/tradeoffs bằng text trước và không tự mở browser khi chưa có chấp thuận.
 - **Spec Kit `checklist`:** kiểm tra chất lượng/completeness của requirements, **không phải test implementation**.
 - **Spec Kit `constitution`:** chỉ tạo/cập nhật project constitution; `github.taskstoissues` chuyển tasks thành issues.
 - **Spec Kit `analyze`:** non-destructive consistency analysis giữa spec/plan/tasks, không thay thế code review.

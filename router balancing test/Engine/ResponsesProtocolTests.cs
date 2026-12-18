@@ -140,6 +140,34 @@ public class ResponsesProtocolTests
     }
 
     [Fact]
+    public async Task Tee_NonStreamJson_UsageOutOfRange_IsIgnoredWithoutChangingBytes()
+    {
+        const string json = """{"id":"resp_1","status":"completed","usage":{"input_tokens":2147483648,"output_tokens":7}}""";
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var dest = new MemoryStream();
+
+        var result = await Protocol.TeeAsync(content, dest, CancellationToken.None);
+
+        Assert.Null(result.Usage);
+        Assert.Equal(json, Encoding.UTF8.GetString(dest.ToArray()));
+    }
+
+    [Fact]
+    public async Task Tee_Stream_UsageOutOfRange_IsIgnoredWithoutChangingBytes()
+    {
+        const string sse =
+            "event: response.completed\n" +
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2147483648,\"output_tokens\":7}}}\n\n";
+        using var content = new StringContent(sse, Encoding.UTF8, "text/event-stream");
+        using var dest = new MemoryStream();
+
+        var result = await Protocol.TeeAsync(content, dest, CancellationToken.None);
+
+        Assert.Null(result.Usage);
+        Assert.Equal(sse, Encoding.UTF8.GetString(dest.ToArray()));
+    }
+
+    [Fact]
     public async Task Tee_NonStreamJson_NoUsage_FailsOpen()
     {
         const string json = """{"id":"resp_1","status":"completed"}""";
@@ -432,7 +460,7 @@ public class ResponsesProtocolTests
     }
 
     [Fact]
-    public async Task Aggregate_Stream_NoTerminalEvent_WritesEmptyObjectFailsOpen()
+    public async Task Tee_Stream_EofWithoutTerminal_SetsEndedWithoutTerminal()
     {
         const string sse =
             "event: response.output_text.delta\n" +
@@ -440,9 +468,42 @@ public class ResponsesProtocolTests
         using var content = new StringContent(sse, Encoding.UTF8, "text/event-stream");
         using var dest = new MemoryStream();
 
+        var result = await Protocol.TeeAsync(content, dest, CancellationToken.None);
+
+        Assert.True(result.EndedWithoutTerminal);
+        Assert.Equal(sse, Encoding.UTF8.GetString(dest.ToArray()));
+    }
+
+    [Fact]
+    public async Task Aggregate_Stream_NoTerminalEvent_ThrowsBeforeWriting()
+    {
+        const string sse =
+            "event: response.output_text.delta\n" +
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+        using var content = new StringContent(sse, Encoding.UTF8, "text/event-stream");
+        using var dest = new MemoryStream();
+
+        var error = await Assert.ThrowsAsync<UpstreamDiedBeforeContentException>(() =>
+            Protocol.AggregateSseAsync(content, dest, CancellationToken.None));
+
+        Assert.IsType<UpstreamTruncatedException>(error.InnerException);
+        Assert.Equal(0, dest.Length);
+    }
+
+    [Fact]
+    public async Task Aggregate_Stream_IncompleteTerminal_WritesResponseObject()
+    {
+        const string sse =
+            "event: response.incomplete\n" +
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_cut\",\"status\":\"incomplete\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n";
+        using var content = new StringContent(sse, Encoding.UTF8, "text/event-stream");
+        using var dest = new MemoryStream();
+
         var result = await Protocol.AggregateSseAsync(content, dest, CancellationToken.None);
 
-        Assert.Equal("{}", Encoding.UTF8.GetString(dest.ToArray()));
-        Assert.Null(result.Usage);
+        using var document = JsonDocument.Parse(result.ResponseBody!);
+        Assert.Equal("resp_cut", document.RootElement.GetProperty("id").GetString());
+        Assert.Equal("incomplete", document.RootElement.GetProperty("status").GetString());
+        Assert.Equal(result.ResponseBody, Encoding.UTF8.GetString(dest.ToArray()));
     }
 }

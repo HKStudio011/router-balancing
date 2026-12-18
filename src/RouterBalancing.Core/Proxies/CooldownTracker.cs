@@ -68,7 +68,8 @@ public sealed class CooldownTracker(
                     var assignments = await providerAssignments(usage.ScopeId, ct).ConfigureAwait(false);
                     foreach (var assignment in assignments)
                     {
-                        if (!assignment.IsProvider && assignment.ProxyIds.Count == 0)
+                        if (!assignment.IsProvider && !assignment.ProxyOverrideEnabled
+                            && assignment.ProxyIds.Count == 0)
                         {
                             Merge(result, assignment.Name, downUntil);
                         }

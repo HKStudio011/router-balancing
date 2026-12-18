@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RouterBalancing.Core.Engine;
 
 namespace RouterBalancing.Core.Update;
@@ -16,11 +17,13 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     private const string RepoName = "router-balancing";
     private const string UpdaterFileName = "RouterBalancing.Updater.exe";
     private const string UpdateFolderName = "RouterBalancing_Update";
+    private static readonly Regex ReleaseTagPattern = new(@"^v\d+\.\d+\.\d+$", RegexOptions.Compiled);
 
     private readonly HttpClient _http;
     private readonly TimeSpan _downloadIdleTimeout;
     private readonly TimeSpan _downloadRetryDelay;
     private readonly int _maxDownloadAttempts;
+    private readonly SemaphoreSlim _downloadGate = new(1, 1);
 
     /// <summary>
     /// Public key (SPKI Base64) verify chữ ký zip update — production dùng
@@ -68,28 +71,84 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     }
 
     /// <inheritdoc />
-    public async Task<ReleaseInfo?> CheckForUpdatesAsync()
+    public async Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default)
     {
         // Update chỉ dành cho app Windows thật — trả null để caller báo "không kiểm tra được".
         if (!OperatingSystem.IsWindows()) return null;
 
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Get,
+            using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest");
             request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await _http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             return JsonSerializer.Deserialize<ReleaseInfo>(json);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
             // Mất mạng/JSON hỏng → null để UpdateCoordinator bỏ qua lần kiểm tra này thay vì crash app.
             return null;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var previousTag = CurrentReleaseTag();
+            if (previousTag is null) return null;
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/tags/{previousTag}");
+            request.Headers.UserAgent.ParseAdd($"RouterBalancing/{CurrentVersion}");
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (!response.IsSuccessStatusCode) return null;
+            var previous = JsonSerializer.Deserialize<ReleaseInfo>(
+                await response.Content.ReadAsStringAsync(cancellationToken));
+            if (previous is null || previous.TagName != previousTag) return null;
+            var assetName = $"router-balancing-{previous.TagName}-win.zip";
+            var package = previous.Assets.SingleOrDefault(asset => asset.Name == assetName);
+            var signature = previous.Assets.SingleOrDefault(asset => asset.Name == assetName + ".sig");
+            if (package is null || signature is null) return null;
+            return await AssetIsAvailableAsync(package, cancellationToken)
+                && await AssetIsAvailableAsync(signature, cancellationToken)
+                ? previous
+                : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private string? CurrentReleaseTag()
+    {
+        var version = CurrentVersion.Trim().TrimStart('v');
+        var parts = version.Split('.');
+        if (parts.Length == 4 && parts[^1] == "0") version = string.Join('.', parts[..3]);
+        var tag = "v" + version;
+        return ReleaseTagPattern.IsMatch(tag) ? tag : null;
+    }
+
+    private async Task<bool> AssetIsAvailableAsync(ReleaseAsset asset, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, asset.BrowserDownloadUrl);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        return response.IsSuccessStatusCode;
     }
 
     /// <inheritdoc />
@@ -132,6 +191,21 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
     public async Task<string?> DownloadUpdateAsync(ReleaseInfo release, IProgress<int>? progress,
         CancellationToken cancellationToken = default)
     {
+        if (!OperatingSystem.IsWindows()) return null;
+        await _downloadGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await DownloadUpdateCoreAsync(release, progress, cancellationToken);
+        }
+        finally
+        {
+            _downloadGate.Release();
+        }
+    }
+
+    private async Task<string?> DownloadUpdateCoreAsync(ReleaseInfo release, IProgress<int>? progress,
+        CancellationToken cancellationToken)
+    {
         // Tải file + ghi đĩa là thao tác Windows-only theo contract của updater.
         if (!OperatingSystem.IsWindows()) return null;
 
@@ -167,8 +241,9 @@ public sealed class GitHubAppUpdateService : IAppUpdateService
                 return null;
             }
 
-            // Ghi đè (FileMode.Create) thay vì reuse — bản tải dở lần trước có thể đã hỏng.
-            var tempDir = Path.Combine(Path.GetTempPath(), UpdateFolderName);
+            // Mỗi run có directory riêng: cleanup của run hỏng không được xóa package
+            // đã tải thành công trước đó hoặc package mà run khác đang dùng.
+            var tempDir = Path.Combine(Path.GetTempPath(), UpdateFolderName, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             zipPath = Path.Combine(tempDir, asset.Name);
             signaturePath = zipPath + ".sig";

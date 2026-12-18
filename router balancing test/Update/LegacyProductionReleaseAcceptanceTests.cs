@@ -28,12 +28,12 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
 
-            var generation = Path.Combine(fixture.InstallRoot, "Generations", "1.13.5-legacy");
+            var generation = fixture.InstallRoot;
             var appExe = GetItemPath(generation, "App/router-balancing.exe");
             Assert.Equal("1.13.5.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
             Assert.StartsWith("1.13.5", FileVersionInfo.GetVersionInfo(appExe).ProductVersion);
@@ -42,7 +42,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5-legacy", status.ReleaseId);
+                Assert.Equal("1.13.5", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
 
@@ -82,7 +82,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             Assert.True(download.InstallStarted);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
@@ -94,7 +94,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5-legacy", status.ReleaseId);
+                Assert.Equal("1.13.5", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
             await StopProcessAsync(committed.AppProcessId.Value);
@@ -121,7 +121,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             Assert.True(download.InstallStarted);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5-legacy", committed.ReleaseId);
+            Assert.Equal("1.13.5", committed.ReleaseId);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
             var appExe = GetItemPath(committed.GenerationDirectory!, "App/router-balancing.exe");
@@ -131,7 +131,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5-legacy", status.ReleaseId);
+                Assert.Equal("1.13.5", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
             var quarantine = Assert.Single(Directory.GetDirectories(Path.Combine(

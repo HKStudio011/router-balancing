@@ -6,6 +6,7 @@ option csharp_namespace = "RouterBalancing.Contracts.Owner.V1";
 
 import "keeper-request.proto";
 import "generation-control.proto";
+import "google/protobuf/empty.proto";
 
 service OwnerControlService {
   rpc GetStatus(routerbalancing.keeper.v1.StatusRequest) returns (routerbalancing.keeper.v1.GenerationStatus);
@@ -17,6 +18,9 @@ service OwnerControlService {
   rpc InvalidateConfiguration(routerbalancing.keeper.v1.ConfigurationRevision) returns (routerbalancing.keeper.v1.Acknowledgement);
   rpc WatchEvents(routerbalancing.keeper.v1.EventsRequest) returns (stream routerbalancing.keeper.v1.KeeperEvent);
   rpc PrepareHandoff(PrepareHandoffRequest) returns (routerbalancing.keeper.v1.Acknowledgement);
+  rpc CancelHandoff(google.protobuf.Empty) returns (routerbalancing.keeper.v1.Acknowledgement);
+  rpc BeginOwnerUpdate(google.protobuf.Empty) returns (GetOwnerReconnectResponse);
+  rpc ResumeOwnerUpdate(google.protobuf.Empty) returns (routerbalancing.keeper.v1.Acknowledgement);
   rpc Shutdown(routerbalancing.keeper.v1.HandoffCommand) returns (routerbalancing.keeper.v1.Acknowledgement);
 }
 
@@ -26,6 +30,14 @@ message PrepareHandoffRequest {
   string package_path = 3;
   string signature_path = 4;
   string public_key_base64 = 5;
+}
+
+message GetOwnerReconnectResponse {
+  string generation_id = 1;
+  string pipe_name = 2;
+  string capability = 3;
+  int64 process_started_utc_ticks = 4;
+  string release_id = 5;
 }
 
 message HandoffSnapshot {

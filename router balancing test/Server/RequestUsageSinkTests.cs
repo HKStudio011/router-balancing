@@ -37,6 +37,18 @@ public class RequestUsageSinkTests : IDisposable
     }
 
     [Fact]
+    public async Task Record_WhenRateLimiterThrows_DoesNotPropagateAndStillRecordsUsage()
+    {
+        var (key, _) = await _keys.CreateAsync(new ClientKeyDraft("app", null, 10));
+        var sink = new RequestUsageSink(_keys, _usage, new ThrowingRateLimiter(),
+            new LogService(_db.CreateFactory()));
+
+        await sink.RecordAsync(key.Id, providerAccountId: null, 6, 4);
+
+        Assert.Equal(10, (await _keys.ListAsync()).Single().TokensUsed);
+    }
+
+    [Fact]
     public async Task Record_WithNullKeyId_DoesNothingAndDoesNotThrow()
     {
         var sink = new RequestUsageSink(_keys, _usage, _limiter, new LogService(_db.CreateFactory()));
@@ -185,6 +197,13 @@ public class RequestUsageSinkTests : IDisposable
         db.Providers.Add(provider);
         await db.SaveChangesAsync();
         return provider.Accounts[0].Id;
+    }
+
+    private sealed class ThrowingRateLimiter : IClientKeyRateLimiter
+    {
+        public (bool Allowed, int RetryAfterSec) TryEnter(long keyId, int? ratePerMinute, int? tokensPerMinute)
+            => throw new IOException("database is locked");
+        public void AddTokens(long keyId, int tokens) => throw new IOException("database is locked");
     }
 
     private sealed class ThrowingKeys(Exception error) : IClientKeyService

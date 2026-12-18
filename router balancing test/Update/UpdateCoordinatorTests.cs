@@ -33,13 +33,15 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.True(condition(), $"điều kiện không đạt trong 5s: {because}");
     }
 
-    private Fixtures CreateFixtures(Action<string>? record = null)
+    private Fixtures CreateFixtures(Action<string>? record = null,
+        IGenerationalUpdateLauncher? generationalUpdater = null)
     {
         var gate = new DrainGate();
         var updates = new FakeAppUpdateService(record);
         var proxy = new FakeProxyHost(SnapshotPath, record);
         var shutdown = new RecordingShutdown(record);
-        var coordinator = new UpdateCoordinator(updates, gate, proxy, shutdown, new RecordingUpdateLog(record), SnapshotPath);
+        var coordinator = new UpdateCoordinator(updates, gate, proxy, shutdown, new RecordingUpdateLog(record), SnapshotPath,
+            generationalUpdater);
         return new Fixtures(coordinator, gate, updates, proxy, shutdown);
     }
 
@@ -61,6 +63,120 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.Equal(["snapshot", "install", "quit"], order);
         Assert.True(fx.Shutdown.FinalizingAtQuit, "IsFinalizing phải true tại thời điểm Quit");
         await startTask;
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_MissingPreviousRelease_FailsBeforeDownloadOrInstall()
+    {
+        using var fixtures = CreateFixtures();
+        fixtures.Updates.PreviousRelease = null;
+        UpdateError? failure = null;
+        fixtures.Coordinator.Failed += error => failure = error;
+
+        await fixtures.Coordinator.StartUpdateAsync(Release());
+
+        Assert.Equal(UpdateError.InstallFailed, failure);
+        Assert.Equal(0, fixtures.Updates.DownloadCalls);
+        Assert.Equal(0, fixtures.Updates.InstallCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelDuringPrecheck_DoesNotStartDownloadOrDrain()
+    {
+        using var fixtures = CreateFixtures();
+        fixtures.Updates.BlockPrecheckUntilCancellation = true;
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.PrecheckStarted.Task;
+
+        fixtures.Coordinator.CancelUpdate();
+        await update;
+
+        Assert.Equal(0, fixtures.Updates.DownloadCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Gate.IsDraining);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelBeforeGenerationalContinuation_DoesNotPrepareOrDrain()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        fixtures.Updates.PrecheckGate = new TaskCompletionSource<ReleaseInfo?>();
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.PrecheckStarted.Task;
+
+        fixtures.Coordinator.CancelUpdate();
+        fixtures.Updates.PrecheckGate.SetResult(fixtures.Updates.PreviousRelease);
+        await update;
+
+        Assert.Equal(0, launcher.PrepareCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Gate.IsDraining);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_CancelBeforeGenerationalFinalization_DoesNotPrepare()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        var package = Path.Combine(_directory, "app-9.9.9.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.DownloadStarted;
+
+        fixtures.Updates.CompleteDownload(package);
+        fixtures.Coordinator.CancelUpdate();
+        await update;
+
+        Assert.Equal(0, launcher.PrepareCalls);
+        Assert.False(fixtures.Coordinator.UpdateInProgress);
+        Assert.False(fixtures.Coordinator.IsFinalizing);
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_PersistsProgressForNextAppInstance()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        var package = Path.Combine(_directory, "app-9.9.9.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.DownloadStarted;
+        fixtures.Updates.CompleteDownload(package);
+        await update;
+        var journal = Path.Combine(_directory, "update-progress.jsonl");
+
+        var nextApp = new UpdateProgressReporter(journal);
+        var phases = nextApp.Events.Select(entry => entry.Phase).ToArray();
+
+        Assert.Contains("Precheck", phases);
+        Assert.Contains("PreviousReleaseVerified", phases);
+        Assert.Contains("Download", phases);
+        Assert.Contains("DrainDelegated", phases);
+        Assert.Contains("Finalization", phases);
+        Assert.Contains("UpdaterLaunched", phases);
+        Assert.All(nextApp.Events, entry => Assert.NotEqual(default, entry.At));
+    }
+
+    [Fact]
+    public async Task LateFailureFromPreviousRun_DoesNotOverwriteCurrentProgressOutcome()
+    {
+        using var fixtures = CreateFixtures();
+        var package = Path.Combine(_directory, "late-run.zip");
+        File.WriteAllText(package, "zip");
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        var fail = typeof(UpdateCoordinator).GetMethod("Fail",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        _ = fail.Invoke(fixtures.Coordinator,
+            [UpdateError.DownloadFailed, "late failure from old run", 0]);
+
+        Assert.DoesNotContain("RecoveryRequired",
+            fixtures.Coordinator.Progress.Events.Select(entry => entry.Phase));
+        fixtures.Coordinator.CancelUpdate();
+        fixtures.Updates.CompleteDownload(package);
+        await update;
     }
 
     [Fact]
@@ -182,6 +298,7 @@ public class UpdateCoordinatorTests : IDisposable
         var startTask = fx.Coordinator.StartUpdateAsync(Release());
         await WaitUntilAsync(() => fx.Updates.DownloadStarted.IsCompleted, "download phải bắt đầu");
         fx.Coordinator.CancelUpdate();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
         await startTask;
 
         Assert.Equal(1, cancelled);
@@ -192,9 +309,56 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.Equal(0, fx.Shutdown.QuitCount);
         Assert.False(File.Exists(SnapshotPath));
         Assert.True(fx.Updates.CancellationObserved, "CancelUpdate phải cancel đúng token đang giữ network read");
+    }
 
-        // Giải phóng task download còn treo để không rò background task sau test
-        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+    [Fact]
+    public async Task StartUpdateAsync_AfterCancel_WaitsForPreviousRunBeforeStartingDownload()
+    {
+        using var fx = CreateFixtures();
+        var first = fx.Coordinator.StartUpdateAsync(Release());
+        await WaitUntilAsync(() => fx.Updates.DownloadStarted.IsCompleted, "first download phải bắt đầu");
+        Task? second = null;
+        fx.Coordinator.Changed += () =>
+        {
+            if (second is null && !fx.Coordinator.UpdateInProgress)
+                second = fx.Coordinator.StartUpdateAsync(Release());
+        };
+        fx.Coordinator.CancelUpdate();
+        try
+        {
+            var earlySecondDownload = await Task.WhenAny(fx.Updates.SecondDownloadStarted,
+                Task.Delay(TimeSpan.FromSeconds(1)));
+            Assert.NotEqual(fx.Updates.SecondDownloadStarted, earlySecondDownload);
+        }
+        finally
+        {
+            fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+            await first;
+            if (second is not null)
+            {
+                await fx.Updates.SecondDownloadStarted.WaitAsync(TimeSpan.FromSeconds(5));
+                fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+                await second;
+            }
+        }
+
+        Assert.Equal(2, fx.Updates.DownloadCalls);
+    }
+
+    [Fact]
+    public async Task GenerationalUpdate_WhenCancelledDownloadReturnsNull_DoesNotRaiseFailed()
+    {
+        using var fx = CreateFixtures(generationalUpdater: new FakeGenerationalUpdateLauncher());
+        var failed = new List<UpdateError>();
+        fx.Coordinator.Failed += failed.Add;
+        var start = fx.Coordinator.StartUpdateAsync(Release());
+        await WaitUntilAsync(() => fx.Updates.DownloadStarted.IsCompleted, "download phải bắt đầu");
+        fx.Coordinator.CancelUpdate();
+
+        fx.Updates.CompleteDownload(null);
+        await start;
+
+        Assert.Empty(failed);
     }
 
     [Fact]
@@ -231,8 +395,8 @@ public class UpdateCoordinatorTests : IDisposable
             () => fx.Coordinator.StartUpdateAsync(Release()));
 
         fx.Coordinator.CancelUpdate();
-        await first;
         fx.Updates.CompleteDownload(null);
+        await first;
     }
 
     [Fact]
@@ -245,6 +409,7 @@ public class UpdateCoordinatorTests : IDisposable
         var startTask = fx.Coordinator.StartUpdateAsync(Release());
         await WaitUntilAsync(() => fx.Coordinator.UpdateInProgress, "update phải đang chạy");
         fx.Coordinator.Dispose();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
         await WaitUntilAsync(() => startTask.IsCompleted, "pipeline phải thoát sau Dispose");
 
         Assert.False(fx.Coordinator.UpdateInProgress);
@@ -253,8 +418,6 @@ public class UpdateCoordinatorTests : IDisposable
         Assert.Equal(0, cancelled);
         Assert.Equal(0, fx.Proxy.WriteCalls);
         Assert.Equal(0, fx.Shutdown.QuitCount);
-
-        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
     }
 
     [Fact]
@@ -315,7 +478,8 @@ public class UpdateCoordinatorTests : IDisposable
 
         await fx.Coordinator.StartUpdateAsync(Release());
 
-        Assert.Equal(UpdateError.DrainFailed, Assert.Single(failed));
+        Assert.True(failed.Count == 1 && failed[0] == UpdateError.DrainFailed,
+            $"Unexpected outcomes: {string.Join(", ", failed)}");
         Assert.Equal(0, fx.Proxy.WriteCalls); // không snapshot khi chưa xác minh in-flight == 0
         Assert.Equal(0, fx.Updates.InstallCalls);
         Assert.False(fx.Gate.IsDraining);
@@ -336,9 +500,9 @@ public class UpdateCoordinatorTests : IDisposable
 
         var startTask = fx.Coordinator.StartUpdateAsync(Release());
         await WaitUntilAsync(() => failed.Count == 1, "poll fault phải bắn Failed");
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
         await WaitUntilAsync(() => startTask.IsCompleted, "pipeline phải thoát sau Fail từ poll");
 
-        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
         await Task.Delay(700);
 
         Assert.Equal(UpdateError.DrainFailed, Assert.Single(failed));
@@ -351,7 +515,7 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task FailedHandler_NestedDisposeThenStart_RunTwoGateSurvivesTrailingRelease()
+    public async Task FailedHandler_NestedDisposeThenStart_OldCompletionDoesNotFinalizeRunTwo()
     {
         // Review Round 2 Minor: release của run #1 (sau khi handler đã Dispose + Start run #2)
         // là no-op theo runId — nếu không CancelDrain/t reset muộn sẽ phá run mới.
@@ -378,17 +542,25 @@ public class UpdateCoordinatorTests : IDisposable
         var startRun1 = fx.Coordinator.StartUpdateAsync(Release());
         await WaitUntilAsync(() => failed.Count == 1, "poll fault phải bắn Failed");
         await WaitUntilAsync(() => handlerDone.Task.IsCompleted, "handler phải chạy xong");
-        await Task.Delay(100); // release trailing của run #1 (nếu có) phải hoàn tất trước khi assert
-
         Assert.Single(failed);
         Assert.NotNull(startRun2);
+        Assert.Equal(1, fx.Updates.DownloadCalls);
+
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+        await fx.Updates.SecondDownloadStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        await startRun1;
         Assert.True(fx.Coordinator.UpdateInProgress, "run #2 còn sống sau release trailing của run #1");
         Assert.True(fx.Gate.IsDraining, "gate của run #2 không được mở nhầm bởi run #1");
+        Assert.False(fx.Coordinator.IsFinalizing);
+        Assert.Equal(0, fx.Proxy.WriteCalls);
+        Assert.Equal(0, fx.Updates.InstallCalls);
+        Assert.Equal(0, fx.Shutdown.QuitCount);
 
-        fx.Coordinator.CancelUpdate();
-        await WaitUntilAsync(() => startRun2.IsCompleted, "run #2 phải thoát sau CancelUpdate");
         fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
-        await startRun1;
+        await WaitUntilAsync(() => startRun2.IsCompleted, "run #2 phải hoàn tất bình thường");
+        Assert.Equal(1, fx.Proxy.WriteCalls);
+        Assert.Equal(1, fx.Updates.InstallCalls);
+        Assert.Equal(1, fx.Shutdown.QuitCount);
     }
 
     [Fact]
@@ -439,18 +611,23 @@ public class UpdateCoordinatorTests : IDisposable
     /// <summary>Fake IAppUpdateService — download kiểm soát bằng TCS, install trả cờ set được.</summary>
     private sealed class FakeAppUpdateService(Action<string>? record = null) : IAppUpdateService
     {
-        private readonly TaskCompletionSource<string?> _download =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
+        private readonly object _downloadGate = new();
+        private readonly Queue<TaskCompletionSource<string?>> _downloads = new();
+        private readonly Queue<string?> _earlyResults = new();
         private readonly TaskCompletionSource _downloadStarted =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _secondDownloadStarted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        private int _downloadCalls;
         private int _installCalls;
         private int _cancellationObserved;
 
         public string CurrentVersion => "9.9.8.0";
 
         public Task DownloadStarted => _downloadStarted.Task;
+        public Task SecondDownloadStarted => _secondDownloadStarted.Task;
+        public int DownloadCalls => Volatile.Read(ref _downloadCalls);
 
         public string? DownloadedZipPath { get; set; }
 
@@ -462,7 +639,22 @@ public class UpdateCoordinatorTests : IDisposable
 
         public int InstallCalls => Volatile.Read(ref _installCalls);
 
-        public Task<ReleaseInfo?> CheckForUpdatesAsync() => Task.FromResult<ReleaseInfo?>(null);
+        public ReleaseInfo? PreviousRelease { get; set; } = new("v9.9.7", "https://example.invalid/previous", null, []);
+
+        public TaskCompletionSource PrecheckStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ReleaseInfo?>? PrecheckGate { get; set; }
+        public bool BlockPrecheckUntilCancellation { get; set; }
+
+        public async Task<ReleaseInfo?> CheckPreviousReleaseAsync(CancellationToken cancellationToken = default)
+        {
+            PrecheckStarted.TrySetResult();
+            if (BlockPrecheckUntilCancellation) await Task.Delay(Timeout.Infinite, cancellationToken);
+            if (PrecheckGate is not null) return await PrecheckGate.Task;
+            return PreviousRelease;
+        }
+
+        public Task<ReleaseInfo?> CheckForUpdatesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReleaseInfo?>(null);
 
         public bool IsUpdateAvailable(ReleaseInfo release) => false;
 
@@ -470,11 +662,26 @@ public class UpdateCoordinatorTests : IDisposable
             CancellationToken cancellationToken = default)
         {
             cancellationToken.Register(() => Volatile.Write(ref _cancellationObserved, 1));
-            _downloadStarted.TrySetResult();
-            return _download.Task;
+            var download = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_downloadGate)
+            {
+                if (_earlyResults.Count > 0) download.TrySetResult(_earlyResults.Dequeue());
+                else _downloads.Enqueue(download);
+            }
+            var call = Interlocked.Increment(ref _downloadCalls);
+            if (call == 1) _downloadStarted.TrySetResult();
+            if (call == 2) _secondDownloadStarted.TrySetResult();
+            return download.Task;
         }
 
-        public void CompleteDownload(string? path) => _download.TrySetResult(path);
+        public void CompleteDownload(string? path)
+        {
+            lock (_downloadGate)
+            {
+                if (_downloads.Count > 0) _downloads.Dequeue().TrySetResult(path);
+                else _earlyResults.Enqueue(path);
+            }
+        }
 
         public Task<bool> InstallUpdateAsync()
         {
@@ -482,6 +689,16 @@ public class UpdateCoordinatorTests : IDisposable
             record?.Invoke("install");
             Interlocked.Increment(ref _installCalls);
             return Task.FromResult(InstallResult);
+        }
+    }
+
+    private sealed class FakeGenerationalUpdateLauncher : IGenerationalUpdateLauncher
+    {
+        public int PrepareCalls { get; private set; }
+        public Task<bool> PrepareAsync(string zipPath, string releaseId)
+        {
+            PrepareCalls++;
+            return Task.FromResult(true);
         }
     }
 

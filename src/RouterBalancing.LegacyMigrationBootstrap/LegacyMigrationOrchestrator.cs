@@ -1,5 +1,9 @@
 using System.Diagnostics;
+using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -12,13 +16,20 @@ public sealed class LegacyMigrationOrchestrator(
 {
     private readonly string _installRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
     private readonly string _stateDirectory = stateDirectory;
+    private readonly UpdateProgressReporter _progress = new(
+        Path.Combine(stateDirectory, "update-progress.jsonl"));
 
     /// <summary>Ưu tiên committed launch record; chỉ migrate khi chưa có generation committed.</summary>
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_stateDirectory);
+        var flatQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine");
+        var webviewQuarantine = flatQuarantine + "-webview2";
         try
         {
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine);
+            PreviousReleaseRecovery.RestoreWebViewRuntime(_installRoot, webviewQuarantine);
+            await LegacyMigrationCleanup.RecoverPendingAsync(_installRoot, _stateDirectory, cancellationToken);
             var decision = StableLaunchResolver.Resolve(_installRoot, _stateDirectory);
             if (decision.Mode == StableLaunchMode.RecoveryRequired && decision.MissingGeneration)
             {
@@ -36,21 +47,51 @@ public sealed class LegacyMigrationOrchestrator(
                 return await WriteRecoveryAsync(decision.Error ?? "Committed launch record is invalid.", cancellationToken);
             if (decision.Mode == StableLaunchMode.StableLaunch)
             {
-                TraceStable("StableResolved");
-                TraceStable("AppStartRequested");
-                var appPid = await processRunner.StartAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
-                TraceStable($"AppStarted={appPid}");
                 var generation = Directory.GetParent(decision.AppExecutable!)?.Parent?.FullName;
-                await outcomeStore.WriteAsync(new MigrationOutcome
+                var quarantined = false;
+                var webviewQuarantined = PreviousReleaseRecovery.QuarantineWebViewRuntime(
+                    generation!, webviewQuarantine);
+                if (PreviousReleaseRecovery.HasUnlistedFiles(generation!))
                 {
-                    State = MigrationOutcomeState.Committed,
-                    ReleaseId = Path.GetFileName(generation),
-                    GenerationDirectory = generation,
-                    AppProcessId = appPid,
-                    ProcessExitCode = 0,
-                }, cancellationToken);
-                TraceStable("OutcomePersisted");
-                return 0;
+                    using var previousHttp = new HttpClient();
+                    if (Environment.GetEnvironmentVariable("ROUTER_BALANCING_PREVIOUS_BASE_URI") is { Length: > 0 } previousBase)
+                        previousHttp.BaseAddress = new Uri(previousBase);
+                    var recovery = new PreviousReleaseRecovery(previousHttp,
+                        GenerationTrustedReleaseKey.PublicKeyBase64, () => Task.FromResult(true));
+                    await recovery.QuarantinePreviousFlatFilesAsync("v1.12.4", generation!,
+                        flatQuarantine, cancellationToken);
+                    quarantined = true;
+                }
+                try
+                {
+                    var releaseId = ReadReleaseId(generation);
+                    TraceStable("StableResolved");
+                    TraceStable("AppStartRequested");
+                    _progress.Report("StartupReadiness");
+                    var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    _progress.Report("StableLaunch", new { processId = appPid });
+                    TraceStable($"AppStarted={appPid}");
+                    await outcomeStore.WriteAsync(new MigrationOutcome
+                    {
+                        State = MigrationOutcomeState.Committed,
+                        ReleaseId = releaseId,
+                        GenerationDirectory = generation,
+                        AppProcessId = appPid,
+                        ProcessExitCode = 0,
+                    }, cancellationToken);
+                    TraceStable("OutcomePersisted");
+                    if (quarantined && Directory.Exists(flatQuarantine)) Directory.Delete(flatQuarantine, recursive: true);
+                    if (webviewQuarantined && Directory.Exists(webviewQuarantine))
+                        Directory.Delete(webviewQuarantine, recursive: true);
+                    return 0;
+                }
+                catch
+                {
+                    if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                        generation!, webviewQuarantine);
+                    if (quarantined) PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                    throw;
+                }
             }
 
             return await MigrateAsync(cancellationToken);
@@ -63,11 +104,17 @@ public sealed class LegacyMigrationOrchestrator(
 
     private async Task<int> MigrateAsync(CancellationToken cancellationToken)
     {
+        _progress.Report("MigrationGuard");
         LegacyMigrationMetadata? metadata = null;
         string? releaseId = null;
         var generation = string.Empty;
+        var installRootMayHaveChanged = false;
+        var webviewQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine-webview2");
+        var webviewQuarantined = false;
         try
         {
+            webviewQuarantined = PreviousReleaseRecovery.QuarantineWebViewRuntime(
+                _installRoot, webviewQuarantine);
             var metadataPath = Path.Combine(_installRoot, "LegacyMigration", "metadata.json");
             metadata = LegacyMigrationMetadata.Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
             releaseId = metadata.ReleaseId;
@@ -89,8 +136,10 @@ public sealed class LegacyMigrationOrchestrator(
                 "--staging-root", Path.Combine(generationsRoot, "staging"),
                 "--generations-root", generationsRoot);
             await RunCheckedAsync(stage, cancellationToken);
+            _progress.Report("Extraction");
 
             var migrate = CreateStartInfo(updater);
+            _progress.Report("ComponentUpdate");
             var port = Environment.GetEnvironmentVariable("ROUTER_BALANCING_LEGACY_MIGRATION_PORT")
                 is { Length: > 0 } overridePort ? overridePort : "5280";
             AddArguments(migrate, "--migrate-legacy", "--legacy-dir", _installRoot,
@@ -99,40 +148,96 @@ public sealed class LegacyMigrationOrchestrator(
                 "--owner-exe", GenerationBundleManifestLoader.SafePayloadPath(
                     generation, "Owner/RouterBalancing.SocketOwner.exe"),
                 "--state-directory", _stateDirectory, "--defer-legacy-restore");
+            installRootMayHaveChanged = true;
             await RunCheckedAsync(migrate, cancellationToken);
+            _progress.Report("Drain");
         }
         catch (Exception ex) when (ex is not LegacyOwnerCleanupFailedException)
         {
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
             await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
-            // Mọi lỗi sau quyết định migrate và trước commit đều đi qua restore boundary.
+            // Stage vẫn dùng shipped backup; chỉ migration đã bắt đầu mới tải previous package.
             await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
-                releaseId, processRunner, cancellationToken);
+                releaseId, processRunner, cancellationToken,
+                downloadPreviousPackage: installRootMayHaveChanged);
             return 1;
         }
 
         try
         {
             var app = GenerationBundleManifestLoader.SafePayloadPath(generation, "App/router-balancing.exe");
-            await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
-                $"Starting={app}\n", cancellationToken);
-            var appPid = await processRunner.StartAsync(CreateStartInfo(app), cancellationToken);
+            await TryAppendAppLaunchLogAsync($"Starting={app}\n", cancellationToken);
+            _ = await processRunner.StartAppAndWaitAsync(CreateStartInfo(app), cancellationToken);
+            _progress.Report("Readiness");
+        }
+        catch (Exception ex)
+        {
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
+            await TryAppendAppLaunchLogAsync($"Error={ex.Message}\n", CancellationToken.None);
+            // Startup sau commit cũng phải trở về previous stable; watcher dừng exact candidate processes.
+            await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory,
+                metadata!.ReleaseId, processRunner, cancellationToken,
+                downloadPreviousPackage: true);
+            return 1;
+        }
+
+        _progress.Report("GuardCleanup");
+        var cleanup = new LegacyMigrationCleanup(_installRoot, _stateDirectory, processRunner);
+        var outcomeCommitted = false;
+        LegacyMigrationCleanupResult? result = null;
+        try
+        {
+            result = await cleanup.CompleteAsync(metadata!.ReleaseId, cancellationToken);
+            _progress.Report("StartupReadiness", new { processId = result.AppProcessId });
             await outcomeStore.WriteAsync(new MigrationOutcome
             {
                 State = MigrationOutcomeState.Committed,
-                ReleaseId = metadata!.ReleaseId,
-                GenerationDirectory = generation,
-                AppProcessId = appPid,
+                ReleaseId = result.ReleaseId,
+                GenerationDirectory = _installRoot,
+                AppProcessId = result.AppProcessId,
                 ProcessExitCode = 0,
             }, cancellationToken);
+            outcomeCommitted = true;
+            _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
+            cleanup.MarkReadyToDelete();
+            await cleanup.CommitAsync();
+            if (webviewQuarantined && Directory.Exists(webviewQuarantine))
+                Directory.Delete(webviewQuarantine, recursive: true);
             return 0;
         }
         catch (Exception ex)
         {
+            if (!outcomeCommitted)
+            {
+                try { await cleanup.RollbackAsync(); }
+                catch (Exception rollbackError)
+                {
+                    ex = new AggregateException(ex, rollbackError);
+                }
+            }
+            if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                _installRoot, webviewQuarantine);
+            return outcomeCommitted && result is not null
+                ? await WriteRecoveryAsync(ex.Message, cancellationToken,
+                    result.ReleaseId, _installRoot, result.AppProcessId)
+                : await WriteRecoveryAsync(ex.Message, cancellationToken,
+                    metadata!.ReleaseId, generation);
+        }
+    }
+
+    private async Task TryAppendAppLaunchLogAsync(string message, CancellationToken cancellationToken)
+    {
+        try
+        {
             await File.AppendAllTextAsync(Path.Combine(_stateDirectory, "legacy-app-launch.log"),
-                $"Error={ex.Message}\n", CancellationToken.None);
-            // Commit đã xảy ra: giữ Owner/generation, chỉ báo recovery cho stable launch retry.
-            return await WriteRecoveryAsync(ex.Message, cancellationToken,
-                metadata!.ReleaseId, generation);
+                SensitiveDataRedactor.Redact(message), cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Diagnostic không được chặn startup recovery hoặc quyền sở hữu candidate processes.
+            Console.Error.WriteLine($"Cannot write App launch log: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 
@@ -141,12 +246,12 @@ public sealed class LegacyMigrationOrchestrator(
         try
         {
             await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-prefailure.log"),
-                $"ReleaseId={releaseId ?? "unknown"}\nError={exception.Message}", cancellationToken);
+                $"ReleaseId={releaseId ?? "unknown"}\nError={SensitiveDataRedactor.Redact(exception.Message)}", cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Diagnostics không được chặn restore watcher sau metadata/path failure.
-            Console.Error.WriteLine($"Cannot write migration pre-failure log: {ex.Message}");
+            Console.Error.WriteLine($"Cannot write migration pre-failure log: {SensitiveDataRedactor.Redact(ex.Message)}");
         }
     }
 
@@ -157,6 +262,19 @@ public sealed class LegacyMigrationOrchestrator(
         if (exit != 0) throw new InvalidOperationException($"Migration process failed with exit code {exit}.");
     }
 
+    private static string ReadReleaseId(string? generation)
+    {
+        if (generation is null) throw new InvalidDataException("Stable generation identity is missing.");
+        var bundle = Path.Combine(generation, "bundle.json");
+        if (!File.Exists(bundle)) throw new InvalidDataException("Stable bundle identity is missing.");
+        using var document = JsonDocument.Parse(File.ReadAllText(bundle));
+        var releaseId = document.RootElement.TryGetProperty("releaseId", out var camel)
+            ? camel.GetString()
+            : document.RootElement.GetProperty("ReleaseId").GetString();
+        if (string.IsNullOrWhiteSpace(releaseId)) throw new InvalidDataException("Stable bundle identity is missing.");
+        return releaseId;
+    }
+
     private ProcessStartInfo CreateStartInfo(string fileName)
     {
         var start = new ProcessStartInfo
@@ -165,7 +283,11 @@ public sealed class LegacyMigrationOrchestrator(
             WorkingDirectory = Path.GetDirectoryName(fileName)!,
             UseShellExecute = false,
         };
-        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = _stateDirectory;
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
+            Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
+                ? persistent : _stateDirectory;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = _stateDirectory;
+        start.Environment["WEBVIEW2_USER_DATA_FOLDER"] = Path.Combine(_stateDirectory, "webview2");
         return start;
     }
 
@@ -190,8 +312,10 @@ public sealed class LegacyMigrationOrchestrator(
 
     /// <summary>Persist RecoveryRequired/fallback cho pending hoặc post-commit failure.</summary>
     public async Task<int> WriteRecoveryAsync(string error, CancellationToken cancellationToken,
-        string? releaseId = null, string? generationDirectory = null)
+        string? releaseId = null, string? generationDirectory = null, int? appProcessId = null)
     {
+        error = SensitiveDataRedactor.Redact(error) ?? "Unknown recovery failure.";
+        _progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
         try
         {
             await outcomeStore.WriteAsync(new MigrationOutcome
@@ -199,6 +323,7 @@ public sealed class LegacyMigrationOrchestrator(
                 State = MigrationOutcomeState.RecoveryRequired,
                 ReleaseId = releaseId,
                 GenerationDirectory = generationDirectory,
+                AppProcessId = appProcessId,
                 Error = error,
                 ProcessExitCode = 1,
             }, cancellationToken);
@@ -207,7 +332,7 @@ public sealed class LegacyMigrationOrchestrator(
         {
             Directory.CreateDirectory(_stateDirectory);
             var fallback = $"RecoveryRequired\nReleaseId={releaseId}\nGenerationDirectory={generationDirectory}\n" +
-                $"Error={error}\nOutcomePersistenceError={storeException.Message}";
+                $"Error={error}\nOutcomePersistenceError={SensitiveDataRedactor.Redact(storeException.Message)}";
             await File.WriteAllTextAsync(Path.Combine(_stateDirectory, "legacy-bootstrap-recovery.log"),
                 fallback, CancellationToken.None);
         }

@@ -131,7 +131,7 @@ public sealed class UpdateCheckService : IAsyncDisposable
     /// thái hiện tại ngay, không gửi HTTP lần thứ hai.
     /// </summary>
     /// <returns>Kết quả lần kiểm tra.</returns>
-    public async Task<UpdateCheckResult> CheckOnceAsync()
+    public async Task<UpdateCheckResult> CheckOnceAsync(CancellationToken cancellationToken = default)
     {
         // Try-acquire không chờ: đang có check chạy thì không duplicate HTTP — trả
         // trạng thái badge đã biết (Available) hoặc Failed (im lặng, giữ nguyên state)
@@ -144,7 +144,7 @@ public sealed class UpdateCheckService : IAsyncDisposable
 
         try
         {
-            return await CheckOnceCoreAsync();
+            return await CheckOnceCoreAsync(cancellationToken);
         }
         finally
         {
@@ -152,12 +152,16 @@ public sealed class UpdateCheckService : IAsyncDisposable
         }
     }
 
-    private async Task<UpdateCheckResult> CheckOnceCoreAsync()
+    private async Task<UpdateCheckResult> CheckOnceCoreAsync(CancellationToken cancellationToken)
     {
         ReleaseInfo? release;
         try
         {
-            release = await _updates.CheckForUpdatesAsync();
+            release = await _updates.CheckForUpdatesAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -241,7 +245,7 @@ public sealed class UpdateCheckService : IAsyncDisposable
             {
                 // CheckOnceAsync đã tự catch lỗi network → Failed; catch ở đây cho lỗi
                 // cấp hệ thống (handler event ném...) để vòng lặp không chết
-                await CheckOnceAsync();
+                await CheckOnceAsync(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

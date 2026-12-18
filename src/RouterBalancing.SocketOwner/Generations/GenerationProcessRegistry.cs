@@ -33,8 +33,11 @@ public sealed class GenerationProcessHandle : IDisposable
         }
     }
 
-    internal async Task StopIfIdentityMatchesAsync()
+    internal async Task StopIfIdentityMatchesAsync(TimeSpan? gracefulTimeout = null)
     {
+        if (gracefulTimeout is not null && await WaitForExitAsync(gracefulTimeout.Value)) return;
+        if (gracefulTimeout is not null)
+            Console.Error.WriteLine($"Generation {GenerationId} did not exit within {gracefulTimeout.Value}; forcing registered-process stop.");
         try
         {
             using var current = Process.GetProcessById(ProcessId);
@@ -61,6 +64,7 @@ public sealed class GenerationProcessRegistry : IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<Guid, GenerationProcessHandle> _processes = [];
+    private readonly Dictionary<Guid, Task> _retirements = [];
 
     /// <summary>Đăng ký một process cho generation duy nhất.</summary>
     public void Register(GenerationProcessHandle process)
@@ -81,22 +85,48 @@ public sealed class GenerationProcessRegistry : IDisposable
                 && process.ProcessId == processId && process.StartedUtcTicks == startedUtcTicks;
     }
 
-    /// <summary>Retire đúng process identity/start-time đã đăng ký.</summary>
-    public async Task RetireAsync(Guid generationId)
+    /// <summary>Retire đúng process identity/start-time; mọi caller await cùng stop/dispose task.</summary>
+    public Task RetireAsync(Guid generationId, TimeSpan? gracefulTimeout = null)
     {
-        GenerationProcessHandle? process;
         lock (_sync)
         {
-            _processes.Remove(generationId, out process);
+            if (_retirements.TryGetValue(generationId, out var existing)) return existing;
+            _processes.Remove(generationId, out var process);
+            var retirement = RetireCoreAsync(process, gracefulTimeout);
+            _retirements.Add(generationId, retirement);
+            return AwaitRetirementAsync(generationId, retirement);
         }
-        if (process is not null) await process.StopIfIdentityMatchesAsync();
+    }
+
+    private async Task AwaitRetirementAsync(Guid generationId, Task retirement)
+    {
+        await retirement;
+        lock (_sync)
+        {
+            if (_retirements.TryGetValue(generationId, out var current)
+                && ReferenceEquals(current, retirement))
+            {
+                _retirements.Remove(generationId);
+            }
+        }
+    }
+
+    private static async Task RetireCoreAsync(GenerationProcessHandle? process, TimeSpan? gracefulTimeout)
+    {
+        if (process is not null)
+        {
+            try { await process.StopIfIdentityMatchesAsync(gracefulTimeout); }
+            finally { process.Dispose(); }
+        }
     }
 
     /// <summary>Retire toàn bộ registered processes theo operator stop.</summary>
-    public async Task RetireAllAsync()
+    public async Task RetireAllAsync(TimeSpan? gracefulTimeout = null)
     {
-        foreach (var generationId in _processes.Keys.ToArray())
-            await RetireAsync(generationId);
+        Guid[] generationIds;
+        lock (_sync) generationIds = _processes.Keys.Concat(_retirements.Keys).Distinct().ToArray();
+        foreach (var generationId in generationIds)
+            await RetireAsync(generationId, gracefulTimeout);
     }
 
     /// <summary>Đóng managed handles; process còn sống được để lại theo generation lifetime.</summary>

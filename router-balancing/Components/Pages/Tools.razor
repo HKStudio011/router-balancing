@@ -324,6 +324,7 @@ else
     private IReadOnlyList<string> _skipped = [];
     private string? _newKeyPlaintext;
     private string _baseUrl = string.Empty;
+    private readonly LatestOnlyRunner _previewRunner = new();
 
     // Component đã gỡ — callback InvokeAsync có thể chạy muộn sau Dispose (mirror ApiMonitorPanel)
     private bool _disposed;
@@ -410,19 +411,18 @@ else
     /// <summary>Sinh lại JSON preview từ model/combo đang tick; không tick gì → xoá preview.</summary>
     private async Task RegenerateAsync()
     {
-        if (_selected.Count == 0 && _selectedCombos.Count == 0)
-        {
-            _json = null;
-            _skipped = [];
-            return;
-        }
-
         try
         {
-            var result = await ConfigSvc.GenerateAsync(
-                _selected.ToArray(), _selectedCombos.ToArray(), _baseUrl, _apiKey);
-            _json = result.Json;
-            _skipped = result.SkippedKeys;
+            var outcome = await _previewRunner.RunAsync(async ct =>
+            {
+                if (_selected.Count == 0 && _selectedCombos.Count == 0)
+                    return (OpenCodeConfigResult?)null;
+                return await ConfigSvc.GenerateAsync(
+                    _selected.ToArray(), _selectedCombos.ToArray(), _baseUrl, _apiKey, ct);
+            });
+            if (!outcome.IsLatest) return;
+            _json = outcome.Value?.Json;
+            _skipped = outcome.Value?.SkippedKeys ?? [];
         }
         catch (Exception ex)
         {
@@ -633,6 +633,7 @@ else
         Proxy.StateChanged -= OnProxyStateChanged;
         L.LanguageChanged -= OnLanguageChanged;
 
+        _previewRunner.Dispose();
         // Đánh dấu sau unsubscribe — callback InvokeAsync có thể còn đang đợi trên dispatcher
         _disposed = true;
     }

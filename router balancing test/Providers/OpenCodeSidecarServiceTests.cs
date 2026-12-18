@@ -99,6 +99,22 @@ public class OpenCodeSidecarServiceTests
     /// Đếm process theo tên file unique để không lẫn sidecar của app đang chạy.
     /// </summary>
     [Fact]
+    public async Task EnsureStartedAsync_WhenJobAssignmentFails_ReturnsFalseWithoutPublishingBaseUrl()
+    {
+        var binaryPath = FindSidecarBinary();
+        if (binaryPath is null || !OperatingSystem.IsWindows()) return;
+        var job = WindowsProcessJob.TryCreate();
+        Assert.NotNull(job);
+        job!.Dispose(); // Assign chắc chắn trả false cho mọi process mới start.
+
+        using var service = new OpenCodeSidecarService(binaryPath, NullLogger<OpenCodeSidecarService>.Instance, job);
+        var started = await service.EnsureStartedAsync();
+
+        Assert.False(started);
+        Assert.Null(service.BaseUrl);
+    }
+
+    [Fact]
     public async Task EnsureStartedAsync_WhenCalledConcurrently_StartsSingleSidecarProcess()
     {
         var binaryPath = FindSidecarBinary();

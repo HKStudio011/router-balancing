@@ -172,7 +172,7 @@ public class OllamaTagsMetadataProviderTests : IDisposable
         Assert.Equal(
             [(ModalityDirection.Input, ModalityKind.Image)],
             patch.Modalities.Keys.ToArray());
-        Assert.Empty(patch.ReasoningEfforts);
+        Assert.Null(patch.ReasoningEfforts);
     }
 
     [Fact]
@@ -214,7 +214,7 @@ public class OllamaTagsMetadataProviderTests : IDisposable
         var patch = MetadataPatchMapper.From(meta);
         Assert.Empty(patch.Capabilities);
         Assert.Empty(patch.Modalities);
-        Assert.Empty(patch.ReasoningEfforts);
+        Assert.Null(patch.ReasoningEfforts);
     }
 
     [Fact]

@@ -32,6 +32,8 @@ public static class PublicRequestEndpoints
             ForwardAsync(context, registry, ProxyEndpoint.Responses));
         app.MapPost("/v1/requests/{id}/cancel", async (string id, HttpContext context) =>
         {
+            using var admission = await AdmitOrRejectAsync(context, registry);
+            if (admission is null) return;
             var authorization = await controls.AuthorizeAsync(id, ReadPublicHeaders(context), context.RequestAborted);
             if (authorization.StatusCode != 200)
             {
@@ -54,6 +56,8 @@ public static class PublicRequestEndpoints
         });
         app.MapPost("/v1/requests/{id}/priority", async (string id, PriorityUpdate update, HttpContext context) =>
         {
+            using var admission = await AdmitOrRejectAsync(context, registry);
+            if (admission is null) return;
             var authorization = await controls.AuthorizeAsync(id, ReadPublicHeaders(context), context.RequestAborted);
             if (authorization.StatusCode != 200)
             {
@@ -168,7 +172,9 @@ public static class PublicRequestEndpoints
                     if (exchange.GenerationId == generation.Id
                         && exchange.OwnershipRevision == frame.OwnershipRevision)
                         throw new InvalidOperationException("Withdrawal could not be reassigned safely.");
-                    // Stream cũ đã tới terminal nhưng vẫn có thể còn buffered frames; chỉ dispose cuối request.
+                    // Withdrawn đã được consume nên attempt cũ không còn được dùng nữa;
+                    // dispose trước khi thay reference bằng replacement để không rò HTTP/2 resources.
+                    call.Dispose();
                     generation = registry.Get(exchange.GenerationId);
                     envelope = CreateEnvelope(exchange);
                     attemptGenerationId = envelope.GenerationId;
@@ -219,9 +225,11 @@ public static class PublicRequestEndpoints
     private static async Task ForwardPublicResourceAsync(HttpContext context,
         GenerationClientRegistry registry, PublicResource resource)
     {
+        using var admission = await AdmitOrRejectAsync(context, registry);
+        if (admission is null) return;
         if (resource == PublicResource.Models)
         {
-            var generation = registry.Current;
+            var generation = admission.Generation;
             var request = new PublicResourceRequest
             {
                 GenerationId = generation.Id.ToString(),
@@ -267,6 +275,20 @@ public static class PublicRequestEndpoints
         await context.Response.WriteAsJsonAsync(new { requests = items }, context.RequestAborted);
     }
 
+    private static async Task<GenerationAdmission?> AdmitOrRejectAsync(HttpContext context,
+        GenerationClientRegistry registry)
+    {
+        try
+        {
+            return registry.Admit(0);
+        }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.ResourceExhausted)
+        {
+            await WriteErrorAsync(context, 503, ex.Status.Detail);
+            return null;
+        }
+    }
+
     private static IReadOnlyDictionary<string, string> ReadPublicHeaders(HttpContext context)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -308,7 +330,7 @@ public static class PublicRequestEndpoints
     private static int MapStatus(StatusCode status) => status switch
     {
         StatusCode.InvalidArgument => 400,
-        StatusCode.ResourceExhausted => 503,
+        StatusCode.ResourceExhausted or StatusCode.Unavailable => 503,
         StatusCode.Unauthenticated => 401,
         StatusCode.PermissionDenied => 403,
         StatusCode.NotFound => 404,
@@ -316,10 +338,10 @@ public static class PublicRequestEndpoints
         _ => 500,
     };
 
-    private static RequestPriority ParsePriority(string? value) => value switch
+    private static RequestPriority ParsePriority(string? value) => value?.Trim().ToLowerInvariant() switch
     {
-        "max" or "highest" => RequestPriority.Highest,
         "high" => RequestPriority.High,
+        "max" or "highest" => RequestPriority.Highest,
         _ => RequestPriority.Normal,
     };
 

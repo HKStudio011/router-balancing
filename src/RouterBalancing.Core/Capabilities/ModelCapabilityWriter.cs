@@ -38,7 +38,17 @@ public sealed class ModelCapabilityWriter : IModelCapabilityWriter
             if (!present && !sourceIsCompleteList) continue;
             await UpsertModalityAsync(db, modelId, direction, modality, knownAbsent: !present, source, ct);
         }
-        foreach (var level in NormalizeLevels(patch.ReasoningEfforts))
+        var efforts = NormalizeLevels(patch.ReasoningEfforts).ToHashSet(StringComparer.Ordinal);
+        if (sourceIsCompleteList && patch.ReasoningEfforts is not null)
+        {
+            // Full snapshot: level biến mất là negative statement của ĐÚNG nguồn này.
+            // null vẫn là "không rõ" và không được vào nhánh xóa.
+            await db.ModelReasoningEfforts
+                .Where(row => row.ModelId == modelId && row.Source == source
+                    && !efforts.Contains(row.Level))
+                .ExecuteDeleteAsync(ct);
+        }
+        foreach (var level in efforts)
             await UpsertEffortAsync(db, modelId, level, source, ct);
         await SaveChangesAsync(db, nameof(ApplyAsync), modelId, ct);
         await tx.CommitAsync(ct);
@@ -191,8 +201,9 @@ public sealed class ModelCapabilityWriter : IModelCapabilityWriter
     /// hoa/thường — "High" và "high" sẽ thành hai dòng nếu không chuẩn hoá.
     /// Level rỗng sau trim là giá trị vô nghĩa, bỏ qua.
     /// </summary>
-    private static IEnumerable<string> NormalizeLevels(IReadOnlySet<string> levels) =>
-        levels.Select(l => l.Trim().ToLowerInvariant()).Where(l => l.Length > 0).Distinct();
+    private static IEnumerable<string> NormalizeLevels(IReadOnlySet<string>? levels) =>
+        (levels ?? new HashSet<string>()).Select(l => l.Trim().ToLowerInvariant())
+            .Where(l => l.Length > 0).Distinct();
 
     private async Task DeleteByClearKeyAsync(RouterBalancingDbContext db, long modelId,
         string kind, string key, CancellationToken ct)

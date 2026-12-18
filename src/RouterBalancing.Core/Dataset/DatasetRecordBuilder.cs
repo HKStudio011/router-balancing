@@ -88,17 +88,22 @@ public static class DatasetRecordBuilder
         }
 
         // Parse body bằng JsonDocument: GetRawText() giữ nguyên byte của messages/tools/input (brief Task 3, điểm a).
-        JsonDocument bodyDoc;
+        // using bao phủ mọi early return ở BuildParsedBody, kể cả malformed completion và truncated record.
         try
         {
-            bodyDoc = JsonDocument.Parse(capture.ClientBody);
+            using var bodyDoc = JsonDocument.Parse(capture.ClientBody);
+            return BuildParsedBody(capture, bodyDoc, isLargeRecord);
         }
         catch (JsonException)
         {
             // Body không phải JSON hợp lệ: không có messages/tools để ghi — Empty, không ném.
             return new DatasetBuildResult(null, DatasetSkipReason.Empty);
         }
+    }
 
+    private static DatasetBuildResult BuildParsedBody(DatasetCapture capture, JsonDocument bodyDoc,
+        bool isLargeRecord)
+    {
         var bodyRoot = bodyDoc.RootElement;
 
         JsonNode? completionDoc;

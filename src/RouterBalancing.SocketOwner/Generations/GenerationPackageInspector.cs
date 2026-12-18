@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 
 namespace RouterBalancing.SocketOwner.Generations;
@@ -20,16 +21,61 @@ public static class GenerationPackageInspector
         return Validate(finalDirectory, generationsRoot, expectedReleaseId, packagePath, signaturePath, publicKey);
     }
 
+    /// <summary>Production validation cho verified staging có tên ngẫu nhiên, vẫn pin trust root.</summary>
+    public static GenerationBundleManifest ValidateTrustedCandidate(string candidateDirectory,
+        string expectedReleaseId, string packagePath, string signaturePath)
+    {
+#if DEBUG
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : GenerationTrustedReleaseKey.PublicKeyBase64;
+#else
+        var publicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
+#endif
+        return ValidateCandidate(candidateDirectory, expectedReleaseId, packagePath, signaturePath, publicKey);
+    }
+
+    /// <summary>Validate payload đã extract bằng manifest/hash; không yêu cầu giữ ZIP hoặc chữ ký bên trong install root.</summary>
+    public static GenerationBundleManifest ValidateCurrentPayload(string payloadDirectory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(payloadDirectory);
+        var root = Path.GetFullPath(payloadDirectory);
+        var manifestPath = GenerationBundleManifestLoader.SafePayloadPath(root, "bundle.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var releaseId = document.RootElement.TryGetProperty("releaseId", out var camel)
+            ? camel.GetString()
+            : document.RootElement.GetProperty("ReleaseId").GetString();
+        if (string.IsNullOrWhiteSpace(releaseId)) throw new InvalidDataException("Current payload release is missing.");
+        var manifest = GenerationBundleManifestLoader.LoadAndValidate(root, releaseId, "win-x64");
+        foreach (var entryPoint in new[] { "router-balancing.exe", "Owner/RouterBalancing.SocketOwner.exe" })
+        {
+            if (!File.Exists(GenerationBundleManifestLoader.SafePayloadPath(root, entryPoint)))
+                throw new InvalidDataException($"Current payload entry point is missing: {entryPoint}");
+        }
+        return manifest;
+    }
+
+    /// <summary>Validate verified staging path, ECDSA signature và đồng nhất bundle/payload.</summary>
+    public static GenerationBundleManifest ValidateCandidate(string candidateDirectory, string expectedReleaseId,
+        string packagePath, string signaturePath, string publicKeyBase64) =>
+        ValidateCore(candidateDirectory, expectedReleaseId, packagePath, signaturePath, publicKeyBase64, null);
+
     /// <summary>Validate final immutable path, ECDSA package signature và mọi file hash.</summary>
     public static GenerationBundleManifest Validate(string finalDirectory, string generationsRoot,
-        string expectedReleaseId, string packagePath, string signaturePath, string publicKeyBase64)
+        string expectedReleaseId, string packagePath, string signaturePath, string publicKeyBase64) =>
+        ValidateCore(finalDirectory, expectedReleaseId, packagePath, signaturePath, publicKeyBase64, generationsRoot);
+
+    private static GenerationBundleManifest ValidateCore(string finalDirectory, string expectedReleaseId,
+        string packagePath, string signaturePath, string publicKeyBase64, string? immutableGenerationsRoot)
     {
         GenerationBundleManifestLoader.ValidateReleaseId(expectedReleaseId);
-        var root = Path.GetFullPath(generationsRoot);
-        var expected = Path.GetFullPath(Path.Combine(root, expectedReleaseId));
-        if (!string.Equals(Path.GetFullPath(finalDirectory), expected, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Generation final path is outside the immutable layout.");
-        _ = GenerationBundleManifestLoader.SafePayloadPath(root, expectedReleaseId);
+        if (immutableGenerationsRoot is not null)
+        {
+            var root = Path.GetFullPath(immutableGenerationsRoot);
+            var expected = Path.GetFullPath(Path.Combine(root, expectedReleaseId));
+            if (!string.Equals(Path.GetFullPath(finalDirectory), expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Generation final path is outside the immutable layout.");
+            _ = GenerationBundleManifestLoader.SafePayloadPath(root, expectedReleaseId);
+        }
         if (!File.Exists(packagePath) || !File.Exists(signaturePath))
             throw new InvalidDataException("Generation package or signature is missing.");
         try

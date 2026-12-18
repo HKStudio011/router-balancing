@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.Text.Json;
+using RouterBalancing.Contracts.Updates;
+using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
@@ -8,6 +12,13 @@ namespace router_balancing.Services;
 /// <summary>Chạy generation updater và để Owner điều phối handoff mà không quit UI.</summary>
 public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
 {
+    private readonly IAppSettingsService? _appSettings;
+
+    public GenerationalUpdateLauncher(IAppSettingsService? appSettings = null) => _appSettings = appSettings;
+
+    internal (int Port, bool LanAccess) ResolveConnectionSettings() =>
+        (_appSettings?.Port ?? 5280, _appSettings?.LanAccess == true);
+
     private async Task<bool> RunInitialMigrationAsync(string zipPath, string releaseId)
     {
         var installRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
@@ -32,7 +43,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         using (var stageProcess = Process.Start(stage)
             ?? throw new InvalidOperationException("Generation staging could not be started."))
         {
-            await stageProcess.WaitForExitAsync();
+            await WaitForProcessExitAsync(stageProcess, TimeSpan.FromMinutes(2));
             if (stageProcess.ExitCode != 0) return false;
         }
         var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
@@ -46,7 +57,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--signature");
         start.ArgumentList.Add(zipPath + ".sig");
         start.ArgumentList.Add("--public-key");
-        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add(ReleasePublicKey());
         start.ArgumentList.Add("--release-id");
         start.ArgumentList.Add(releaseId);
         start.ArgumentList.Add("--port");
@@ -54,10 +65,10 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         start.ArgumentList.Add("--owner-exe");
         start.ArgumentList.Add(ownerExe);
         start.ArgumentList.Add("--state-directory");
-        start.ArgumentList.Add(StoragePathProvider.GetDataDirectory());
+        start.ArgumentList.Add(StoragePathProvider.GetRuntimeDirectory());
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Legacy migration could not be started.");
-        await process.WaitForExitAsync();
+        await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(2));
         if (process.ExitCode != 0) return false;
         StartApplicationAfterCurrentExit(generationDirectory);
         return true;
@@ -79,59 +90,214 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         });
     }
 
-    private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
-        OwnerControlGrpcClient owner)
+    internal static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCommitAsync(
+        IOwnerHandoffClient owner, TimeSpan? timeout = null)
     {
-        while (true)
+        using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(2));
+        try
         {
-            var snapshot = await owner.GetHandoffAsync();
-            if (snapshot.State == "Committed") return snapshot;
-            if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
-                throw new InvalidOperationException($"Handoff failed: {snapshot.State} {snapshot.FailureReason}");
-            await Task.Delay(100);
+            while (true)
+            {
+                // WaitAsync giữ deadline ngay cả khi transport/fake không tôn trọng cancellation token.
+                var snapshot = await owner.GetHandoffAsync(deadline.Token).WaitAsync(deadline.Token);
+                if (snapshot.State == "Committed") return snapshot;
+                if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
+                    throw new InvalidOperationException($"Handoff failed: {snapshot.State} {SensitiveDataRedactor.Redact(snapshot.FailureReason)}");
+                await Task.Delay(100, deadline.Token);
+            }
         }
-        throw new TimeoutException("Handoff did not commit.");
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            try
+            {
+                var acknowledgement = await owner.CancelHandoffAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                return await WaitForCancellationOutcomeAsync(owner, acknowledgement.Accepted);
+            }
+            catch (Exception ex) when (ex is not TimeoutException && ex is not InvalidOperationException)
+            {
+                throw new TimeoutException("Handoff timed out and cancellation could not be confirmed.", ex);
+            }
+        }
+    }
+
+    private static async Task<RouterBalancing.Contracts.Owner.V1.HandoffSnapshot> WaitForCancellationOutcomeAsync(
+        IOwnerHandoffClient owner, bool accepted)
+    {
+        using var confirmation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (true)
+            {
+                var snapshot = await owner.GetHandoffAsync(confirmation.Token).WaitAsync(confirmation.Token);
+                if (snapshot.State == "Committed") return snapshot;
+                if (!accepted) throw new TimeoutException("Handoff cancellation was not accepted by Owner.");
+                if (snapshot.State == "Aborted")
+                    throw new TimeoutException("Handoff did not commit before the deadline and was rolled back.");
+                if (snapshot.State is "Faulted" or "RecoveryRequired")
+                    throw new InvalidOperationException($"Handoff rollback failed: {snapshot.State} {SensitiveDataRedactor.Redact(snapshot.FailureReason)}");
+                await Task.Delay(50, confirmation.Token);
+            }
+        }
+        catch (OperationCanceledException) when (confirmation.IsCancellationRequested)
+        {
+            throw new TimeoutException("Handoff rollback could not be confirmed before the confirmation deadline.");
+        }
+    }
+
+    internal static async Task WaitForProcessExitAsync(Process process, TimeSpan timeout)
+    {
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            throw new TimeoutException($"Updater process {process.Id} did not exit within {timeout}.");
+        }
     }
 
     private readonly string _launchSettingsPath = Path.Combine(
-        StoragePathProvider.GetDataDirectory(), "owner-launch.json");
+        StoragePathProvider.GetRuntimeDirectory(), "owner-launch.json");
 
     /// <inheritdoc/>
     public async Task<bool> PrepareAsync(string zipPath, string releaseId)
     {
+        OwnerControlClientFactory.OwnerLaunchSettings settings;
         if (!File.Exists(_launchSettingsPath))
-            return await RunInitialMigrationAsync(zipPath, releaseId);
-        var settings = OwnerControlClientFactory.ParseLaunchSettings(
-            await File.ReadAllTextAsync(_launchSettingsPath));
-        var generationsRoot = Directory.GetParent(settings.GenerationDirectory)?.FullName
-            ?? throw new InvalidOperationException("Generation directory has no parent.");
-        var updater = Path.Combine(AppContext.BaseDirectory, "RouterBalancing.Updater.exe");
-        var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
-        start.ArgumentList.Add("--generation");
+        {
+            var stableRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+                .ResolveInstallRoot(AppContext.BaseDirectory);
+            if (!File.Exists(Path.Combine(stableRoot, "component-manifest.json")))
+                return await RunInitialMigrationAsync(zipPath, releaseId);
+            var connection = ResolveConnectionSettings();
+            settings = new OwnerControlClientFactory.OwnerLaunchSettings(
+                Path.Combine(stableRoot, "Owner", "RouterBalancing.SocketOwner.exe"), stableRoot,
+                zipPath, zipPath + ".sig", ReleasePublicKey(), connection.Port,
+                Path.Combine(StoragePathProvider.GetRuntimeDirectory(), "runtime"),
+                LanAccess: connection.LanAccess, CurrentPayload: true);
+        }
+        else
+        {
+            settings = OwnerControlClientFactory.ParseLaunchSettings(
+                await File.ReadAllTextAsync(_launchSettingsPath));
+        }
+        var generationsRoot = settings.CurrentPayload
+            ? settings.GenerationDirectory
+            : Directory.GetParent(settings.GenerationDirectory)?.FullName
+                ?? throw new InvalidOperationException("Generation directory has no parent.");
+        var stagingRoot = Path.Combine(settings.RoleDirectory, "update-staging");
+        var progress = UpdateProgressReporter.ForRoleDirectory(settings.RoleDirectory);
+        progress.Report("Verification");
+        var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot,
+            ReleasePublicKey());
+        progress.Report("Extraction");
+        var start = new ProcessStartInfo
+        {
+            FileName = prepared.ExecutablePath,
+            WorkingDirectory = prepared.WorkingDirectory,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("--supervise");
         start.ArgumentList.Add("--zip");
         start.ArgumentList.Add(zipPath);
         start.ArgumentList.Add("--signature");
         start.ArgumentList.Add(zipPath + ".sig");
         start.ArgumentList.Add("--public-key");
-        start.ArgumentList.Add(PackageSignatureVerifier.ReleasePublicKeyBase64);
+        start.ArgumentList.Add(ReleasePublicKey());
         start.ArgumentList.Add("--release-id");
         start.ArgumentList.Add(releaseId);
         start.ArgumentList.Add("--staging-root");
-        start.ArgumentList.Add(Path.Combine(generationsRoot, "staging"));
+        start.ArgumentList.Add(stagingRoot);
         start.ArgumentList.Add("--generations-root");
         start.ArgumentList.Add(generationsRoot);
         start.ArgumentList.Add("--owner-role-directory");
         start.ArgumentList.Add(settings.RoleDirectory);
-        using var process = Process.Start(start)
-            ?? throw new InvalidOperationException("Generation updater could not be started.");
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0) return false;
-        var roleBootstrap = new OwnerRoleBootstrap(settings.RoleDirectory);
-        using var owner = new OwnerControlGrpcClient(await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater));
-        var committed = await WaitForCommitAsync(owner);
-        var finalDirectory = Path.Combine(generationsRoot, releaseId);
-        StartApplicationAfterCurrentExit(finalDirectory);
-        _ = committed;
-        return true;
+        start.ArgumentList.Add("--current-payload-root");
+        start.ArgumentList.Add(settings.GenerationDirectory);
+        start.ArgumentList.Add("--public-port");
+        start.ArgumentList.Add(settings.Port.ToString());
+        start.ArgumentList.Add("--data-directory");
+        start.ArgumentList.Add(StoragePathProvider.GetDataDirectory());
+        start.ArgumentList.Add("--runtime-directory");
+        start.ArgumentList.Add(StoragePathProvider.GetRuntimeDirectory());
+        start.ArgumentList.Add("--lan-access");
+        start.ArgumentList.Add(settings.LanAccess.ToString());
+        using var currentApp = Process.GetCurrentProcess();
+        start.ArgumentList.Add("--old-app-pid");
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        start.ArgumentList.Add("--old-app-started-utc-ticks");
+        start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
+        Process? process = null;
+        var cleanupStaging = false;
+        try
+        {
+            process = Process.Start(start)
+                ?? throw new InvalidOperationException("Generation updater supervisor could not be started.");
+            progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0)
+            {
+                progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
+                return false;
+            }
+            var outcome = Path.Combine(settings.RoleDirectory, "supervised-update-result.json");
+            if (!File.Exists(outcome))
+            {
+                progress.Complete(ready: false, ComponentUpdateOutcome.RecoveryRequired);
+                return false;
+            }
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outcome));
+            var state = document.RootElement.GetProperty("state").GetString();
+            cleanupStaging = state is "Committed" or "RolledBack";
+            var terminal = state == "Committed" ? ComponentUpdateOutcome.Committed
+                : state == "RolledBack" ? ComponentUpdateOutcome.RolledBack
+                : ComponentUpdateOutcome.RecoveryRequired;
+            progress.Complete(cleanupStaging, terminal);
+            return cleanupStaging;
+        }
+        finally
+        {
+            // RecoveryRequired phải giữ prepared manifest/updater làm evidence và recovery source.
+            if (cleanupStaging) CleanupSupervisorStagingIfExited(process, prepared.StagingDirectory);
+            process?.Dispose();
+        }
+    }
+
+    private static string ReleasePublicKey()
+    {
+#if DEBUG
+        return Environment.GetEnvironmentVariable("ROUTER_BALANCING_RELEASE_PUBLIC_KEY")
+            is { Length: > 0 } overrideKey ? overrideKey : PackageSignatureVerifier.ReleasePublicKeyBase64;
+#else
+        return PackageSignatureVerifier.ReleasePublicKeyBase64;
+#endif
+    }
+
+    internal static void CleanupSupervisorStagingIfExited(Process? process, string stagingDirectory)
+    {
+        bool exited;
+        try { exited = process is null || process.HasExited; }
+        catch (InvalidOperationException) { exited = false; }
+        if (exited)
+        {
+            CleanupSupervisorStaging(stagingDirectory);
+            return;
+        }
+        Console.Error.WriteLine("Supervisor staging retained because the updater has not exited.");
+    }
+
+    internal static void CleanupSupervisorStaging(string stagingDirectory)
+    {
+        try
+        {
+            if (Directory.Exists(stagingDirectory)) Directory.Delete(stagingDirectory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Supervisor staging cleanup failed: {SensitiveDataRedactor.Redact(ex.Message)}");
+        }
     }
 }

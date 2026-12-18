@@ -84,6 +84,33 @@ public sealed class RequestQueue : IRequestQueue
     public bool TryRemove(string id, [NotNullWhen(true)] out ProxyRequest? request) =>
         Remove(id, fireChanged: true, out request);
 
+    /// <inheritdoc/>
+    public bool TryRemoveBatch(IReadOnlyList<string> ids, out IReadOnlyList<ProxyRequest> removed)
+    {
+        lock (_lock)
+        {
+            var candidates = new List<ProxyRequest>(ids.Count);
+            var unique = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var id in ids)
+            {
+                if (!unique.Add(id) || !_byId.TryGetValue(id, out var candidate))
+                {
+                    removed = [];
+                    return false;
+                }
+                candidates.Add(candidate);
+            }
+            foreach (var candidate in candidates)
+            {
+                _byId.Remove(candidate.Id);
+                Bucket(candidate.Priority).Remove(candidate.Sequence);
+            }
+            removed = candidates;
+        }
+        if (ids.Count > 0) Changed?.Invoke();
+        return true;
+    }
+
     private bool Remove(string id, bool fireChanged, [NotNullWhen(true)] out ProxyRequest? request)
     {
         lock (_lock)

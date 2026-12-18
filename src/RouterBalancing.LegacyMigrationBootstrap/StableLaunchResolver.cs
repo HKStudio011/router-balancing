@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Core.Logging;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -23,9 +24,17 @@ public static class StableLaunchResolver
     {
         ArgumentException.ThrowIfNullOrEmpty(installRoot);
         ArgumentException.ThrowIfNullOrEmpty(stateDirectory);
+        var currentRoot = Path.GetFullPath(installRoot);
+        // Hop released v1.12.4 có App/Owner ở root nhưng vẫn phải chạy migration guard một lần.
+        var legacyMigration = File.Exists(Path.Combine(currentRoot, "LegacyMigration", "metadata.json"));
+        var currentApp = Path.Combine(currentRoot, "App", "router-balancing.exe");
+        var currentOwner = Path.Combine(currentRoot, "Owner", "RouterBalancing.SocketOwner.exe");
+        if (!legacyMigration && File.Exists(currentApp) && File.Exists(currentOwner))
+            return new StableLaunchDecision(StableLaunchMode.StableLaunch, currentApp,
+                GenerationDirectory: currentRoot);
+
         var recordPath = Path.Combine(stateDirectory, "owner-launch.json");
-        if (!File.Exists(recordPath))
-            return new StableLaunchDecision(StableLaunchMode.Migrate);
+        if (!File.Exists(recordPath)) return new StableLaunchDecision(StableLaunchMode.Migrate);
 
         try
         {
@@ -58,12 +67,15 @@ public static class StableLaunchResolver
             if (!File.Exists(app) || !File.Exists(owner))
                 return Recovery("Committed generation is missing its App or Owner executable.");
 
-            return new StableLaunchDecision(StableLaunchMode.StableLaunch, app);
+            // Guard vẫn hiện diện nghĩa là cleanup chưa commit; không stable-launch nested và bỏ qua nó.
+            return legacyMigration
+                ? new StableLaunchDecision(StableLaunchMode.Migrate)
+                : new StableLaunchDecision(StableLaunchMode.StableLaunch, app);
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException
             or UnauthorizedAccessException or ArgumentException)
         {
-            return Recovery("Committed launch record is invalid: " + ex.Message);
+            return Recovery("Committed launch record is invalid: " + SensitiveDataRedactor.Redact(ex.Message));
         }
     }
 
