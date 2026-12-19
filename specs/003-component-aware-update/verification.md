@@ -51,8 +51,11 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 
 - Acceptance run `50357855023`: request-response và simulated-update-request PASS; Dataset update/restart **PASS** với 4 request IDs/4 records đúng một lần, `requestsWithAppUiClosed=true`, `inFlightUpdateWindowObserved=true`, `migrationPort=65386`, `configuredPublicPort=8417`. Dataset oracle stop đúng App identity (không kill Owner/Keeper) và đọc configured port sau migration.
 - Fresh interactive UI không chạy trên hosted runner vì `InstallRdpSessionHost` yêu cầu restart. Scenario này được rút khỏi hosted PR gate và vẫn là manual acceptance, không phải PASS; script interactive chỉ dành cho Windows VM phù hợp. T008/T017/T020/T032/T038 vẫn mở.
-
-Pending latest PR checks, merge, tag, published prerelease workflow, production signatures/attestation và downloaded asset verification. Kết quả sẽ được thêm sau khi có evidence thật.
+- PR #79 merge commit `127fb1739a83867b012b1d71c757f51b8797ada9`: hosted acceptance **PASS** và master CI `50373513707` **PASS**. Merged-result local suite: **2218 total / 2176 passed / 0 failed / 42 skipped** trong 12m26s. Unrelated CI-only flaky failures trước đó không xuất hiện ở rerun/master CI.
+- Annotated tag `v1.13.5` dereference tới merge commit trên; GitHub Release URL **https://github.com/HKStudio011/router-balancing/releases/tag/v1.13.5**, `isPrerelease=true`, **không promote latest**.
+- Release workflow attempt 2 đúng **Build component package**; attempt 1 sai do repo variable `LEGACY_BRIDGE_PACKAGE_ID=v1.13.5` nên bị từ chối và không được chấp nhận. Variable đã đặt `v1.13.1` cho bridge cũ; attempt 2 có `Download released v1.12.4 backup` và `Build legacy bridge package` skip.
+- GitHub asset `router-balancing-v1.13.5-win.zip`: **311,947,874 bytes**, SHA-256 `b06f38a3456e0ab07f00c3841d1f2282a6b480e9d189d8da11d8a2aab14c66c5`; `.sig` và `SHA256SUMS.txt` đã upload. ECDSA release signature, asset digests và `gh attestation verify` cho cả ZIP/`.sig` với workflow/release ref/merge digest **PASS**.
+- Extracted component payload có 1,592 bundle files và 1,588 component files; **3,180 manifest entries** khớp SHA-256. Không có `LegacyMigration/`, `LegacyBackup/` hoặc WebView runtime entries trong payload. App `FileVersion=1.13.5.0`; root bootstrapper vẫn `1.0.0.0` riêng và không dùng làm App identity.
 
 ## Spec Kit convergence và manual-test outcome
 
