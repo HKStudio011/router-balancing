@@ -15,6 +15,7 @@ Bản vá prerelease cho manual acceptance từ `v1.12.4`. Không promote latest
 - Full serial suite cuối: **2225 total / 2183 passed / 0 failed / 42 skipped**.
 - Simulated update từ released `v1.12.4` với package chứa fix: **PASS**.
 - Cross-volume recovery và legacy AppData quarantine có regression riêng; kết quả final sẽ ghi trong `verification.md`.
+- Isolated E2E từ `v1.12.4` lên `v1.13.6` trên `DESKTOP-81BG` trong interactive session 4: **PASS**; migration `Committed`, App/Owner/Keeper khởi động và responsive. Launch từ service session 0 không phải GUI acceptance và đã được phân biệt rõ trong evidence.
 
 ## GitHub release asset
 
