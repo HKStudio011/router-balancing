@@ -64,6 +64,8 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Update modal toàn màn hình chỉ chặn khi update đang chạy; terminal/recent progress thành card không chặn, đóng được. Root console bootstrapper vẫn tự đóng sau App readiness — đây là launcher, không phải App crash.
 - Focused recovery/modal suites sau các fix: **117 total / 115 passed / 0 failed / 2 explicit skips**; junction-marker regression RED trước fix và PASS sau fix. App v1.13.6 build PASS, `FileVersion=1.13.6.0`.
 - Full serial suite cuối sau junction fix: **2225 total / 2183 passed / 0 failed / 42 skipped** trong 11m02s.
+- PR #81 merge commit `6fbc5bae7ef4fb1ea789fa11d2a4d6e1a0939fec`; CI build-and-test và hosted acceptance đều **PASS**. Annotated tag `v1.13.6` dereference tới merge commit; GitHub Release **https://github.com/HKStudio011/router-balancing/releases/tag/v1.13.6** là prerelease, không promote latest.
+- Release workflow `50578685195` đúng **Build component package** và skip legacy bridge. GitHub ZIP **311,952,856 bytes**, SHA-256 `deadc7055909fe0125d5cfa8b0661ebd4ac96009efd06407b1d7a5cde6fc89b4`; ECDSA `.sig`, `SHA256SUMS.txt`, asset digests, attestation và 3,180 manifest entries đã verify **PASS**. App `FileVersion=1.13.6.0`; payload không chứa LegacyMigration/LegacyBackup/WebView runtime.
 
 ## Spec Kit convergence và manual-test outcome
 

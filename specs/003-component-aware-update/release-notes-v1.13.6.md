@@ -16,6 +16,13 @@ Bản vá prerelease cho manual acceptance từ `v1.12.4`. Không promote latest
 - Simulated update từ released `v1.12.4` với package chứa fix: **PASS**.
 - Cross-volume recovery và legacy AppData quarantine có regression riêng; kết quả final sẽ ghi trong `verification.md`.
 
+## GitHub release asset
+
+- `router-balancing-v1.13.6-win.zip`: **311,952,856 bytes**, SHA-256 `deadc7055909fe0125d5cfa8b0661ebd4ac96009efd06407b1d7a5cde6fc89b4`.
+- `router-balancing-v1.13.6-win.zip.sig`: SHA-256 `ef576d8e968fbbf285844ac69e92d27c4d95d6ecbc94b048661a8d5508a57d16`.
+- ECDSA release signature, `SHA256SUMS.txt`, GitHub asset digest và build provenance cho ZIP/`.sig` đã verify **PASS**.
+- Payload có 1,592 bundle files / 1,588 component files, **3,180 manifest entries** khớp SHA-256; App `FileVersion=1.13.6.0`; không chứa `LegacyMigration/`, `LegacyBackup/` hoặc WebView runtime entries.
+
 ## Giới hạn
 
 Fresh interactive UI, Windows logon, standard-user full matrix và real rollback acceptance vẫn là manual gates. Không đánh dấu các mục này là PASS.
