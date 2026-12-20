@@ -85,6 +85,7 @@ public sealed class LegacyMigrationOrchestrator(
                         ProcessExitCode = 0,
                     }, cancellationToken);
                     TraceStable("OutcomePersisted");
+                    _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
                     if (quarantined && Directory.Exists(flatQuarantine)) Directory.Delete(flatQuarantine, recursive: true);
                     if (webviewQuarantined && Directory.Exists(webviewQuarantine))
                         Directory.Delete(webviewQuarantine, recursive: true);

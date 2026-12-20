@@ -451,6 +451,37 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task StableLaunch_AfterAppReadiness_WritesCommittedTerminalProgress()
+    {
+        var generation = Path.Combine(_root, "Generations", "1.13.5-legacy");
+        Directory.CreateDirectory(Path.Combine(generation, "App"));
+        Directory.CreateDirectory(Path.Combine(generation, "Owner"));
+        File.WriteAllText(Path.Combine(generation, "App", "router-balancing.exe"), "app");
+        File.WriteAllText(Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+        File.WriteAllText(Path.Combine(generation, "bundle.json"), "{\"releaseId\":\"1.13.5-legacy\"}");
+        File.WriteAllText(Path.Combine(_state, "owner-launch.json"), JsonSerializer.Serialize(new
+        {
+            ownerExecutablePath = Path.Combine(generation, "Owner", "RouterBalancing.SocketOwner.exe"),
+            generationDirectory = generation,
+            packagePath = Path.Combine(_root, "Generations", "packages", "package.zip"),
+            signaturePath = Path.Combine(_root, "Generations", "packages", "package.zip.sig"),
+            publicKeyBase64 = "public-key",
+            port = 5280,
+            roleDirectory = Path.Combine(_state, "runtime"),
+            lanAccess = false,
+        }));
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, new FakeProcessRunner(),
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var progress = new UpdateProgressReporter(Path.Combine(_state, "update-progress.jsonl"));
+        Assert.Equal(ComponentUpdateOutcome.Committed, progress.TerminalOutcome);
+        Assert.Equal("Committed", progress.Events.Last().Phase);
+    }
+
+    [Fact]
     public async Task StableLaunch_MissingBundleIdentity_ReturnsRecoveryRequired()
     {
         var generation = Path.Combine(_root, "Generations", "1.13.5-legacy");
