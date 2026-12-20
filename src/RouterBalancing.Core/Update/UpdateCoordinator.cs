@@ -107,6 +107,9 @@ public sealed class UpdateCoordinator : IDisposable
     /// <summary>Hiển thị terminal/progress gần đây thay vì giữ modal cũ vô hạn.</summary>
     public bool HasRecentProgress => LatestProgress?.At > DateTimeOffset.UtcNow.AddMinutes(-15);
 
+    /// <summary>Chỉ update đang chạy mới được che input bằng modal toàn màn hình.</summary>
+    public bool ShowsBlockingUpdateOverlay => UpdateInProgress;
+
     /// <summary>Có update đang chạy không — UI khoá nút "Cập nhật ngay".</summary>
     public bool UpdateInProgress
     {

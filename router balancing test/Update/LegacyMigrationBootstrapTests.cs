@@ -71,6 +71,31 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_LegacyStateQuarantine_RestoresToCurrentInstallRoot()
+    {
+        WriteMetadata();
+        Directory.CreateDirectory(Path.Combine(_root, "Generations", "staging"));
+        Directory.CreateDirectory(Path.Combine(_root, "LegacyBackup"));
+        WriteOuterBundle();
+        var legacyQuarantine = Path.Combine(_state, "legacy-flat-payload-quarantine-webview2");
+        var legacyCache = Path.Combine(legacyQuarantine, "router-balancing.exe.WebView2",
+            "EBWebView", "BrowserMetrics", "legacy.pma");
+        Directory.CreateDirectory(Path.GetDirectoryName(legacyCache)!);
+        File.WriteAllText(legacyCache, "legacy-state");
+        File.WriteAllText(Path.Combine(legacyQuarantine, "payload-root.txt"), _root);
+        var runner = new FakeProcessRunner { AppStartExceptionOnCall = 1 };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.True(File.Exists(Path.Combine(_root, "router-balancing.exe.WebView2",
+            "EBWebView", "BrowserMetrics", "legacy.pma")));
+        Assert.False(Directory.Exists(legacyQuarantine));
+    }
+
+    [Fact]
     public async Task Migrate_RootReadinessFailure_RestoresGuardStateWithoutPreviousDownload()
     {
         WriteMetadata();

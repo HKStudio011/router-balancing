@@ -57,6 +57,14 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - GitHub asset `router-balancing-v1.13.5-win.zip`: **311,947,874 bytes**, SHA-256 `b06f38a3456e0ab07f00c3841d1f2282a6b480e9d189d8da11d8a2aab14c66c5`; `.sig` và `SHA256SUMS.txt` đã upload. ECDSA release signature, asset digests và `gh attestation verify` cho cả ZIP/`.sig` với workflow/release ref/merge digest **PASS**.
 - Extracted component payload có 1,592 bundle files và 1,588 component files; **3,180 manifest entries** khớp SHA-256. Không có `LegacyMigration/`, `LegacyBackup/` hoặc WebView runtime entries trong payload. App `FileVersion=1.13.5.0`; root bootstrapper vẫn `1.0.0.0` riêng và không dùng làm App identity.
 
+## v1.13.6 manual hotfix — 2026-12-20
+
+- Manual test từ released `v1.12.4` trên `DESKTOP-81BG` ghi `RecoveryRequired` với `Source and destination path must have identical roots`; install nằm trên `D:` còn AppData trên `C:`. Nguyên nhân là quarantine flat/WebView2 được đặt trong state directory khác volume với payload.
+- Flat/WebView2 quarantine giờ nằm cùng volume với payload root; flat quarantine ghi source root được giới hạn trong install root và kiểm tra reparse ancestor bằng `SafePayloadPath`. v1.13.6 còn tương thích restore WebView2 quarantine cũ từ AppData.
+- Update modal toàn màn hình chỉ chặn khi update đang chạy; terminal/recent progress thành card không chặn, đóng được. Root console bootstrapper vẫn tự đóng sau App readiness — đây là launcher, không phải App crash.
+- Focused recovery/modal suites sau các fix: **117 total / 115 passed / 0 failed / 2 explicit skips**; junction-marker regression RED trước fix và PASS sau fix. App v1.13.6 build PASS, `FileVersion=1.13.6.0`.
+- Full serial suite cuối sau junction fix: **2225 total / 2183 passed / 0 failed / 42 skipped** trong 11m02s.
+
 ## Spec Kit convergence và manual-test outcome
 
 Pending T042 và kết quả manual acceptance ở trên.

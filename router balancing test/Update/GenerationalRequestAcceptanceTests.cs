@@ -173,7 +173,7 @@ public sealed class GenerationalRequestAcceptanceTests
             throw new PlatformNotSupportedException("Simulated update acceptance requires Windows named pipes.");
 
         var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PACKAGE")
-            ?? throw new InvalidOperationException("A test-signed 1.13.5 update package is required."));
+            ?? throw new InvalidOperationException("A test-signed 1.13.6 update package is required."));
         var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY")
             ?? throw new InvalidOperationException("The ephemeral update public key is required.");
         var expectedAppVersion = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_APP_VERSION");
@@ -212,7 +212,7 @@ public sealed class GenerationalRequestAcceptanceTests
             migrationState = committed.State;
             appProcessId = committed.AppProcessId;
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5", committed.ReleaseId);
+            Assert.Equal("1.13.6", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             Assert.True(File.Exists(Path.Combine(fixture.InstallRoot, "operator-backup", "config.json")));
             Assert.False(Directory.Exists(Path.GetDirectoryName(staleWebView)));
