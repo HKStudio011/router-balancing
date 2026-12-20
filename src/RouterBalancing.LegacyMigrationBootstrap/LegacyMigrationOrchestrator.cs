@@ -23,10 +23,15 @@ public sealed class LegacyMigrationOrchestrator(
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_stateDirectory);
-        var flatQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine");
-        var webviewQuarantine = flatQuarantine + "-webview2";
+        var flatQuarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _installRoot, "legacy-flat-payload-quarantine");
+        var webviewQuarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _installRoot, "legacy-flat-payload-quarantine-webview2");
         try
         {
+            // v1.13.5 có thể để WebView2 quarantine trong state khi payload và AppData khác volume.
+            PreviousReleaseRecovery.RestoreWebViewRuntime(_installRoot,
+                Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine-webview2"));
             PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine);
             PreviousReleaseRecovery.RestoreWebViewRuntime(_installRoot, webviewQuarantine);
             await LegacyMigrationCleanup.RecoverPendingAsync(_installRoot, _stateDirectory, cancellationToken);
@@ -109,7 +114,8 @@ public sealed class LegacyMigrationOrchestrator(
         string? releaseId = null;
         var generation = string.Empty;
         var installRootMayHaveChanged = false;
-        var webviewQuarantine = Path.Combine(_stateDirectory, "legacy-flat-payload-quarantine-webview2");
+        var webviewQuarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _installRoot, "legacy-flat-payload-quarantine-webview2");
         var webviewQuarantined = false;
         try
         {

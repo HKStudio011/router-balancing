@@ -19,7 +19,7 @@ env:
   TEST_PROJECT: router balancing test/router balancing test.csproj
   TEST_DLL: router balancing test/bin/Debug/net10.0/router balancing test.dll
   ROUTER_BALANCING_ACCEPTANCE_EVIDENCE: acceptance-evidence
-  ROUTER_BALANCING_ACCEPTANCE_APP_VERSION: '1.13.5.0'
+  ROUTER_BALANCING_ACCEPTANCE_APP_VERSION: '1.13.6.0'
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   GH_TOKEN: ${{ github.token }}
 
@@ -44,7 +44,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $outputRoot = Join-Path $PWD "acceptance-package"
           $published = @(& scripts/publish-generation.ps1 `
-            -ReleaseId "1.13.5-request-acceptance" `
+            -ReleaseId "1.13.6-request-acceptance" `
             -OutputRoot $outputRoot `
             -Configuration Debug)
           if ($LASTEXITCODE -ne 0) { throw "Generation publish failed." }
@@ -58,7 +58,7 @@ jobs:
             -c Debug -r win-x64 --self-contained true -p:SelfContained=true -o $componentBootstrapper
           if ($LASTEXITCODE -ne 0) { throw "Component launcher publish failed." }
           $component = & scripts/publish-component-package.ps1 `
-            -ReleaseId "1.13.5-request-acceptance" -OutputRoot (Join-Path $PWD "acceptance-component") `
+            -ReleaseId "1.13.6-request-acceptance" -OutputRoot (Join-Path $PWD "acceptance-component") `
             -AppSource (Join-Path $generation "App") -KeeperSource (Join-Path $generation "Keeper") `
             -OwnerSource (Join-Path $generation "Owner") -BootstrapperSource $componentBootstrapper
           if ($LASTEXITCODE -ne 0) { throw "Component package publish failed." }
@@ -81,7 +81,7 @@ jobs:
             $env:UPDATE_SIGNING_KEY = [Convert]::ToBase64String($key.ExportPkcs8PrivateKey())
             $output = Join-Path $PWD "acceptance-update-build"
             $published = @(& scripts/publish-component-package.ps1 `
-              -ReleaseId "1.13.5" -OutputRoot $output `
+              -ReleaseId "1.13.6" -OutputRoot $output `
               -AppSource (Join-Path $generation "App") `
               -KeeperSource (Join-Path $generation "Keeper") `
               -OwnerSource (Join-Path $generation "Owner") `
@@ -89,7 +89,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Simulated bridge publish failed." }
             $outer = [string]$published[-1]
             Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = Join-Path $PWD "acceptance-update/router-balancing-v1.13.5-win.zip"
+            $zip = Join-Path $PWD "acceptance-update/router-balancing-v1.13.6-win.zip"
             New-Item -ItemType Directory -Path (Split-Path -Parent $zip) -Force | Out-Null
             [System.IO.Compression.ZipFile]::CreateFromDirectory($outer, $zip)
             $hash = [System.Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($zip))

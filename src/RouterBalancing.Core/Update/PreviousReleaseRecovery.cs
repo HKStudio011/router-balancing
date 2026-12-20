@@ -15,6 +15,7 @@ public sealed class PreviousReleaseRecovery(
         ["App", "Owner", "Keeper", "Generations", "LegacyMigration", "LegacyBackup"];
     private static readonly string[] WebViewRuntimePaths =
         ["App/router-balancing.exe.WebView2", "router-balancing.exe.WebView2"];
+    private const string FlatQuarantineRootRecord = "__quarantine-root.txt";
 
     /// <summary>Restore component từ previous-tag và chỉ trả RolledBack khi readiness probe xác nhận.</summary>
     public async Task<ComponentUpdateOutcome> RestoreAsync(string previousTag, ComponentKind component,
@@ -191,6 +192,20 @@ public sealed class PreviousReleaseRecovery(
         });
     }
 
+    /// <summary>Đưa quarantine ra ngoài payload nhưng giữ cùng volume để Directory.Move không hỏng giữa các ổ.</summary>
+    public static string ResolveQuarantineDirectory(string payloadRoot, string quarantineName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(quarantineName);
+        if (quarantineName is "." or ".."
+            || quarantineName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || quarantineName.Contains('/') || quarantineName.Contains('\\'))
+            throw new ArgumentException("Quarantine name must be a single file-name segment.", nameof(quarantineName));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(payloadRoot));
+        var parent = Directory.GetParent(root)?.FullName
+            ?? throw new InvalidDataException("Payload root has no parent for quarantine.");
+        return Path.Combine(parent, $".{new DirectoryInfo(root).Name}.{quarantineName}");
+    }
+
     /// <summary>Quarantine WebView2 runtime cache cũ ngoài signed payload và có thể restore khi cần.</summary>
     public static bool QuarantineWebViewRuntime(string payloadRoot, string quarantineDirectory)
     {
@@ -284,6 +299,8 @@ public sealed class PreviousReleaseRecovery(
                 throw new InvalidDataException("Previous flat package could not be downloaded and verified.");
             }
             var allowed = ReadManifestPaths(root);
+            Directory.CreateDirectory(quarantine);
+            File.WriteAllText(Path.Combine(quarantine, FlatQuarantineRootRecord), root);
             using var archive = ZipFile.OpenRead(packagePath);
             foreach (var entry in archive.Entries)
             {
@@ -312,11 +329,37 @@ public sealed class PreviousReleaseRecovery(
     public static void RestorePreviousFlatFiles(string installRoot, string quarantineDirectory)
     {
         if (!Directory.Exists(quarantineDirectory)) return;
-        var root = Path.GetFullPath(installRoot);
+        var callerRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        var root = callerRoot;
+        var rootRecord = Path.Combine(quarantineDirectory, FlatQuarantineRootRecord);
+        if (File.Exists(rootRecord))
+        {
+            var recorded = File.ReadAllText(rootRecord).Trim();
+            if (string.IsNullOrWhiteSpace(recorded))
+            {
+                if (Directory.EnumerateFiles(quarantineDirectory, "*", SearchOption.AllDirectories).Any(file =>
+                        !Path.GetRelativePath(quarantineDirectory, file)
+                            .Replace('\\', '/')
+                            .Equals(FlatQuarantineRootRecord, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Flat-payload quarantine root is invalid.");
+                Directory.Delete(quarantineDirectory, recursive: true);
+                return;
+            }
+            root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(recorded));
+            var rootPrefix = callerRoot + Path.DirectorySeparatorChar;
+            if (!string.Equals(root, callerRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!root.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Flat-payload quarantine root is outside the install root.");
+                _ = GenerationBundleManifestLoader.SafePayloadPath(callerRoot,
+                    Path.GetRelativePath(callerRoot, root).Replace('\\', '/'));
+            }
+        }
         foreach (var file in Directory.EnumerateFiles(quarantineDirectory, "*", SearchOption.AllDirectories)
                      .OrderBy(path => path.Length))
         {
             var relative = Path.GetRelativePath(quarantineDirectory, file).Replace('\\', '/');
+            if (relative.Equals(FlatQuarantineRootRecord, StringComparison.OrdinalIgnoreCase)) continue;
             var destination = GenerationBundleManifestLoader.SafePayloadPath(root, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Move(file, destination, overwrite: true);

@@ -160,6 +160,23 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task RecentTerminalProgress_DoesNotBlockInput()
+    {
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fixtures = CreateFixtures(generationalUpdater: launcher);
+        var package = Path.Combine(_directory, "terminal-progress.zip");
+        File.WriteAllText(package, "zip");
+
+        var update = fixtures.Coordinator.StartUpdateAsync(Release());
+        await fixtures.Updates.DownloadStarted;
+        fixtures.Updates.CompleteDownload(package);
+        await update;
+
+        Assert.True(fixtures.Coordinator.HasRecentProgress);
+        Assert.False(fixtures.Coordinator.ShowsBlockingUpdateOverlay);
+    }
+
+    [Fact]
     public async Task LateFailureFromPreviousRun_DoesNotOverwriteCurrentProgressOutcome()
     {
         using var fixtures = CreateFixtures();

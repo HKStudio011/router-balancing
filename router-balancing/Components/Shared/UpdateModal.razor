@@ -1,11 +1,11 @@
-@* Modal cập nhật toàn màn hình — không đóng được bằng click ngoài (spec §9.2);
-   tự render rỗng khi không có update đang chạy *@
+@* Modal toàn màn hình chỉ chặn input khi update đang chạy (spec §9.2);
+   terminal/progress gần đây là card không chặn và đóng được. *@
 @using RouterBalancing.Core.Update
 @implements IDisposable
 @inject UpdateCoordinator Coordinator
 @inject LocalizationService L
 
-@if (Coordinator.UpdateInProgress || Coordinator.HasRecentProgress)
+@if (Coordinator.ShowsBlockingUpdateOverlay)
 {
     @* z-50 theo pattern Modal.razor — toast stack (cũng z-50) nằm sau trong DOM nên nổi trên *@
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -13,11 +13,7 @@
              class="w-full max-w-lg rounded border border-border bg-surface p-4 shadow-xl">
             <h2 class="mb-3 text-base font-semibold">@L["update.title"]</h2>
 
-            @if (!Coordinator.UpdateInProgress && Coordinator.LatestProgress is not null)
-            {
-                <p class="text-sm">@Coordinator.LatestProgress!.Phase — @Coordinator.LatestProgress!.At.ToLocalTime().ToString("HH:mm:ss")</p>
-            }
-            else if (Coordinator.IsFinalizing)
+            @if (Coordinator.IsFinalizing)
             {
                 @* Đang snapshot/install — không huỷ được nữa, ẩn nút Hủy (spec §9.2 trạng thái 2) *@
                 <p class="text-sm">@L["update.preparing"]</p>
@@ -38,9 +34,23 @@
         </div>
     </div>
 }
+else if (Coordinator.HasRecentProgress && Coordinator.LatestProgress is { } latest
+         && _dismissedProgressAt != latest.At)
+{
+    <div class="fixed top-4 right-4 z-40 max-w-sm rounded border border-border bg-surface p-3 shadow-xl"
+         role="status">
+        <div class="flex items-start justify-between gap-3">
+            <p class="text-sm">@latest.Phase — @latest.At.ToLocalTime().ToString("HH:mm:ss")</p>
+            <button type="button" class="btn btn-outline-secondary" @onclick="DismissRecentProgress">
+                @L["modal.close"]
+            </button>
+        </div>
+    </div>
+}
 
 @code {
     private System.Threading.Timer? _expiryTimer;
+    private DateTimeOffset? _dismissedProgressAt;
 
     protected override void OnInitialized()
     {
@@ -68,6 +78,9 @@
             ScheduleExpiry();
         }), null, remaining, Timeout.InfiniteTimeSpan);
     }
+
+    private void DismissRecentProgress() =>
+        _dismissedProgressAt = Coordinator.LatestProgress?.At;
 
     public void Dispose()
     {

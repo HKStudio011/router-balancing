@@ -301,6 +301,155 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public async Task QuarantinePreviousFlatFiles_RecordsSourceRootForRestore()
+    {
+        var parent = Directory.CreateTempSubdirectory("rb-previous-flat-root-");
+        var generation = Path.Combine(parent.FullName, "Generations", "release-a");
+        var wrongRoot = Path.Combine(parent.FullName, "wrong-root");
+        var quarantine = Path.Combine(parent.FullName, "quarantine");
+        Directory.CreateDirectory(generation);
+        Directory.CreateDirectory(wrongRoot);
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        try
+        {
+            File.WriteAllText(Path.Combine(generation, "AboutAssets.txt"), "previous-about-assets");
+            File.WriteAllText(Path.Combine(generation, "bundle.json"),
+                "{\"releaseId\":\"candidate\",\"files\":[]}");
+
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+            await recovery.QuarantinePreviousFlatFilesAsync("v1.12.4", generation, quarantine);
+
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(parent.FullName, quarantine);
+
+            Assert.True(File.Exists(Path.Combine(generation, "AboutAssets.txt")));
+            Assert.False(File.Exists(Path.Combine(wrongRoot, "AboutAssets.txt")));
+            Assert.False(Directory.Exists(quarantine));
+        }
+        finally
+        {
+            parent.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RestorePreviousFlatFiles_MarkerOutsideInstallRoot_IsRejected()
+    {
+        var parent = Directory.CreateTempSubdirectory("rb-previous-flat-untrusted-root-");
+        var install = Path.Combine(parent.FullName, "install");
+        var outside = Path.Combine(parent.FullName, "outside");
+        var quarantine = Path.Combine(parent.FullName, "quarantine");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(quarantine);
+        try
+        {
+            File.WriteAllText(Path.Combine(quarantine, "__quarantine-root.txt"), outside);
+            File.WriteAllText(Path.Combine(quarantine, "payload.txt"), "payload");
+
+            Assert.Throws<InvalidDataException>(() =>
+                PreviousReleaseRecovery.RestorePreviousFlatFiles(install, quarantine));
+
+            Assert.True(File.Exists(Path.Combine(quarantine, "payload.txt")));
+            Assert.False(File.Exists(Path.Combine(outside, "payload.txt")));
+        }
+        finally
+        {
+            parent.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RestorePreviousFlatFiles_MarkerThroughAncestorJunction_IsRejected()
+    {
+        var parent = Directory.CreateTempSubdirectory("rb-previous-flat-junction-parent-");
+        var install = Path.Combine(parent.FullName, "install");
+        var outside = Path.Combine(parent.FullName, "outside");
+        var generations = Path.Combine(install, "Generations");
+        var quarantine = Path.Combine(parent.FullName, "quarantine");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(quarantine);
+        var junction = Path.Combine(install, "Generations-junction");
+        try
+        {
+            var start = new ProcessStartInfo { FileName = "cmd.exe", UseShellExecute = false };
+            start.ArgumentList.Add("/c");
+            start.ArgumentList.Add("mklink");
+            start.ArgumentList.Add("/J");
+            start.ArgumentList.Add(junction);
+            start.ArgumentList.Add(outside);
+            using var link = Process.Start(start) ?? throw new InvalidOperationException("Cannot create junction.");
+            await link.WaitForExitAsync();
+            Assert.Equal(0, link.ExitCode);
+            Directory.Move(junction, generations);
+
+            File.WriteAllText(Path.Combine(quarantine, "__quarantine-root.txt"),
+                Path.Combine(generations, "release-a"));
+            File.WriteAllText(Path.Combine(quarantine, "payload.txt"), "payload");
+
+            Assert.Throws<InvalidDataException>(() =>
+                PreviousReleaseRecovery.RestorePreviousFlatFiles(install, quarantine));
+
+            Assert.True(File.Exists(Path.Combine(quarantine, "payload.txt")));
+            Assert.False(Directory.Exists(Path.Combine(outside, "release-a")));
+        }
+        finally
+        {
+            if (Directory.Exists(generations)) new DirectoryInfo(generations).Delete();
+            parent.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RestorePreviousFlatFiles_EmptyMarkerWithoutPayload_RemovesQuarantine()
+    {
+        var parent = Directory.CreateTempSubdirectory("rb-previous-flat-empty-marker-");
+        var install = Path.Combine(parent.FullName, "install");
+        var quarantine = Path.Combine(parent.FullName, "quarantine");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(quarantine);
+        try
+        {
+            File.WriteAllText(Path.Combine(quarantine, "__quarantine-root.txt"), " ");
+
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(install, quarantine);
+
+            Assert.False(Directory.Exists(quarantine));
+        }
+        finally
+        {
+            parent.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ResolveQuarantineDirectory_KeepsQuarantineOnPayloadVolume()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-quarantine-root-");
+        var state = Directory.CreateTempSubdirectory("rb-quarantine-state-");
+        try
+        {
+            var resolved = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+                install.FullName, "legacy-flat-payload-quarantine-webview2");
+
+            Assert.Equal(
+                Path.Combine(Path.GetDirectoryName(install.FullName)!,
+                    $".{install.Name}.legacy-flat-payload-quarantine-webview2"),
+                resolved);
+            Assert.StartsWith(Path.GetDirectoryName(install.FullName)!, resolved, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(state.FullName, resolved, StringComparison.OrdinalIgnoreCase);
+            Assert.ThrowsAny<ArgumentException>(() =>
+                PreviousReleaseRecovery.ResolveQuarantineDirectory(install.FullName, "../escape"));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+            state.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void QuarantineWebViewRuntime_ExistingArtifact_RestoresOnFailure()
     {
         var install = Directory.CreateTempSubdirectory("rb-webview-quarantine-");
