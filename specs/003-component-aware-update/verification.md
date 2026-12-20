@@ -71,6 +71,13 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Launch đầu tiên qua XPipe shell chạy ở session 0 crash `0xC000027B` trong `Microsoft.UI.Xaml.dll`; đây không phải acceptance cho GUI vì session 0 không có interactive desktop. Package giống hệt chạy trong session 4 thì PASS, nên crash này không phải lỗi double-click/update của release.
 - Lần E2E sạch đầu tiên fail vì App isolated của test trước vẫn chạy và giữ global `SingleInstanceGuard` mutex; sau khi dừng đúng ba process isolated cũ và xóa chỉ E2E root/state, clean run PASS. Đây là lỗi harness, không phải defect của v1.13.6. Evidence này không tự đóng T008/T017/T020/T032/T038.
 
+### Production clean update — 2026-12-20
+
+- Production `DESKTOP-81BG` trước đó là failed `v1.13.5` trên nền `v1.12.4` với `RecoveryRequired` cross-volume. Được backup tại `D:\Temp\rb-production-backup-20261220-182507` (state 6 files; failed install 2,664 files), rồi khôi phục `v1.12.4` sạch từ ZIP trong Downloads đã verify signature/SHA-256 `0afbcfaa0f705780d0a5626032e243f16789c50616a98dbe8762e2db85bd518c`.
+- Clean production update `v1.12.4 → v1.13.6` dùng released ZIP đã verify, chạy updater trong interactive session 4 với production AppData mặc định: updater exit **0**; `legacy-bootstrap-result.json` là **Committed**, releaseId `1.13.6`, appProcessId `20740`. Attempt scheduled đầu fail trước khi updater start do wrapper; sau khi bắt lỗi và dùng lại `Start-Process` đã PASS trong isolated E2E, rerun PASS.
+- Sau update, production App/Owner/Keeper đều đang chạy trong session 4 và `Responding=True`; bundle releaseId `1.13.6`, App `FileVersion=1.13.6.0`; DB và queue snapshot cũ vẫn nằm trong state. Temporary scheduled task đã xóa; production vẫn chưa được promote `latest`.
+- Đây là production elevated interactive update, không phải standard-user matrix T038 và không tự đóng T008/T017/T020/T032/T038.
+
 ## Spec Kit convergence và manual-test outcome
 
 Pending T042 và kết quả manual acceptance ở trên.

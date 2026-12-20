@@ -16,6 +16,7 @@ Bản vá prerelease cho manual acceptance từ `v1.12.4`. Không promote latest
 - Simulated update từ released `v1.12.4` với package chứa fix: **PASS**.
 - Cross-volume recovery và legacy AppData quarantine có regression riêng; kết quả final sẽ ghi trong `verification.md`.
 - Isolated E2E từ `v1.12.4` lên `v1.13.6` trên `DESKTOP-81BG` trong interactive session 4: **PASS**; migration `Committed`, App/Owner/Keeper khởi động và responsive. Launch từ service session 0 không phải GUI acceptance và đã được phân biệt rõ trong evidence.
+- Clean production update `v1.12.4 → v1.13.6` trên `DESKTOP-81BG`: **PASS**; failed `v1.13.5` install/state được backup trước khi update, sau update App/Owner/Keeper responsive và state là `Committed`. Đây là elevated interactive test, không phải standard-user matrix.
 
 ## GitHub release asset
 
