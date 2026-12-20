@@ -64,6 +64,19 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Update modal toàn màn hình chỉ chặn khi update đang chạy; terminal/recent progress thành card không chặn, đóng được. Root console bootstrapper vẫn tự đóng sau App readiness — đây là launcher, không phải App crash.
 - Focused recovery/modal suites sau các fix: **117 total / 115 passed / 0 failed / 2 explicit skips**; junction-marker regression RED trước fix và PASS sau fix. App v1.13.6 build PASS, `FileVersion=1.13.6.0`.
 - Full serial suite cuối sau junction fix: **2225 total / 2183 passed / 0 failed / 42 skipped** trong 11m02s.
+- PR #81 merge commit `6fbc5bae7ef4fb1ea789fa11d2a4d6e1a0939fec`; CI build-and-test và hosted acceptance đều **PASS**. Annotated tag `v1.13.6` dereference tới merge commit; GitHub Release **https://github.com/HKStudio011/router-balancing/releases/tag/v1.13.6** là prerelease, không promote latest.
+- Release workflow `50578685195` đúng **Build component package** và skip legacy bridge. GitHub ZIP **311,952,856 bytes**, SHA-256 `deadc7055909fe0125d5cfa8b0661ebd4ac96009efd06407b1d7a5cde6fc89b4`; ECDSA `.sig`, `SHA256SUMS.txt`, asset digests, attestation và 3,180 manifest entries đã verify **PASS**. App `FileVersion=1.13.6.0`; payload không chứa LegacyMigration/LegacyBackup/WebView runtime.
+- Isolated E2E trên `DESKTOP-81BG` với install root `D:\Temp\rb-v1136-e2e\install`, state `%TEMP%\rb-v1136-e2e-state` và migration port `15281`: payload `v1.12.4` + released `v1.13.6` ZIP/`.sig` đã verify signature/hash; updater chạy trong interactive session 4, exit **0**; `legacy-bootstrap-result.json` là **Committed**, releaseId `1.13.6`, appProcessId `15824`.
+- Sau E2E, App/Owner/Keeper đều còn sống trong session 4 và `Responding=True`; root bootstrapper đã tự đóng sau Dashboard readiness. Temporary scheduled task đã được xóa; production install/state không bị thay đổi và `latest` vẫn là `v1.12.4`.
+- Launch đầu tiên qua XPipe shell chạy ở session 0 crash `0xC000027B` trong `Microsoft.UI.Xaml.dll`; đây không phải acceptance cho GUI vì session 0 không có interactive desktop. Package giống hệt chạy trong session 4 thì PASS, nên crash này không phải lỗi double-click/update của release.
+- Lần E2E sạch đầu tiên fail vì App isolated của test trước vẫn chạy và giữ global `SingleInstanceGuard` mutex; sau khi dừng đúng ba process isolated cũ và xóa chỉ E2E root/state, clean run PASS. Đây là lỗi harness, không phải defect của v1.13.6. Evidence này không tự đóng T008/T017/T020/T032/T038.
+
+### Production clean update — 2026-12-20
+
+- Production `DESKTOP-81BG` trước đó là failed `v1.13.5` trên nền `v1.12.4` với `RecoveryRequired` cross-volume. Được backup tại `D:\Temp\rb-production-backup-20261220-182507` (state 6 files; failed install 2,664 files), rồi khôi phục `v1.12.4` sạch từ ZIP trong Downloads đã verify signature/SHA-256 `0afbcfaa0f705780d0a5626032e243f16789c50616a98dbe8762e2db85bd518c`.
+- Clean production update `v1.12.4 → v1.13.6` dùng released ZIP đã verify, chạy updater trong interactive session 4 với production AppData mặc định: updater exit **0**; `legacy-bootstrap-result.json` là **Committed**, releaseId `1.13.6`, appProcessId `20740`. Attempt scheduled đầu fail trước khi updater start do wrapper; sau khi bắt lỗi và dùng lại `Start-Process` đã PASS trong isolated E2E, rerun PASS.
+- Sau update, production App/Owner/Keeper đều đang chạy trong session 4 và `Responding=True`; bundle releaseId `1.13.6`, App `FileVersion=1.13.6.0`; DB và queue snapshot cũ vẫn nằm trong state. Temporary scheduled task đã xóa; production vẫn chưa được promote `latest`.
+- Đây là production elevated interactive update, không phải standard-user matrix T038 và không tự đóng T008/T017/T020/T032/T038.
 
 ## Spec Kit convergence và manual-test outcome
 
