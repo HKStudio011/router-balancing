@@ -75,8 +75,13 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 
 - Production `DESKTOP-81BG` trước đó là failed `v1.13.5` trên nền `v1.12.4` với `RecoveryRequired` cross-volume. Được backup tại `D:\Temp\rb-production-backup-20261220-182507` (state 6 files; failed install 2,664 files), rồi khôi phục `v1.12.4` sạch từ ZIP trong Downloads đã verify signature/SHA-256 `0afbcfaa0f705780d0a5626032e243f16789c50616a98dbe8762e2db85bd518c`.
 - Clean production update `v1.12.4 → v1.13.6` dùng released ZIP đã verify, chạy updater trong interactive session 4 với production AppData mặc định: updater exit **0**; `legacy-bootstrap-result.json` là **Committed**, releaseId `1.13.6`, appProcessId `20740`. Attempt scheduled đầu fail trước khi updater start do wrapper; sau khi bắt lỗi và dùng lại `Start-Process` đã PASS trong isolated E2E, rerun PASS.
-- Sau update, production App/Owner/Keeper đều đang chạy trong session 4 và `Responding=True`; bundle releaseId `1.13.6`, App `FileVersion=1.13.6.0`; DB và queue snapshot cũ vẫn nằm trong state. Temporary scheduled task đã xóa; production vẫn chưa được promote `latest`.
+- Sau update, production App/Owner/Keeper đều đang chạy trong session 4 và `Responding=True`; bundle releaseId `1.13.6`, App `FileVersion=1.13.6.0`; DB và queue snapshot cũ vẫn nằm trong state. Temporary scheduled task đã xóa.
 - Đây là production elevated interactive update, không phải standard-user matrix T038 và không tự đóng T008/T017/T020/T032/T038.
+
+### Promotion to latest — 2026-12-20
+
+- Sau isolated và production clean update PASS, người dùng xác nhận promote `v1.13.6` từ prerelease thành release. GitHub Release `v1.13.6` chuyển `isPrerelease=false`; `releases/latest` là `v1.13.6`, target commit `6fbc5bae7ef4fb1ea789fa11d2a4d6e1a0939fec`.
+- Quyết định này chấp nhận residual risk từ các manual gates còn mở: T008/T017/T020, T029, T032 và T038. Các mục này vẫn chưa được đánh dấu PASS.
 
 ## Spec Kit convergence và manual-test outcome
 

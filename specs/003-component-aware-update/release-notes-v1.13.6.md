@@ -1,6 +1,6 @@
-# Router Balancing v1.13.6 — Prerelease hotfix
+# Router Balancing v1.13.6 — Release
 
-Bản vá prerelease cho manual acceptance từ `v1.12.4`. Không promote latest.
+Bản vá hotfix từ `v1.12.4`, được promote thành latest sau isolated và production clean update PASS. Các manual gates còn mở được ghi rõ trong `verification.md`.
 
 ## Đã sửa
 
