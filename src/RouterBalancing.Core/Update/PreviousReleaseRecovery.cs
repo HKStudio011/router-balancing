@@ -320,12 +320,21 @@ public sealed class PreviousReleaseRecovery(
                     movedDirectories.Add(directory.FullName);
                 }
             }
-            foreach (var directory in movedDirectories.OrderByDescending(path => path.Length))
+            // Cosmetic cleanup: lỗi transient của delete thư mục rỗng (AV lock, race xóa)
+            // không được undo các move quarantine đã thành công (OCR T040).
+            try
             {
-                if (!Directory.Exists(directory)
-                    || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
-                    || Directory.EnumerateFileSystemEntries(directory).Any()) continue;
-                Directory.Delete(directory);
+                foreach (var directory in movedDirectories.OrderByDescending(path => path.Length))
+                {
+                    if (!Directory.Exists(directory)
+                        || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+                        || Directory.EnumerateFileSystemEntries(directory).Any()) continue;
+                    Directory.Delete(directory);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort: thư mục trống còn sót không ảnh hưởng correctness của quarantine.
             }
         }
         catch

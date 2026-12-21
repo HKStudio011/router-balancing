@@ -511,11 +511,12 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
-    public async Task StableLaunch_RootPayloadAppFailure_LaunchesPreviousPackageRestore()
+    public async Task StableLaunch_RootPayloadAppFailureWithoutQuarantine_KeepsRecoveryRequired()
     {
-        // Component layout flat-swap tại install root (không có LegacyMigration/metadata.json):
-        // hop đầu v1.12.4 → v1.13.6. App startup failure phải trở về previous stable
-        // (US3 scenario 2): watcher tải v1.12.4 từ GitHub và ghi RolledBack sau restore.
+        // Root payload sạch (không WebView2 cache, bundle.json không có danh sách file →
+        // không quarantine): run này KHÔNG sửa payload → không phải "candidate đã ghi trong
+        // update"; giữ hành vi cũ RecoveryRequired, không launch watcher rollback phá install
+        // đã commit (OCR T040 gate).
         Directory.CreateDirectory(Path.Combine(_root, "App"));
         Directory.CreateDirectory(Path.Combine(_root, "Owner"));
         File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "root-app");
@@ -528,12 +529,112 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
         var exit = await orchestrator.RunAsync(CancellationToken.None);
 
         Assert.Equal(1, exit);
-        var watcher = Assert.Single(runner.StartCommands, command => command.Arguments.Contains("--restore"));
-        Assert.Contains("--download-previous", watcher.Arguments);
-        Assert.Contains("true", watcher.Arguments);
-        Assert.Contains("--release-id", watcher.Arguments);
-        Assert.Contains("1.13.6", watcher.Arguments);
-        Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+        Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task StableLaunch_RootPayloadAppFailureWithWebViewQuarantine_LaunchesPreviousPackageRestore()
+    {
+        // Component layout flat-swap tại install root + WebView2 cache có sẵn → run này quarantine
+        // payload (thay đổi thật). App startup failure phải trở về previous stable
+        // (US3 scenario 2): watcher tải v1.12.4 từ GitHub và ghi RolledBack sau restore.
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "root-app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "root-owner");
+        File.WriteAllText(Path.Combine(_root, "bundle.json"), """{"releaseId":"1.13.6"}""");
+        CreateWebViewRuntimeCache();
+        var runner = new FakeProcessRunner { AppStartException = new InvalidOperationException("App launch failed") };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+        try
+        {
+            var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+            Assert.Equal(1, exit);
+            var watcher = Assert.Single(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+            Assert.Contains("--download-previous", watcher.Arguments);
+            Assert.Contains("true", watcher.Arguments);
+            Assert.Contains("--release-id", watcher.Arguments);
+            Assert.Contains("1.13.6", watcher.Arguments);
+            Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+        }
+        finally
+        {
+            DeleteWebViewQuarantine();
+        }
+    }
+
+    [Fact]
+    public async Task StableLaunch_WebViewRestoreFailure_StillLaunchesPreviousPackageRestore()
+    {
+        // OCR T040 HIGH: App launch recreate thư mục WebView2 cache → RestoreWebViewRuntime ném
+        // khi destination tồn tại lại; rollback không được vì thế mà chặn — watcher vẫn phải
+        // launch, lỗi restore được ghi vào trace.
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "root-app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "root-owner");
+        File.WriteAllText(Path.Combine(_root, "bundle.json"), """{"releaseId":"1.13.6"}""");
+        var webViewRuntime = CreateWebViewRuntimeCache();
+        var inner = new FakeProcessRunner { AppStartException = new InvalidOperationException("App launch failed") };
+        var runner = new WebViewDestinationRecreator(inner, webViewRuntime);
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+        try
+        {
+            var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+            Assert.Equal(1, exit);
+            var watcher = Assert.Single(inner.StartCommands, command => command.Arguments.Contains("--restore"));
+            Assert.Contains("--download-previous", watcher.Arguments);
+            Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+            Assert.Contains("WebViewRestoreFailed",
+                File.ReadAllText(Path.Combine(_state, "legacy-stable-trace.log")));
+        }
+        finally
+        {
+            DeleteWebViewQuarantine();
+        }
+    }
+
+    [Fact]
+    public async Task StableLaunch_AppStartCancellation_DoesNotTriggerRollback()
+    {
+        // OCR T040 LOW + plan: "Caller cancellation phải giữ OperationCanceledException" —
+        // cancellation không được coi là App startup failure để trigger rollback phá install.
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "root-app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "root-owner");
+        File.WriteAllText(Path.Combine(_root, "bundle.json"), """{"releaseId":"1.13.6"}""");
+        var runner = new FakeProcessRunner { LegacyReadinessException = new OperationCanceledException() };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+        Assert.Equal("RecoveryRequired", ReadOutcome().RootElement.GetProperty("state").GetString());
+    }
+
+    private string CreateWebViewRuntimeCache()
+    {
+        var webViewRuntime = Path.Combine(_root, "App", "router-balancing.exe.WebView2");
+        Directory.CreateDirectory(Path.Combine(webViewRuntime, "EBWebView"));
+        File.WriteAllText(Path.Combine(webViewRuntime, "EBWebView", "cache.txt"), "cache");
+        return webViewRuntime;
+    }
+
+    private void DeleteWebViewQuarantine()
+    {
+        var parent = Directory.GetParent(_root)?.FullName;
+        if (parent is null) return;
+        var quarantine = Path.Combine(parent,
+            "." + new DirectoryInfo(_root).Name + ".legacy-flat-payload-quarantine-webview2");
+        if (Directory.Exists(quarantine)) Directory.Delete(quarantine, recursive: true);
     }
 
     [Fact]
@@ -1381,3 +1482,32 @@ internal sealed class FakeProcessRunner : IMigrationProcessRunner
 
 internal sealed record FakeCommand(string FileName, string[] Arguments, string? DataDirectory,
     string? WebViewDirectory);
+
+/// <summary>Mô phỏng App launch recreate thư mục WebView2 cache trước khi readiness fail.</summary>
+internal sealed class WebViewDestinationRecreator : IMigrationProcessRunner
+{
+    private readonly FakeProcessRunner _inner;
+    private readonly string _destination;
+
+    internal WebViewDestinationRecreator(FakeProcessRunner inner, string destination)
+    {
+        _inner = inner;
+        _destination = destination;
+    }
+
+    public Task<int> RunAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        _inner.RunAsync(startInfo, cancellationToken);
+
+    public Task<int> StartAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        _inner.StartAsync(startInfo, cancellationToken);
+
+    public Task<int> StartAppAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(_destination);
+        File.WriteAllText(Path.Combine(_destination, "recreated.txt"), "recreated");
+        return _inner.StartAppAndWaitAsync(startInfo, cancellationToken);
+    }
+
+    public Task<int> StartLegacyAndWaitAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken) =>
+        _inner.StartLegacyAndWaitAsync(startInfo, cancellationToken);
+}

@@ -78,14 +78,38 @@ public sealed class LegacyMigrationOrchestrator(
                     {
                         appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        // Startup failure sau flat-swap phải trở về previous stable (US3 scenario 2);
-                        // identity/record failure vẫn do outer catch giữ là RecoveryRequired.
-                        if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
-                            generation!, webviewQuarantine);
-                        if (quarantined) PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                        // OCR T040: cancellation giữ OperationCanceledException, không coi là startup failure.
                         TraceStable($"AppStartFailed={SensitiveDataRedactor.Redact(ex.Message)}");
+                        // Run này không sửa payload (không quarantine) → không phải candidate của update;
+                        // giữ RecoveryRequired, không downgrade install đã commit (OCR T040 gate).
+                        if (!quarantined && !webviewQuarantined) throw;
+                        // Payload đã bị sửa trong run này → trở về previous stable (US3 scenario 2).
+                        // Rollback không được chặn vì restore quarantine thất bại: log-and-continue
+                        // (OCR T040 HIGH — destination WebView2 có thể bị App launch recreate).
+                        if (webviewQuarantined)
+                        {
+                            try
+                            {
+                                PreviousReleaseRecovery.RestoreWebViewRuntime(generation!, webviewQuarantine);
+                            }
+                            catch (Exception restoreEx)
+                            {
+                                TraceStable($"WebViewRestoreFailed={SensitiveDataRedactor.Redact(restoreEx.Message)}");
+                            }
+                        }
+                        if (quarantined)
+                        {
+                            try
+                            {
+                                PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                            }
+                            catch (Exception restoreEx)
+                            {
+                                TraceStable($"FlatRestoreFailed={SensitiveDataRedactor.Redact(restoreEx.Message)}");
+                            }
+                        }
                         _ = await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory, releaseId,
                             processRunner, cancellationToken, downloadPreviousPackage: true);
                         return 1;
