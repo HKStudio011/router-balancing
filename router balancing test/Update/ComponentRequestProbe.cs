@@ -117,8 +117,20 @@ internal static class ComponentRequestProbe
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
             .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
             .Options;
-        using var settings = new AppSettingsService(new ProbeDbContextFactory(options));
-        return settings.Port;
+        // Mở DB ngay sau khi hard-kill process có thể gặp lock/AV transient (SQLITE_IOERR);
+        // retry có backoff thay vì fail gate.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var settings = new AppSettingsService(new ProbeDbContextFactory(options));
+                return settings.Port;
+            }
+            catch (SqliteException) when (attempt < 9)
+            {
+                Thread.Sleep(500 * (attempt + 1));
+            }
+        }
     }
 
     private static async Task WaitForSchemaAsync(string dataDirectory, CancellationToken cancellationToken)

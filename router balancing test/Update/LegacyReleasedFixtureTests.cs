@@ -18,6 +18,20 @@ public sealed class LegacyReleasedFixtureTests
     }
 
     [Fact]
+    public void CreateProcess_OutputCapture_IsExplicit()
+    {
+        using var fixture = new LegacyReleasedFixture();
+
+        var start = fixture.CreateProcess("pwsh");
+        var capture = fixture.CreateProcess("pwsh", captureOutput: true);
+
+        Assert.False(start.RedirectStandardOutput);
+        Assert.False(start.RedirectStandardError);
+        Assert.True(capture.RedirectStandardOutput);
+        Assert.True(capture.RedirectStandardError);
+    }
+
+    [Fact]
     public void Constructor_ProductionRoot_IsRejected()
     {
         Assert.Throws<InvalidOperationException>(() => new LegacyReleasedFixture(

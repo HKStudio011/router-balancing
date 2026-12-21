@@ -1,10 +1,15 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Readiness;
+using RouterBalancing.Core.Settings;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Update;
 using RouterBalancing.SocketOwner.ControlPlane;
 using router_balancing.Services;
@@ -28,7 +33,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             CopyDirectory(artifact.LegacyBinaries, updaterShadow);
             var port = FreePort();
             var legacyUpdater = Path.Combine(updaterShadow, "RouterBalancing.Updater.exe");
-            var start = fixture.CreateProcess(legacyUpdater);
+            var start = fixture.CreateProcess(legacyUpdater, captureOutput: true);
             start.WorkingDirectory = updaterShadow;
             start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
@@ -158,7 +163,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
 
             var shippedUpdater = Path.Combine(await EnsureReleasedV1131Async(),
                 "App", "RouterBalancing.Updater.exe");
-            var updaterStart = fixture.CreateProcess(shippedUpdater);
+            var updaterStart = fixture.CreateProcess(shippedUpdater, captureOutput: true);
             updaterStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             AddArguments(updaterStart, "--generation", "--zip", artifact.OuterZip,
                 "--signature", artifact.OuterZip + ".sig", "--public-key", key.PublicKeyBase64,
@@ -175,7 +180,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             // Released v1.13.1 có elevation gate cũ (admin membership). Chạy role prepare bằng
             // current updater/Owner để kiểm handoff sau khi shipped updater đã validate/stage outer.
             var currentUpdater = Path.Combine(initial.GenerationDirectory, "App", "RouterBalancing.Updater.exe");
-            var prepareStart = fixture.CreateProcess(currentUpdater);
+            var prepareStart = fixture.CreateProcess(currentUpdater, captureOutput: true);
             prepareStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             AddArguments(prepareStart, "--generation", "--zip", artifact.OuterZip,
                 "--signature", artifact.OuterZip + ".sig", "--public-key", key.PublicKeyBase64,
@@ -436,6 +441,163 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
     }
 
     [Fact(Explicit = true)]
+    public async Task LegacyV1124_PostCommitOwnerFailure_RestoresPreviousAndPreservesRequestSettingsDataset()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Released rollback acceptance requires Windows.");
+        if (IsElevated()) Assert.Skip("Released rollback acceptance requires an unelevated process.");
+        var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PACKAGE")
+            ?? throw new InvalidOperationException("The test-signed v1.13.6 update package is required."));
+        var publicKey = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_UPDATE_PUBLIC_KEY")
+            ?? throw new InvalidOperationException("The ephemeral update public key is required.");
+        using var fixture = new ComponentUpdateFixture();
+        var datasetDirectory = Path.Combine(fixture.Root, "dataset");
+        var stage = "NotStarted";
+        System.Net.Sockets.TcpListener? listener = null;
+        await using var provider = new FakeLlmProvider();
+        await provider.StartAsync();
+        try
+        {
+            Assert.True(PackageSignatureVerifier.Verify(package, package + ".sig", publicKey),
+                "The v1.13.6 update package signature is invalid.");
+            var packageInfo = new FileInfo(package);
+            var packageSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(package)))
+                .ToLowerInvariant();
+
+            stage = "SeedReleasedV1124";
+            var legacyBinaries = await ComponentUpdateFixture.EnsureReleasedV1124Async();
+            CopyDirectory(legacyBinaries, fixture.InstallRoot);
+            var firstStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            using var first = Process.Start(firstStart)
+                ?? throw new InvalidOperationException("Cannot start released v1.12.4 for seeding.");
+            fixture.Track(first);
+            await LegacyProcessReadiness.WaitAsync(first, TimeSpan.FromSeconds(30),
+                TestContext.Current.CancellationToken);
+            var clientKey = await ComponentRequestProbe.SeedAsync(fixture.PersistentDataDirectory,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, closeToTray: false);
+            await StopProcessAsync(first.Id);
+
+            // v1.12.4 cache AppSettings lúc startup; restart sau seed để rollback đọc đúng cấu hình đã lưu.
+            var seededStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
+            using var seeded = Process.Start(seededStart)
+                ?? throw new InvalidOperationException("Cannot restart released v1.12.4 after seeding.");
+            fixture.Track(seeded);
+            await LegacyProcessReadiness.WaitAsync(seeded, TimeSpan.FromSeconds(30),
+                TestContext.Current.CancellationToken);
+            var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(seeded.Id));
+            var before = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, legacyPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken,
+                "PROMPT_BEFORE_T032_ROLLBACK", clientKey);
+            await StopProcessAsync(seeded.Id);
+
+            stage = "ForcePostCopyOwnerFailure";
+            // Component package được flat-swap vào install root; App tự start Owner bind port cấu hình.
+            // Giữ port đến khi bootstrapper ghi AppStartFailed (Owner mới chắc chắn đã fail bind và
+            // App không có ACK), rồi giải phóng để watcher tải previous, restore và start v1.12.4 —
+            // v1.12.4 cũng bind port từ settings/defaults của chính nó. Giải phóng theo trace thay vì
+            // timer vì flat-swap có thể mất 40-60s trước khi bootstrapper kịp start App.
+            // configuredPort (Debug default 8417 hoặc settings trong DB) là port stack MỚI bind;
+            // legacyPort của v1.12.4 release có thể khác (8317) nên không so sánh hai giá trị này.
+            var configuredPort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
+            listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, configuredPort);
+            listener.Start();
+            _ = Task.Run(async () =>
+            {
+                var trace = Path.Combine(fixture.StateDirectory, "legacy-stable-trace.log");
+                var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(8);
+                while (DateTime.UtcNow < deadline)
+                {
+                    try
+                    {
+                        if (File.Exists(trace)
+                            && (await File.ReadAllTextAsync(trace)).Contains("AppStartFailed", StringComparison.Ordinal))
+                            break;
+                    }
+                    catch (IOException) { /* trace đang được append; thử lại ở vòng sau */ }
+                    await Task.Delay(500);
+                }
+                listener.Stop();
+            });
+            var updaterExit = await RunLegacyUpdaterAsync(fixture.Released, publicKey, legacyBinaries,
+                package, FreePort(), copyLegacyToInstall: false);
+
+            stage = "WaitRolledBack";
+            // Ngân sách 6 phút: ACK timeout 60s + watcher download/verify/restore previous + owned health.
+            var outcome = await WaitOutcomeAsync(fixture.StateDirectory, "RolledBack", TimeSpan.FromMinutes(6));
+            Assert.True(outcome.LegacyProcessId > 0);
+            AssertLegacyHashes(fixture.Released, legacyBinaries);
+            Assert.False(File.Exists(Path.Combine(fixture.InstallRoot, "bundle.json")));
+            Assert.False(File.Exists(Path.Combine(fixture.InstallRoot, "component-manifest.json")));
+            Assert.False(File.Exists(Path.Combine(fixture.Root, ".install.update-recovery.json")));
+            Assert.Empty(Directory.EnumerateDirectories(fixture.Root, ".install.candidate-*",
+                SearchOption.TopDirectoryOnly));
+            Assert.Empty(Directory.EnumerateDirectories(fixture.Root, ".install.backup-*",
+                SearchOption.TopDirectoryOnly));
+            Assert.Empty(Directory.EnumerateDirectories(fixture.Root, ".install.failed-*",
+                SearchOption.TopDirectoryOnly));
+
+            stage = "VerifyRestoredOwnedHealth";
+            using var restored = Process.GetProcessById(outcome.LegacyProcessId!.Value);
+            Assert.False(restored.HasExited);
+            await LegacyProcessReadiness.WaitAsync(restored, TimeSpan.FromSeconds(30),
+                TestContext.Current.CancellationToken);
+            var restoredPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(restored.Id));
+
+            stage = "VerifyRestoredRequestSettingsDataset";
+            var after = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, restoredPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken,
+                "PROMPT_AFTER_T032_ROLLBACK", clientKey);
+            var settings = ReadProbeSettings(fixture.PersistentDataDirectory);
+            Assert.True(settings.DatasetExportEnabled);
+            Assert.Equal(datasetDirectory, settings.DatasetExportPath);
+            Assert.Equal(0, settings.TransientMaxRetries);
+            Assert.False(settings.CloseToTray);
+            Assert.Equal(2, DatasetEvidenceReader.CountRecords(datasetDirectory));
+            Assert.NotEqual(before.RequestId, after.RequestId);
+
+            fixture.WriteSummary("t032-rollback-request-settings-dataset", new Dictionary<string, object?>
+            {
+                ["state"] = "Passed",
+                ["stage"] = stage,
+                ["package"] = Path.GetFileName(package),
+                ["packageLength"] = packageInfo.Length,
+                ["packageSha256"] = packageSha256,
+                ["migrationState"] = outcome.State,
+                ["updaterExitCode"] = updaterExit,
+                ["legacyProcessId"] = outcome.LegacyProcessId,
+                ["legacyPort"] = legacyPort,
+                ["configuredPort"] = configuredPort,
+                ["restoredPort"] = restoredPort,
+                ["beforeRequestId"] = before.RequestId,
+                ["afterRequestId"] = after.RequestId,
+                ["datasetRecordCount"] = DatasetEvidenceReader.CountRecords(datasetDirectory),
+                ["datasetExportEnabled"] = settings.DatasetExportEnabled,
+                ["datasetExportPath"] = settings.DatasetExportPath,
+                ["transientMaxRetries"] = settings.TransientMaxRetries,
+                ["closeToTray"] = settings.CloseToTray,
+            });
+        }
+        catch (Exception ex)
+        {
+            fixture.WriteSummary("t032-rollback-request-settings-dataset", new Dictionary<string, object?>
+            {
+                ["state"] = "Failed",
+                ["stage"] = stage,
+                ["package"] = Path.GetFileName(package),
+                ["error"] = ex.ToString(),
+            });
+            throw;
+        }
+        finally
+        {
+            listener?.Stop();
+            TrackRootProcesses(fixture.Released);
+            fixture.CopyStateEvidence("t032-rollback-request-settings-dataset");
+            SqliteConnection.ClearAllPools();
+        }
+    }
+
+    [Fact(Explicit = true)]
     public async Task LegacyV1124_ManualFallback_Migrates()
     {
         if (IsElevated()) Assert.Skip("Manual fallback acceptance requires an unelevated process.");
@@ -446,7 +608,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         {
             var artifact = await BuildBridgeAsync(fixture, key);
             CopyDirectory(artifact.LegacyBinaries, fixture.InstallRoot);
-            var start = fixture.CreateProcess("pwsh");
+            var start = fixture.CreateProcess("pwsh", captureOutput: true);
             start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
             AddArguments(start, "-NoProfile", "-File", Path.Combine(RepositoryRoot, "scripts", "Invoke-LegacyBridgeMigration.ps1"),
                 "-PackagePath", artifact.OuterZip, "-SignaturePath", artifact.OuterZip + ".sig",
@@ -562,7 +724,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         var isolatedZip = Path.Combine(fixture.Root, "update-package.zip");
         File.Copy(zip, isolatedZip, overwrite: true);
         if (File.Exists(zip + ".sig")) File.Copy(zip + ".sig", isolatedZip + ".sig", overwrite: true);
-        var start = fixture.CreateProcess(Path.Combine(shadow, "RouterBalancing.Updater.exe"));
+        var start = fixture.CreateProcess(Path.Combine(shadow, "RouterBalancing.Updater.exe"), captureOutput: true);
         start.WorkingDirectory = shadow;
         start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = publicKeyBase64;
         start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = port.ToString();
@@ -712,10 +874,13 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         return extracted;
     }
 
-    internal static async Task<Outcome> WaitOutcomeAsync(string stateDirectory, string? expectedState = null)
+    internal static async Task<Outcome> WaitOutcomeAsync(string stateDirectory, string? expectedState = null,
+        TimeSpan? timeout = null)
     {
         var path = Path.Combine(stateDirectory, "legacy-bootstrap-result.json");
-        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(3);
+        var budget = timeout ?? TimeSpan.FromMinutes(3);
+        var deadline = DateTime.UtcNow + budget;
+        string? observedState = null;
         while (DateTime.UtcNow < deadline)
         {
             if (File.Exists(path))
@@ -723,33 +888,55 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
                 var root = document.RootElement;
                 var state = root.GetProperty("state").GetString();
-                if ((state is "Committed" or "RolledBack" or "RecoveryRequired")
-                    && (expectedState is null || state == expectedState))
+                if (state is "Committed" or "RolledBack" or "RecoveryRequired")
                 {
-                    return new Outcome(state, root.TryGetProperty("releaseId", out var release)
-                        ? release.GetString() : null,
-                        root.TryGetProperty("generationDirectory", out var generation)
-                            ? generation.GetString() : null,
-                        root.TryGetProperty("appProcessId", out var appPid) && appPid.ValueKind == JsonValueKind.Number
-                            ? appPid.GetInt32() : null,
-                        root.TryGetProperty("legacyProcessId", out var legacyPid) && legacyPid.ValueKind == JsonValueKind.Number
-                            ? legacyPid.GetInt32() : null,
-                        root.TryGetProperty("error", out var error) ? error.GetString() : null);
+                    observedState = state;
+                    if (expectedState is null || state == expectedState)
+                    {
+                        return new Outcome(state, root.TryGetProperty("releaseId", out var release)
+                            ? release.GetString() : null,
+                            root.TryGetProperty("generationDirectory", out var generation)
+                                ? generation.GetString() : null,
+                            root.TryGetProperty("appProcessId", out var appPid) && appPid.ValueKind == JsonValueKind.Number
+                                ? appPid.GetInt32() : null,
+                            root.TryGetProperty("legacyProcessId", out var legacyPid) && legacyPid.ValueKind == JsonValueKind.Number
+                                ? legacyPid.GetInt32() : null,
+                            root.TryGetProperty("error", out var error) ? error.GetString() : null);
+                    }
                 }
             }
             await Task.Delay(200);
         }
         var diagnostics = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(stateDirectory, "*", SearchOption.AllDirectories))
+        try
         {
-            if (file.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
-                || (Path.GetFileName(file).StartsWith("legacy-", StringComparison.OrdinalIgnoreCase)
-                    && file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+            foreach (var file in Directory.EnumerateFiles(stateDirectory, "*", SearchOption.AllDirectories))
             {
-                diagnostics.Add($"FILE {file}\n{await File.ReadAllTextAsync(file)}");
+                if (file.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
+                    || (Path.GetFileName(file).StartsWith("legacy-", StringComparison.OrdinalIgnoreCase)
+                        && file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        diagnostics.Add($"FILE {file}\n{await File.ReadAllTextAsync(file)}");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // WebView2/AV giữ lock file diagnostic; ghi chú thay vì để IOException che timeout thật.
+                        diagnostics.Add($"FILE {file}\n<unreadable: {ex.GetType().Name}: {ex.Message}>");
+                    }
+                }
             }
         }
-        throw new TimeoutException("Migration outcome was not persisted within three minutes.\n"
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics.Add($"<diagnostics enumeration stopped: {ex.GetType().Name}: {ex.Message}>");
+        }
+        // Outcome lệch state kỳ vọng phải hiện rõ trong message, không để người chạy phải moi JSON thủ công.
+        var mismatch = observedState is null
+            ? string.Empty
+            : $" Last observed state: {observedState} (expected: {expectedState ?? observedState}).";
+        throw new TimeoutException($"Migration outcome was not persisted within {budget}.{mismatch}\n"
             + string.Join("\n", diagnostics));
     }
 
@@ -902,6 +1089,25 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     internal static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
         ref TokenElevation tokenInformation, int tokenInformationLength, out int returnLength);
+
+    private static ProbeSettings ReadProbeSettings(string dataDirectory)
+    {
+        var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
+            .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
+            .Options;
+        using var settings = new AppSettingsService(new ProbeSettingsDbContextFactory(options));
+        return new ProbeSettings(settings.DatasetExportEnabled, settings.DatasetExportPath,
+            settings.TransientMaxRetries, settings.CloseToTray);
+    }
+
+    private sealed class ProbeSettingsDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)
+        : IDbContextFactory<RouterBalancingDbContext>
+    {
+        public RouterBalancingDbContext CreateDbContext() => new(options);
+    }
+
+    private sealed record ProbeSettings(bool DatasetExportEnabled, string DatasetExportPath,
+        int TransientMaxRetries, bool CloseToTray);
 
     internal sealed record BridgeArtifact(string OuterZip, string LegacyBinaries, string OuterDirectory,
         string NestedDirectory, string ValidAppExecutable);

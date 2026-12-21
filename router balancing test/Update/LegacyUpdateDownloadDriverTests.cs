@@ -12,7 +12,7 @@ public sealed class LegacyUpdateDownloadDriverTests
     {
         using var fixture = new LegacyReleasedFixture();
         var (legacy, driver) = await BuildDriverAsync(fixture);
-        var start = fixture.CreateProcess(driver);
+        var start = fixture.CreateProcess(driver, captureOutput: true);
         AddArguments(start, "--print-core-version");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start download driver.");
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -45,7 +45,7 @@ public sealed class LegacyUpdateDownloadDriverTests
     {
         var (legacy, driver) = await BuildDriverAsync(fixture);
         var temp = Directory.CreateDirectory(Path.Combine(fixture.Root, "download-temp")).FullName;
-        var start = fixture.CreateProcess(driver);
+        var start = fixture.CreateProcess(driver, captureOutput: true);
         start.Environment["TEMP"] = temp;
         start.Environment["TMP"] = temp;
         if (install)

@@ -26,7 +26,8 @@ internal sealed class ComponentUpdateFixture : IDisposable
     public string LocalAppDataDirectory => _inner.LocalAppDataDirectory;
     public string PersistentDataDirectory => _inner.PersistentDataDirectory;
 
-    public ProcessStartInfo CreateProcess(string fileName) => _inner.CreateProcess(fileName);
+    public ProcessStartInfo CreateProcess(string fileName, bool captureOutput = false) =>
+        _inner.CreateProcess(fileName, captureOutput);
 
     public void Track(Process process) => _inner.Track(process);
 

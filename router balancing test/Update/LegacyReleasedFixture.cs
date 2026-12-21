@@ -38,7 +38,7 @@ internal sealed class LegacyReleasedFixture : IDisposable
     public string LocalAppDataDirectory { get; }
     public string PersistentDataDirectory { get; }
 
-    public ProcessStartInfo CreateProcess(string fileName)
+    public ProcessStartInfo CreateProcess(string fileName, bool captureOutput = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var start = new ProcessStartInfo
@@ -46,8 +46,9 @@ internal sealed class LegacyReleasedFixture : IDisposable
             FileName = fileName,
             WorkingDirectory = InstallRoot,
             UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            // GUI process có thể block khi pipe redirect đầy; chỉ capture khi caller thực sự drain.
+            RedirectStandardOutput = captureOutput,
+            RedirectStandardError = captureOutput,
         };
         start.Environment["APPDATA"] = AppDataDirectory;
         start.Environment["LOCALAPPDATA"] = LocalAppDataDirectory;
