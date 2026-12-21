@@ -511,6 +511,32 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task StableLaunch_RootPayloadAppFailure_LaunchesPreviousPackageRestore()
+    {
+        // Component layout flat-swap tại install root (không có LegacyMigration/metadata.json):
+        // hop đầu v1.12.4 → v1.13.6. App startup failure phải trở về previous stable
+        // (US3 scenario 2): watcher tải v1.12.4 từ GitHub và ghi RolledBack sau restore.
+        Directory.CreateDirectory(Path.Combine(_root, "App"));
+        Directory.CreateDirectory(Path.Combine(_root, "Owner"));
+        File.WriteAllText(Path.Combine(_root, "App", "router-balancing.exe"), "root-app");
+        File.WriteAllText(Path.Combine(_root, "Owner", "RouterBalancing.SocketOwner.exe"), "root-owner");
+        File.WriteAllText(Path.Combine(_root, "bundle.json"), """{"releaseId":"1.13.6"}""");
+        var runner = new FakeProcessRunner { AppStartException = new InvalidOperationException("App launch failed") };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        var watcher = Assert.Single(runner.StartCommands, command => command.Arguments.Contains("--restore"));
+        Assert.Contains("--download-previous", watcher.Arguments);
+        Assert.Contains("true", watcher.Arguments);
+        Assert.Contains("--release-id", watcher.Arguments);
+        Assert.Contains("1.13.6", watcher.Arguments);
+        Assert.False(File.Exists(Path.Combine(_state, "legacy-bootstrap-result.json")));
+    }
+
+    [Fact]
     public async Task StableLaunch_AfterMigrationCleanup_StartsRootAppWithoutMigrationLoop()
     {
         var installRoot = Directory.CreateDirectory(Path.Combine(_root, "install")).FullName;

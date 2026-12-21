@@ -73,7 +73,23 @@ public sealed class LegacyMigrationOrchestrator(
                     TraceStable("StableResolved");
                     TraceStable("AppStartRequested");
                     _progress.Report("StartupReadiness");
-                    var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    int appPid;
+                    try
+                    {
+                        appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Startup failure sau flat-swap phải trở về previous stable (US3 scenario 2);
+                        // identity/record failure vẫn do outer catch giữ là RecoveryRequired.
+                        if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
+                            generation!, webviewQuarantine);
+                        if (quarantined) PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                        TraceStable($"AppStartFailed={SensitiveDataRedactor.Redact(ex.Message)}");
+                        _ = await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory, releaseId,
+                            processRunner, cancellationToken, downloadPreviousPackage: true);
+                        return 1;
+                    }
                     _progress.Report("StableLaunch", new { processId = appPid });
                     TraceStable($"AppStarted={appPid}");
                     await outcomeStore.WriteAsync(new MigrationOutcome
