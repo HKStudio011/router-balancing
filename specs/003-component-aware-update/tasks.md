@@ -17,7 +17,7 @@
 
 - [X] T005 [US1] Viết RED fresh-extract: root entry start được App/Owner/Keeper, UI sẵn sàng và fake request thành công trên AppData sạch. Baseline FAIL đúng vì generation-only thiếu root `router-balancing.exe`; full suite 1845/0/21.
 - [X] T006 [US2] Viết RED component matrix: App-only giữ backend, Keeper-only dùng handoff, Owner-only reconnect, component ngoài manifest không bị đụng. Baseline FAIL vì `ComponentUpdateManifest`/planner chưa tồn tại.
-- [ ] T007 [US4] Viết RED Dataset Export: enabled/custom path và prompt/response trước/trong/sau update/restart đúng một lần, drain trước Keeper retire.
+- [X] T007 [US4] Viết RED Dataset Export: enabled/custom path và prompt/response trước/trong/sau update/restart đúng một lần, drain trước Keeper retire. **Đối chiếu 2026-12-22 (convergence): task đã được đáp ứng bởi các commit hiện có nhưng chưa được tick — `DatasetUpdateAcceptanceTests.cs` có lịch sử RED→GREEN (test commits `b2ef9f5`, `9ed3cbf`, `09633d3`, `f83ea62`, `249de79` trước fix `71f8f69`); coverage: enabled/custom path (seed + assert records tại path), 4 request ID trước/trong/sau/restart exactly-once (`DatasetEvidenceReader.AssertPromptAndCompletion` + `CountRecords`), drain trước retire (`DatasetSinkTests` 57/57, `DatasetHandoffTests`, evidence T018/T045 + chạy lại on-host 2026-12-22 PASS trong `verification.md`).**
 - [ ] T008 [US4] Viết RED Start with Windows: `startWithWindows=true` trước update, registry trỏ entry tồn tại và đăng xuất→đăng nhập mở App + fake request. **DEFERRED 2026-12-14 cùng T020 theo quyết định của người dùng; không phải PASS.**
 - [X] T009 [US3] Viết RED forced startup failure sau copy: previous-tag được tải/verify, failed payload bị dọn và released `v1.12.4` mở lại + request thành công. Contract RED vì `PreviousReleaseRecovery` chưa tồn tại; thêm missing/invalid-signature cases.
 - [X] T010 [US3] Layout/process spike chứng minh cách gỡ migration guard mà không phá apphost/entry point; ghi quyết định vào `plan.md` hoặc dừng design nếu không khả thi. **Khả thi:** giữ root single-file apphost, dừng nested processes, clean ephemeral launch/role runtime, quarantine migration payload tới root readiness và ghi stable `bundle.json` khớp disk. Spike test hai lần start chỉ vào root App, persistent DB/manifest hợp lệ; focused 45/45 và full serial suite 2052 total/2029 passed/0 failed/23 skipped. T033 triển khai theo decision 2026-12-14.
@@ -85,10 +85,10 @@
 ## Phase 8: Full verification, review và convergence
 
 - [ ] T038 Chạy full acceptance trên clean runner/Windows VM bằng standard user: fresh, App-only, Keeper-only, Owner-only, combined, migration, updater self-update và forced failures; mọi scenario `failed: 0`, `skipped: 0` và đủ artifacts.
-- [ ] T039 Chạy full .NET serial suite và Windows Release build; ghi counts/warnings/FileVersion/package size vào `specs/003-component-aware-update/verification.md`.
-- [ ] T040 Chạy OCR Delegate review cho manifest/updater/supervisor/guard/recovery/process cleanup; sửa Critical/Important bằng TDD và rerun affected acceptance.
-- [ ] T041 Đánh giá phạm vi `security-audit` cho previous-release download, signature/path/process handling; chỉ chạy full workflow nếu yêu cầu bảo mật biện minh và sửa findings bằng TDD.
-- [ ] T042 Chạy `/speckit.analyze` và `/speckit.converge`; cập nhật verification/limitations và chỉ sau đó xin quyết định release riêng, không tự promote latest.
+- [X] T039 Chạy full .NET serial suite và Windows Release build; ghi counts/warnings/FileVersion/package size vào `specs/003-component-aware-update/verification.md`. **Hoàn thành 2026-12-22: serial suite `--parallel none` = 2232 total / 0 failed / 2189 passed / 43 skipped (8m38s); Windows Release build 0/0; FileVersion 1.13.6.0; package sizes + log 3 parallel run (6 test timing flaky, tất cả pass riêng/serial) trong verification.md mục "T039".**
+- [X] T040 Chạy OCR Delegate review cho manifest/updater/supervisor/guard/recovery/process cleanup; sửa Critical/Important bằng TDD và rerun affected acceptance. **Hoàn thành 2026-12-22: OCR session `d71883c8` (range `83b4df1..ef60919`, scope production) = 4 findings (1 HIGH/2 MEDIUM/1 LOW) — cả 4 sửa bằng TDD (commit `3f67415`); regression 90 total/88 passed/0 failed/2 skipped; rerun affected acceptance: T032 + dataset-update PASS với package v2 (`73C6158D`) trong rbGates interactive session; chi tiết verification.md mục "T040" + "Gate chạy lại sau fix OCR". Area manifest/updater/supervisor không đổi trong range (review per-task T021–T028/T030–T037/T043–T047 ghi nhận Ready:Yes).**
+- [X] T041 Đánh giá phạm vi `security-audit` cho previous-release download, signature/path/process handling; chỉ chạy full workflow nếu yêu cầu bảo mật biện minh và sửa findings bằng TDD. **Hoàn thành 2026-12-22: đánh giá = KHÔNG cần full workflow ở thời điểm này (pathway nhạy cảm đã qua review riêng T025/T027/T034/T037/T044; OCR không raise finding security; delta reuse cơ chế đã verify); điều kiện escalate ghi trong verification.md mục "T041".**
+- [X] T042 Chạy `/speckit.analyze` và `/speckit.converge`; cập nhật verification/limitations và chỉ sau đó xin quyết định release riêng, không tự promote latest. **Hoàn thành 2026-12-22: chạy thủ công theo prompt `.opencode/commands/speckit.analyze.md` + `speckit.converge.md` (constitution là template chưa điền → skip theo prompt); analyze read-only = báo cáo trong phiên; converge = append Phase 9 + T048; verification/limitations đã cập nhật; quyết định release xin người dùng trong báo cáo 2026-12-22 — không tự promote.**
 
 ## Dependencies & Execution Order
 
@@ -114,3 +114,7 @@
 - Không đánh dấu story hoàn thành bằng `Committed`, process health hoặc fake response riêng lẻ.
 - Nếu một fix thất bại ba lần hoặc phát sinh thêm abstraction không cần thiết, dừng và đưa vấn đề lại cho người dùng thay vì thêm workaround.
 - Không merge/promote/release trước full verification, independent review và quyết định riêng của người dùng.
+
+## Phase 9: Convergence
+
+- [ ] T048 Rebuild component gates package `router-balancing-1.13.6-gates-win.zip` (releaseId `1.13.6-gates`) với bootstrapper chứa fix OCR T040 (HEAD `3f67415`) trước khi chạy T038 các scenario fresh-extract/migration dùng root entry; verify hash mới + rerun smoke affected (partial; nguồn: FR-010 + T038).
