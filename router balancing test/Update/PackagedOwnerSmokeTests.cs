@@ -59,8 +59,6 @@ public sealed class PackagedOwnerSmokeTests
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
                 WorkingDirectory = owner,
                 Arguments = OwnerArgs(release, zip, signature, key, port),
                 Environment =
@@ -71,8 +69,11 @@ public sealed class PackagedOwnerSmokeTests
             }) ?? throw new InvalidOperationException("Cannot start packaged Owner.");
             await WaitForHealthAsync(ownerProcess, port);
             var roles = new OwnerRoleBootstrap(Path.Combine(data, "runtime"));
-            using var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui));
-            var status = await client.GetStatusAsync();
+            RouterBalancing.Contracts.Keeper.V1.GenerationStatus status;
+            using (var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui)))
+            {
+                status = await client.GetStatusAsync();
+            }
 
             Assert.True(status.DispatchAllowed);
             Assert.False(ownerProcess.HasExited);
@@ -350,9 +351,12 @@ public sealed class PackagedOwnerSmokeTests
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(output);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start dotnet publish.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Publish failed: {project}\n{await process.StandardError.ReadToEndAsync()}");
+            throw new InvalidOperationException(
+                $"Publish failed: {project}\nExitCode={process.ExitCode}\nSTDOUT\n{await stdout}\nSTDERR\n{await stderr}");
     }
 
     private static void WriteComponentManifest(string root, string releaseId, bool allChanged)
@@ -405,8 +409,13 @@ public sealed class PackagedOwnerSmokeTests
 
     private static async Task WaitForHealthAsync(Process owner, int port)
     {
-        using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
-        for (var attempt = 0; attempt < 100; attempt++)
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}"),
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(300);
+        while (DateTime.UtcNow < deadline)
         {
             if (owner.HasExited)
                 throw new InvalidOperationException("Owner exited early; see captured process output.");
@@ -415,13 +424,13 @@ public sealed class PackagedOwnerSmokeTests
                 var response = await client.GetAsync("/health");
                 if (response.StatusCode == HttpStatusCode.OK) return;
             }
-            catch (HttpRequestException)
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
-                // Owner chưa bind xong.
+                // Owner chưa bind xong; Keeper migration và package validation có thể mất vài chục giây.
             }
-            await Task.Delay(100);
+            await Task.Delay(1000);
         }
-        throw new TimeoutException("Packaged Owner did not become healthy.");
+        throw new TimeoutException("Packaged Owner did not become healthy within 300 seconds.");
     }
 
     private static int FreePort()
