@@ -297,23 +297,7 @@ public sealed class PackagedOwnerSmokeTests
             File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)), overwrite: true);
     }
 
-    private static bool IsElevated()
-    {
-        var sid = new byte[64];
-        if (!CreateWellKnownSid(26, IntPtr.Zero, sid, out var size)) return true;
-        Array.Resize(ref sid, size);
-        return CheckTokenMembership(IntPtr.Zero, sid, out var isMember) && isMember;
-    }
-
-    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CreateWellKnownSid(int sidType, IntPtr domainSid,
-        byte[] sid, out int sidSize);
-
-    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CheckTokenMembership(IntPtr tokenHandle, byte[] sid,
-        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool isMember);
+    private static bool IsElevated() => LegacyReleasedUpdateAcceptanceTests.IsElevated();
 
     private static string RepositoryRoot
     {
