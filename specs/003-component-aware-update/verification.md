@@ -119,6 +119,15 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Lưu ý cosmetic: outcome `RolledBack` ghi `generationDirectory=...\Generations\1.13.6` (đường dẫn không tồn tại trong flat-swap flow) — field do watcher ghi theo hợp đồng releaseId; text error làm rõ. Không ảnh hưởng assertion nào; ghi nhận để cân nhắc cải thiện sau (không tự mở rộng phạm vi).
 - **Kết luận: T032 PASS** với acceptance thật trên interactive standard-user session. T008/T017/T020/T038 vẫn OPEN; production App/Owner/Keeper vẫn dừng; `latest` vẫn `v1.12.4` — release decision là việc riêng, không tự promote.
 
+## Cleanup môi trường diagnostic sau T032 — 2026-12-22
+
+- Người dùng quyết định: dọn sạch ngay; production App/Owner/Keeper chờ mọi gate xong (vẫn dừng).
+- Remote `DESKTOP-81BG` đã xác minh: không còn task `RB-*`, user `rbGates` bị xóa, session 3 đã logoff (qwinsta chỉ còn services/console), `fDenyTSConnections=1`, listener 3389 = 0, firewall Remote Desktop disabled, không process nào dưới gate root, password files không còn, toàn bộ `runner\rb-acceptance-*`/`rb-released-assets`/`rerun-sync` bị xóa; evidence + repo + package zips được giữ.
+- Residual duy nhất (biết trước, vô hại, thuộc Avast): `C:\Users\rbGates\AppData\{Local,Roaming}\Avast Software\` — Avast self-protection từ chối xóa kể cả SYSTEM (takeown/icacls + 20 lần thử đều `Access is denied`); chỉ còn `datascan.json` 28,592 B + thư mục rỗng. Không tự đụng AV theo quy tắc; sẽ tự sạch sau reboot/Avast update hoặc người dùng xóa tay.
+- Local: đã xóa 2 credential `TERMSRV/localhost` + `TERMSRV/127.0.0.1` (rbGates); 3 credential TERMSRV khác (hk/admin) không thuộc workstream này nên giữ nguyên; không còn mstsc/tunnel 55351/serve 48765; staging local (~650MB: zip update, component-update, bootstrapper-fixed) đã xóa; evidence giữ tại `D:\Temp\rb-gates-20261220\evidence\` (gồm `t032-rerun\`, `t032-run-a\`, `t032-rerun-cleanup.txt`, `local-full-suite-rerun.log`).
+- Suite local trước cleanup: 2232 total / 2183 passed / 43 skipped / 6 failed — cả 6 là test timing ở vùng không liên quan thay đổi (`Stream_WithZeroGrace...`, `DownloadUpdateAsync_NetworkStalls...`, `Dispose_TransientFileLock...`, `StopAsync_IdentityMatches...`, `StartAndWaitAsync_Branches_DoNotEnableRemoteDebugging`, `RecoveryScript_WhenDevToolsNotUsed...`); targeted rerun 4 pass ngay, 2 còn lại pass khi chạy riêng → flaky dưới load song song, không phải regression.
+- Commits (local, chưa push) trên `fix/stable-launch-progress-and-cleanup`: `aa2db19` fix product, `ca9e92e` test harness/T032, `69bf057` test owner smoke, `e09f2ca` docs Spec Kit.
+
 ## Spec Kit convergence và manual-test outcome
 
 Pending T042 và kết quả manual acceptance ở trên.
