@@ -269,16 +269,21 @@ public sealed class PackagedOwnerSmokeTests
         process.BeginErrorReadLine();
         // Supervisor tự có deadline 2 phút (+3 phút grace rollback + recovery) — quá 10 phút là
         // test đang treo, không phải đang chờ; fail sớm để không đóng băng gate.
-        try
+        // Poll HasExited thay vì WaitForExitAsync: khi đã attach async readers, WaitForExitAsync
+        // chờ cả EOF stream — owner/keeper (descendants của updater, kế thừa write handle) giữ
+        // EOF không bao giờ đến dù supervisor đã exit (ngữ nghĩa .NET 10, đã chứng minh bằng
+        // repro 4-mode; chính EOF-wait này làm 2 lần rerun gate miss cap 10 phút trong vô ích).
+        var waitDeadline = Stopwatch.StartNew();
+        while (!process.HasExited)
         {
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10));
-        }
-        catch (TimeoutException)
-        {
-            // Kill kèm toàn bộ diagnostics đã capture — không để mất vị trí treo lần sau.
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            throw new InvalidOperationException(
-                $"Supervisor did not exit within 10 minutes (killed).{stderr}STDOUT{stdout}{DiagnosticsContext(roleDirectory)}");
+            if (waitDeadline.Elapsed > TimeSpan.FromMinutes(10))
+            {
+                // Kill kèm toàn bộ diagnostics đã capture — không để mất vị trí treo lần sau.
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                throw new InvalidOperationException(
+                    $"Supervisor did not exit within 10 minutes (killed).{stderr}STDOUT{stdout}{DiagnosticsContext(roleDirectory)}");
+            }
+            await Task.Delay(50);
         }
         if (process.ExitCode != 0)
         {
