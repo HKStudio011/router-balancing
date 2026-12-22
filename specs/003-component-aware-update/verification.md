@@ -185,6 +185,32 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
   1. *Consecutive-run defect*: SelfUpdateCore liên tiếp lần 2 trong cùng session/profil có App-readiness fail → rollback (Run 1 chỉ chạy 1 lần → pass; Run 2 chạy 2 → lần 2 fail; tương quan 2/2 nhưng chưa prove root cause — nghi vấn WebView2/EBG state hoặc port/staging remnant dùng chung profile).
   2. *Hang chain sau rollback* (3 lớp): supervisor exit 0 không ghi failure result; owner control pipe không respond sau rollback; `WaitForCommitAsync`/`GetHandoffAsync` không có per-call timeout → gate treo 45 phút thay vì fail nhanh. Bản thân rollback không mất state.
 
+## T049/T050 — T029 known issues: root-cause & fix hang chain sau rollback (2026-12-22)
+
+### Root cause (đã prove bằng evidence + code)
+- **Timeline remote** (run 2, smoke-c): `IncludedUpdaterStarted 22:54:03.35Z` → `Rollback {component:App}` của included-updater 22:55:58.75Z (sau App-readiness fail 60s) → `Rollback` của supervisor **22:56:03.409Z = đúng +120.05s** = deadline `WaitForIncludedExitAsync(2 phút)`. Updater bị kill **giữa đường restore hợp lệ**: `ComponentUpdateExecutor.TryRestoreAsync` restart old App và chờ readiness tới 60s nữa — deadline cố định 2 phút **về mặt cấu trúc không chứa nổi** 2×60s readiness wait + staging + restore.
+- Hậu quả (remote): updater bị kill trước `WriteOutcome` → `component-update-result.json` không được ghi lại (vẫn là `Committed` của smoke-b) → supervisor recovery chạy nhầm; owner/keeper sống sót trong mixed state; test treo 45 phút vì `GetHandoffAsync` không deadline.
+- **Local repro** (`D:\Temp\rb-t029-local\local-run1`, non-elevated, profile sạch): deadline-kill **tái hiện 2/2** (+120.13s/+120.14s → `RecoveryRequired`, test throw ngay — không treo vì recovery của supervisor local hoàn tất và ghi result). Môi trường local **bị nhiễu**: real app đang chạy + tên pipe tĩnh `router-balancing-owner` (mutex `SocketOwner/Program.cs:20`, pipe `:78`) mà real app không có owner riêng → keeper-handoff prepare kẹt (2/2) và owner+keeper chết âm thầm giữa chừng (không WER/Defender event) — remote (VM sạch) không bao giờ kẹt ở bước này ⇒ failure local = environmental artifact, không phải product defect.
+- **Treo do thiếu per-call deadline**: `GetHandoffAsync`/`PrepareHandoffAsync` là gRPC call không token/deadline; `GrpcChannel` **tự reconnect** — stack capture local (`dotnet-stack report`, 11:45:15Z): bundled-updater treo trong IOCP với toàn bộ pool thread idle **mắt thấy owner+keeper đã chết** → call không fault mà treo vĩnh viễn. Cùng cơ chế giải thích test-hang remote (pipe owner không respond).
+- **Đường app-side đã harden sẵn**: `GenerationalUpdateLauncher.WaitForCommitAsync` dùng linked CTS + `.WaitAsync(deadline.Token)` per-call (comment in-house giải thích đúng lý do này) — fix này bắt chước pattern in-house đó.
+- Kẽ chẩn đoán: supervisor path timeout/catch **làm mất** output snapshot của updater — lý do App-readiness fail trong sự cố remote bị mất (nên root-cause T050 không thể prove từ evidence remote).
+
+### Fix T049 (TDD: red CS0117 → green 3/3)
+1. `SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc)`: chỉ cấp thêm cửa sổ +3 phút khi journal có phase `Rollback **sau khi** updater hiện tại start (Rollback cũ của update trước trong cùng data directory không tính — lọc timestamp). 3 unit test trong `ComponentUpdateRunnerTests` (true/false/stale).
+2. `SupervisedUpdateRunner.WaitForCommitAsync`: mỗi call `GetHandoffAsync` có deadline 10s (`WaitAsync`); deadline 2 phút vẫn govern toàn bộ lần chờ.
+3. Supervisor giữ output snapshot của updater ở **cả hai** error path (deadline-exceeded-không-grace + outer catch) — lý do fail của App không còn bị mất.
+4. Smoke test `PackagedOwnerSmokeTests`: `WaitForCommitAsync` deadline 10s per poll; `RunUpdaterAsync` cap chờ supervisor 10 phút + **tiêu thụ stdout/stderr trong lúc chạy** (khắc phục rủi ro pipe-full deadlock ~4KB) + throw message kèm cả hai buffer.
+
+### Deferred/limitations (có ghi chú, không fix lần này)
+- Server-side `GenerationHandoffCoordinator.GetObservabilityAsync` vẫn gọi `GetStatusAsync` tới từng generation không deadline (handler owner có thể kẹt tiếp) — mọi client **đã biết** đều có deadline phía client (app: CTS sẵn có; supervisor+test: fix này). Unit test cần process fixture (`GenerationClient.Control` là gRPC client sealed, không có interface seam) — defer; cân nhắc lại nếu evidence cho thấy kẹt phía owner còn là vấn đề.
+- Cơ chế chính xác khiến supervisor remote "exit mà không ghi result" vẫn **chưa giải thích được** (mọi đường static code đều mâu thuẫn với evidence); instrumentation mới (mục 3) sẽ bắt được evidence nếu tái diễn.
+- **T050 (App-readiness flake trên consecutive runs)**: root-cause chưa prove — local repro bị chặn bởi nhiễu môi trường; hypothesis EBG-orphan (`Process.Kill()` không kill con `msedgewebview2.exe` còn hold `WEBVIEW2_USER_DATA_FOLDER`) đã ghi trong tasks.md T050. Sau fix, gate run kế tiếp sẽ capture đầy đủ output App khi fail (stderr → supervisor → test → runner log + error field trong `component-update-result.json`) → cần rerun remote gate T029 để thu evidence.
+
+### Verification
+- 3 test helper mới xanh (red→green đúng thứ tự: CS0117 → pass); `ComponentUpdateRunnerTests` 6/6 xanh.
+- Full serial suite (tiêu chí T039, `--parallel none`): **PASS — total 2238 / failed 0 / succeeded 2195 / skipped 43, 11m13s** (log: `D:\Temp\rb-t029-local\local-full-suite-t049.log`). Build Debug 0 errors.
+- Chưa verify end-to-end trên remote: cần rerun gate T029 (xác nhận hết treo + thu evidence App-readiness cho T050).
+
 ## Spec Kit convergence và manual-test outcome
 
 T039–T042 đã ghi ở các mục trên + tasks.md Phase 9. Manual acceptance: T032 PASS (2 lần), dataset-update PASS (2 lần), T029 PASS-with-known-issue (2026-12-22). Còn chờ quyết định của người dùng: T038 (full matrix — cần chốt host/clean-runner), T008/T017/T020 (deferred 2026-12-14 — cần xác nhận giữ defer), production restart (chờ mọi gate xong theo quyết định 2026-12-21).
