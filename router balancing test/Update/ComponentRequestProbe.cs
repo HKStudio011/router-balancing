@@ -156,7 +156,22 @@ internal static class ComponentRequestProbe
             }
             await Task.Delay(100, cancellationToken);
         }
-        throw new TimeoutException("Shared schema was not ready within 30 seconds.");
+        // Timeout phải tự chứng minh hiện trường: DB có tồn tại, nằm ở đâu, data dir có gì.
+        string listing;
+        try
+        {
+            listing = Directory.Exists(dataDirectory)
+                ? string.Join("; ", Directory.EnumerateFileSystemEntries(dataDirectory, "*", SearchOption.AllDirectories)
+                    .Take(20).Select(path => Path.GetRelativePath(dataDirectory, path)))
+                : "<data directory missing>";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            listing = $"<listing failed: {ex.Message}>";
+        }
+        throw new TimeoutException(
+            $"Shared schema was not ready within 30 seconds. dataDirectory={dataDirectory} " +
+            $"dbExists={File.Exists(databasePath)} listing=[{listing}]");
     }
 
     private sealed class ProbeDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)
