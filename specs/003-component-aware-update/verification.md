@@ -223,6 +223,13 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 - Ghi chú: `LegacyRecoveryTests` có cùng pattern (readers + `WaitForExitAsync`) nhưng child là fixture pwsh chạy ngắn hạn → EOF luôn đến, hiện vô hại — không đụng.
 - **T050 vẫn chưa được exercise**: cả 2 rerun chết ở lần chờ supervisor của update smoke-b (trước khi kịp chạy smoke-c — điểm App-readiness flake). Gate rerun sau fix này là lần đầu App-fail được capture đầy đủ (stderr → supervisor snapshot → test buffer → runner log).
 
+### Rerun4 — T029 GREEN (07:36–07:49Z, 2026-12-22)
+- Deploy: `PackagedOwnerSmokeTests.cs` `7B83E1D3...` (poll `HasExited` + deadline 10 phút) lên remote (supervisor instrumentation `C29E0DFE...` đã có từ rerun3); remote test build `EXIT=0`.
+- Gate `t029-rerun4`: identity `DESKTOP-81BG\rbGates`, **`IsAdmin=False`**, session 11 (RDP interactive) — **`total: 2 / failed: 0 / succeeded: 2 / skipped: 0`, 12m25s, exitCode 0**. Cả 2 test PASS trong cùng một run dưới standard-user non-elevated đúng yêu cầu acceptance: `PackagedOwner_UpdatesToNewGenerationAndUiDetachKeepsOwnerAlive` + `Supervisor_SelfUpdate_UsesIncludedUpdatersAcrossThreeReleases`.
+- 2 SelfUpdateCore liên tiếp (= 4 App update trong 1 session) — **flake T050 không tái hiện**.
+- Evidence: `evidence\t029-rerun4\` (identity, orchestrator.log, runner-stdout, summary). Cleanup verify đầy đủ: 0 task `RB-*`, không user/profile rbGates, DENYTS=1, firewall RDP off, listener 8417/8317=0, không password file, 0 smoke proc; local: mstsc đã kill, `TERMSRV/DESKTOP-81BG` đã xóa, 3 credential protected còn nguyên.
+- **T029 kết luận cuối: PASS** — chuỗi evidence: run1 (substance: Supervisor PASS, test1 skip do guard hỏng) → run2 (test1 PASS; lộ T050 flake + hang chain → T049) → rerun2/3 (bẫy EOF-wait phía test do fix readers — root-cause bằng repro 4-mode, đã sửa poll `HasExited`) → **rerun4 GREEN cả 2 test**.
+
 ## Spec Kit convergence và manual-test outcome
 
 T039–T042 đã ghi ở các mục trên + tasks.md Phase 9. Manual acceptance: T032 PASS (2 lần), dataset-update PASS (2 lần), T029 PASS-with-known-issue (2026-12-22). Còn chờ quyết định của người dùng: T038 (full matrix — cần chốt host/clean-runner), T008/T017/T020 (deferred 2026-12-14 — cần xác nhận giữ defer), production restart (chờ mọi gate xong theo quyết định 2026-12-21).
