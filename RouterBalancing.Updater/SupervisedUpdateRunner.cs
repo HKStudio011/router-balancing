@@ -106,6 +106,7 @@ internal static class SupervisedUpdateRunner
                     _ => throw new InvalidDataException("Component update did not prove a successful terminal outcome."),
                 };
                 WriteOutcome(roleDirectory, progress, outcome, currentPayloadRoot);
+                Console.Error.WriteLine($"Supervisor: component outcome {outcome} written at {DateTime.UtcNow:O}.");
                 return 0;
             }
             if (process.ExitCode == 0)
@@ -376,7 +377,14 @@ internal static class SupervisedUpdateRunner
             if (stagingRoot is null || !Directory.Exists(stagingRoot)) return;
             foreach (var package in Directory.GetDirectories(stagingRoot, "package-*"))
             {
-                if (!HasRunningProcessesUnder(package)) Directory.Delete(package, recursive: true);
+                if (HasRunningProcessesUnder(package))
+                {
+                    Console.Error.WriteLine($"Supervisor staging cleanup: retained {Path.GetFileName(package)} (process running) at {DateTime.UtcNow:O}.");
+                    continue;
+                }
+                Console.Error.WriteLine($"Supervisor staging cleanup: deleting {Path.GetFileName(package)} at {DateTime.UtcNow:O}.");
+                Directory.Delete(package, recursive: true);
+                Console.Error.WriteLine($"Supervisor staging cleanup: deleted {Path.GetFileName(package)} at {DateTime.UtcNow:O}.");
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

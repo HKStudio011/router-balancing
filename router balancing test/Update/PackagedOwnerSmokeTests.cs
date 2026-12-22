@@ -269,16 +269,31 @@ public sealed class PackagedOwnerSmokeTests
         process.BeginErrorReadLine();
         // Supervisor tự có deadline 2 phút (+3 phút grace rollback + recovery) — quá 10 phút là
         // test đang treo, không phải đang chờ; fail sớm để không đóng băng gate.
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10));
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10));
+        }
+        catch (TimeoutException)
+        {
+            // Kill kèm toàn bộ diagnostics đã capture — không để mất vị trí treo lần sau.
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            throw new InvalidOperationException(
+                $"Supervisor did not exit within 10 minutes (killed).{stderr}STDOUT{stdout}{DiagnosticsContext(roleDirectory)}");
+        }
         if (process.ExitCode != 0)
         {
-            var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
-            var outcome = File.Exists(outcomePath) ? File.ReadAllText(outcomePath) : "missing-outcome";
-            var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
-            var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
             throw new InvalidOperationException(
-                $"Updater failed: {stderr}STDOUT\n{stdout}\nOutcome={outcome}\nJournal={journal}");
+                $"Updater failed: {stderr}STDOUT\n{stdout}{DiagnosticsContext(roleDirectory)}");
         }
+    }
+
+    private static string DiagnosticsContext(string roleDirectory)
+    {
+        var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
+        var outcome = File.Exists(outcomePath) ? File.ReadAllText(outcomePath) : "missing-outcome";
+        var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
+        var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
+        return $"\nOutcome={outcome}\nJournal={journal}";
     }
 
     private static async Task<HandoffSnapshot> WaitForCommitAsync(OwnerControlGrpcClient client,
