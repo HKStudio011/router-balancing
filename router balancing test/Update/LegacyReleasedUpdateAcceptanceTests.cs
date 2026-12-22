@@ -671,7 +671,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         if (IsElevated()) Assert.Skip("Second bootstrapper acceptance requires an unelevated process.");
         using var fixture = new LegacyReleasedFixture();
         using var key = new TestSigningKey();
-        var listener = new System.Net.Sockets.TcpListener(IPAddress.IPv6Any, 0);
+        // Owner bind Kestrel trên IPAddress.Any (IPv4); listener IPv6Any không chặn bind IPv4
+        // trên Windows nên injection phải giữ đúng 127.0.0.1 (cơ chế giống T032 port hold).
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         try
