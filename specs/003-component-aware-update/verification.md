@@ -208,8 +208,20 @@ Các mục sau chờ kết quả test thủ công của ngưởi dùng và **kh�
 
 ### Verification
 - 3 test helper mới xanh (red→green đúng thứ tự: CS0117 → pass); `ComponentUpdateRunnerTests` 6/6 xanh.
-- Full serial suite (tiêu chí T039, `--parallel none`): **PASS — total 2238 / failed 0 / succeeded 2195 / skipped 43, 11m13s** (log: `D:\Temp\rb-t029-local\local-full-suite-t049.log`). Build Debug 0 errors.
-- Chưa verify end-to-end trên remote: cần rerun gate T029 (xác nhận hết treo + thu evidence App-readiness cho T050).
+- Full serial suite (tiêu chí T039, `--parallel none`): **PASS — total 2238 / failed 0 / succeeded 2195 / skipped 43** (log: `local-full-suite-t049.log`, `local-full-suite-t049b.log`). Build Debug 0 errors. Suite lần 3 (sau fix poll `HasExited`, log `local-full-suite-t049c.log`): 2238 / **1 failed** = `LegacyRecoveryTests.RecoveryScript_WhenDevToolsNotUsed_RollsBackAfterOwnedHealth` — **flake đã biết** (trong danh sách 6 test timing-sensitive; pass isolated 1m13s sau đó); fix poll chỉ đụng `PackagedOwnerSmokeTests` (Explicit — suite không chạy) nên không thể là nguyên nhân.
+
+### Rerun gate #2/#3 + root-cause thật của "supervisor treo" (2026-12-22, buổi chiều)
+- **Rerun2** (`t029-rerun2`, 05:22–05:48Z): 2/2 test fail đúng cap 10 phút mới (`TimeoutException` tại `RunUpdaterAsync`) — hết treo 45 phút, nhưng cả 2 update ĐÃ `Committed` sạch (journal + result files) trước khi cap bắn. Ban đầu nghi supervisor treo sau khi ghi result (`supervised-update-result.json` mtime = lúc Committed, 2 progress entries cách 20ms = updater + supervisor cùng `Complete`).
+- **Rerun3** (`t029-rerun3`, 06:16–06:41Z) với instrumentation: supervisor ghi `component outcome Committed written` + 2 dòng `staging cleanup: retained ... (process running)` (đúng 2 package staging — cả 2 đều có process chạy → vòng lặp cleanup HOÀN TẤT trong 63ms) rồi im lặng; cap 10 phút bắn lần nữa, throw kèm buffer (diagnostic hoạt động).
+- **Repro 4-mode trên .NET 10** (`D:\Temp\rb-t029-local\repro`, con + cháu giữ write handle):
+  - `WaitForExitAsync` + async readers → chờ **EOF stream** (9.4s = tuổi holder, không phải lúc con exit ~0.2s)
+  - `WaitForExitAsync` không readers → chỉ chờ **process exit** (0.24s) — ngữ nghĩa của run-1 (test cũ không attach readers → không bao giờ dính bẫy này)
+  - `HasExited` polling + readers + Dispose → exit ngay (0.6s) — ngữ nghĩa của supervisor (`WaitForIncludedExitAsync`) → **supervisor vô tội**
+  - `CancelOutputRead/ErrorRead` → cũng exit ngay (không cần)
+- **Root-cause thật của rerun2/rerun3**: chính fix T049 mục 4 (attach readers để chống pipe-full) làm đổi ngữ nghĩa `WaitForExitAsync` của test từ "exit-only" sang "exit + EOF". Write-side của pipe không bao giờ đóng vì **owner/keeper (con của updater, `OwnerUpdateExecutor.CreateStartInfo` không redirect) kế thừa write handle** và sống tới update kế tiếp → EOF không đến → test chờ EOF đến khi cap bắn. Supervisor đã exit từ lâu.
+- **Fix**: `RunUpdaterAsync` chuyển sang poll `HasExited` + deadline 10 phút (giữ nguyên kill+throw-kèm-buffer khi quá hạn; giữ readers để chống pipe-full + diagnostic). Không đổi product code — supervisor vốn đúng.
+- Ghi chú: `LegacyRecoveryTests` có cùng pattern (readers + `WaitForExitAsync`) nhưng child là fixture pwsh chạy ngắn hạn → EOF luôn đến, hiện vô hại — không đụng.
+- **T050 vẫn chưa được exercise**: cả 2 rerun chết ở lần chờ supervisor của update smoke-b (trước khi kịp chạy smoke-c — điểm App-readiness flake). Gate rerun sau fix này là lần đầu App-fail được capture đầy đủ (stderr → supervisor snapshot → test buffer → runner log).
 
 ## Spec Kit convergence và manual-test outcome
 
