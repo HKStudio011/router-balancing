@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
@@ -258,7 +259,17 @@ public sealed class PackagedOwnerSmokeTests
             start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
         }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start Updater.");
-        await process.WaitForExitAsync();
+        // Tiêu thụ stdout/stderr trong lúc chạy: supervisor ghi diagnostics ra stderr và pipe
+        // buffer (~4KB) đầy mà không ai đọc sẽ làm chính supervisor treo theo.
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        process.OutputDataReceived += (_, args) => { if (args.Data is not null) stdout.AppendLine(args.Data); };
+        process.ErrorDataReceived += (_, args) => { if (args.Data is not null) stderr.AppendLine(args.Data); };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        // Supervisor tự có deadline 2 phút (+3 phút grace rollback + recovery) — quá 10 phút là
+        // test đang treo, không phải đang chờ; fail sớm để không đóng băng gate.
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10));
         if (process.ExitCode != 0)
         {
             var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
@@ -266,7 +277,7 @@ public sealed class PackagedOwnerSmokeTests
             var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
             var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
             throw new InvalidOperationException(
-                $"Updater failed: {await process.StandardError.ReadToEndAsync()}\nOutcome={outcome}\nJournal={journal}");
+                $"Updater failed: {stderr}STDOUT\n{stdout}\nOutcome={outcome}\nJournal={journal}");
         }
     }
 
@@ -275,7 +286,9 @@ public sealed class PackagedOwnerSmokeTests
     {
         for (var attempt = 0; attempt < 100; attempt++)
         {
-            var snapshot = await client.GetHandoffAsync();
+            // Call gRPC không deadline có thể treo vĩnh viễn khi control pipe của owner không
+            // còn respond sau rollback — giới hạn mỗi poll 10s để test fail nhanh thay vì đóng băng gate.
+            var snapshot = await client.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
             if (snapshot.State == "Committed")
             {
                 Assert.NotEqual(oldGenerationId, snapshot.DispatchOwnerGenerationId);

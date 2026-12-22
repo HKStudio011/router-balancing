@@ -43,6 +43,7 @@ internal static class SupervisedUpdateRunner
         progress.Report("Extraction");
         var previousReleaseId = ReadReleaseId(currentPayloadRoot);
         Process? process = null;
+        OwnerOutputBuffer? output = null;
         var outcome = ComponentUpdateOutcome.RecoveryRequired;
         try
         {
@@ -71,9 +72,26 @@ internal static class SupervisedUpdateRunner
                 }
             }
             process = Process.Start(start) ?? throw new InvalidOperationException("Included updater could not be started.");
-            using var output = new OwnerOutputBuffer(process);
+            output = new OwnerOutputBuffer(process);
+            var includedStartedUtc = DateTime.UtcNow;
             progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
-            await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(2));
+            try
+            {
+                await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(2));
+            }
+            catch (TimeoutException) when (!ShouldGrantRollbackGrace(progress, includedStartedUtc))
+            {
+                // Không có tín hiệu Rollback — coi như treo thật sự; giữ output của updater làm bằng chứng.
+                Console.Error.WriteLine(SensitiveDataRedactor.Redact(
+                    $"Included updater deadline exceeded: {output.Snapshot()}"));
+                throw;
+            }
+            catch (TimeoutException)
+            {
+                // Updater đang rollback hợp lệ: restore restart old App và chờ readiness tới 60s nữa,
+                // deadline cố định 2 phút sẽ giết nó giữa restore và mất terminal result — cấp thêm cửa sổ.
+                await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(3));
+            }
             if (process.ExitCode != 0) Console.Error.WriteLine(SensitiveDataRedactor.Redact(
                 $"Included updater failed: {output.Snapshot()}"));
             if (process.ExitCode == 0 && componentMode)
@@ -109,6 +127,8 @@ internal static class SupervisedUpdateRunner
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Supervisor stage failed: {SensitiveDataRedactor.Redact(ex.ToString())}");
+            if (output is not null)
+                Console.Error.WriteLine($"Included updater output: {SensitiveDataRedactor.Redact(output.Snapshot())}");
             var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
                 publicKey, roleDirectory, progress);
             outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
@@ -279,6 +299,18 @@ internal static class SupervisedUpdateRunner
         }
     }
 
+    /// <summary>
+    /// Journal có phase Rollback sau khi updater hiện tại bắt đầu: đường restore cần thêm thời
+    /// gian hợp lệ ngoài deadline cố định (restart old App + chờ readiness tới 60s), nên supervisor
+    /// cấp thêm cửa sổ thay vì kill giữa restore. Rollback cũ của update trước trong cùng data
+    /// directory không được tính (lọc theo timestamp).
+    /// </summary>
+    internal static bool ShouldGrantRollbackGrace(UpdateProgressReporter progress, DateTime startedUtc)
+    {
+        var started = new DateTimeOffset(startedUtc, TimeSpan.Zero);
+        return progress.Events.Any(entry => entry.Phase == "Rollback" && entry.At > started);
+    }
+
     internal static async Task WaitForCommitAsync(string roleDirectory)
     {
         var bootstrap = new OwnerRoleBootstrap(roleDirectory);
@@ -286,7 +318,9 @@ internal static class SupervisedUpdateRunner
         var deadline = DateTime.UtcNow.AddMinutes(2);
         while (DateTime.UtcNow < deadline)
         {
-            var snapshot = await owner.GetHandoffAsync();
+            // Một call gRPC không deadline có thể treo vĩnh viễn (channel tự reconnect kể cả khi
+            // server đã chết) — giới hạn mỗi poll 10s; deadline 2 phút vẫn govern toàn bộ lần chờ.
+            var snapshot = await owner.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
             if (snapshot.State == "Committed") return;
             if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
                 throw new InvalidOperationException($"Handoff failed: {SensitiveDataRedactor.Redact(JsonSerializer.Serialize(snapshot))}");

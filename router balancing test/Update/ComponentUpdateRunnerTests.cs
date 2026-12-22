@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 
 namespace router_balancing_test.Update;
@@ -72,6 +73,39 @@ public sealed class ComponentUpdateRunnerTests
             process.Dispose();
             if (Directory.Exists(root.FullName)) root.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void ShouldGrantRollbackGrace_WhenRollbackReportedAfterStart_ReturnsTrue()
+    {
+        var progress = new UpdateProgressReporter();
+        progress.Report("ComponentUpdate", new { component = "App" });
+        progress.Report("Rollback", new { component = "App" });
+        var startedUtc = DateTime.UtcNow.AddSeconds(-5);
+
+        Assert.True(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
+    }
+
+    [Fact]
+    public void ShouldGrantRollbackGrace_WhenNoRollbackReported_ReturnsFalse()
+    {
+        var progress = new UpdateProgressReporter();
+        progress.Report("ComponentUpdate", new { component = "Combined" });
+        var startedUtc = DateTime.UtcNow.AddSeconds(-5);
+
+        Assert.False(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
+    }
+
+    [Fact]
+    public void ShouldGrantRollbackGrace_WhenStaleRollbackPrecedesStart_ReturnsFalse()
+    {
+        // Journal dùng chung giữa các update trong cùng data directory: Rollback của
+        // update trước không được cấp grace cho updater hiện tại.
+        var progress = new UpdateProgressReporter();
+        progress.Report("Rollback", new { component = "App" });
+        var startedUtc = DateTime.UtcNow.AddSeconds(5);
+
+        Assert.False(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
     }
 
     private static string FindRepoRoot()
