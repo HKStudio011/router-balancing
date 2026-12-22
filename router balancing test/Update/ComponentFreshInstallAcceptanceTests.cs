@@ -8,7 +8,10 @@ namespace router_balancing_test.Update;
 /// <summary>Baseline fresh-extract: một entry point; UI readiness theo contract product
 /// (readiness-pipe ACK sau Dashboard render mà stable-launch bắt buộc trước AppStarted);
 /// request/dataset. CDP DOM-check không dùng: product strip --remote-debugging-* có chủ đích
-/// (AppReadinessPipe.ConfigureForProcessStart, security hardening 6e43dfc).</summary>
+/// (AppReadinessPipe.ConfigureForProcessStart, security hardening 6e43dfc).
+/// Dataset-export settings chỉ có hiệu lực sau khi process start (AppSettingsService cache lúc
+/// ctor) nên test seed sau first launch rồi restart stack trước khi probe — đúng pattern
+/// DatasetUpdateAcceptanceTests ("restart sau seed mới phản ánh Dataset Export").</summary>
 public sealed class ComponentFreshInstallAcceptanceTests
 {
     [Fact(Explicit = true)]
@@ -32,11 +35,10 @@ public sealed class ComponentFreshInstallAcceptanceTests
 
             // Acceptance publish dùng Debug: AppSettingsService.Port mặc định 8417 (Release là 8317).
             publicPort = 8417;
-            var start = fixture.CreateProcess(rootExecutable);
-            start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
-            start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
-            app = Process.Start(start) ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
+            app = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
             fixture.Track(app);
+            // Stable-launch bắt buộc readiness-pipe ACK sau Dashboard render — bằng chứng UI theo contract product.
             var launched = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", launched.State);
             Assert.True(launched.AppProcessId > 0);
@@ -44,14 +46,39 @@ public sealed class ComponentFreshInstallAcceptanceTests
             appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
             stage = "WaitingForOwnerHealth";
             await WaitForHealthAsync(publicPort);
-            // AppStarted trong outcome = readiness-pipe ACK sau Dashboard render (contract product).
+            Assert.False(appProcess.HasExited);
+            var firstAppProcessId = launched.AppProcessId!.Value;
+
+            // First launch chạy xong storage init thật (DatabaseMigrated/seed) trước khi seed settings.
+            stage = "SeedingSettings";
+            await using var provider = new FakeLlmProvider();
+            await provider.StartAsync();
+            var clientKey = await ComponentRequestProbe.SeedAsync(fixture.PersistentDataDirectory, datasetDirectory,
+                provider, TestContext.Current.CancellationToken);
+
+            stage = "StoppingStackForReseededLaunch";
+            await StopProcessesUnderAsync(fixture.Root);
+            Assert.Equal(0, CountProcessesUnder(fixture.Root));
+
+            // Second launch = flow production thật (đóng app, mở lại): owner/app start sau seed
+            // nên cache settings chứa DatasetExport; outcome mới phải mang AppProcessId khác first.
+            stage = "WaitingForSecondLaunch";
+            using var secondBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot restart fresh root entry point.");
+            await secondBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, secondBootstrapper.ExitCode);
+            var relaunched = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", relaunched.State);
+            Assert.True(relaunched.AppProcessId > 0);
+            Assert.NotEqual(firstAppProcessId, relaunched.AppProcessId);
+            TrackRootProcesses(fixture.Released);
+            appProcess = Process.GetProcessById(relaunched.AppProcessId!.Value);
+            await WaitForHealthAsync(publicPort);
             Assert.False(appProcess.HasExited);
 
             stage = "SendingFakeRequest";
-            await using var provider = new FakeLlmProvider();
-            await provider.StartAsync();
             var request = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
-                datasetDirectory, provider, TestContext.Current.CancellationToken);
+                datasetDirectory, provider, TestContext.Current.CancellationToken, clientKey: clientKey);
             Assert.Equal(provider.ResponseMarker, request.ResponseMarker);
             Assert.False(appProcess.HasExited);
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
@@ -59,6 +86,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
                 ["state"] = "Passed",
                 ["rootEntryPoint"] = rootExecutable,
                 ["appProcessId"] = appProcess.Id,
+                ["firstLaunchAppProcessId"] = firstAppProcessId,
                 ["appRunning"] = !appProcess.HasExited,
                 ["requestId"] = request.RequestId,
                 ["responseMarker"] = request.ResponseMarker,
@@ -81,6 +109,42 @@ public sealed class ComponentFreshInstallAcceptanceTests
         finally
         {
             fixture.CopyStateEvidence("fresh-install");
+        }
+    }
+
+    private static ProcessStartInfo CreateRootStart(ComponentUpdateFixture fixture, string rootExecutable, int publicPort)
+    {
+        var start = fixture.CreateProcess(rootExecutable);
+        start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
+        return start;
+    }
+
+    /// <summary>Dừng toàn bộ process chạy từ fixture root (app/owner/keeper) trước second launch.</summary>
+    private static async Task StopProcessesUnderAsync(string root)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (DateTime.UtcNow < deadline)
+        {
+            var victims = new List<int>();
+            foreach (var process in Process.GetProcesses())
+            {
+                try
+                {
+                    if (process.MainModule?.FileName?.StartsWith(root, StringComparison.OrdinalIgnoreCase) == true)
+                        victims.Add(process.Id);
+                }
+                catch
+                {
+                    // Process exits giữa enumeration và identity read — bỏ qua.
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
+            if (victims.Count == 0) return;
+            foreach (var pid in victims) await StopProcessAsync(pid);
         }
     }
 }
