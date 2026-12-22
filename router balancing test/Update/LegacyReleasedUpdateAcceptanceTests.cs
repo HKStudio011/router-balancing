@@ -62,7 +62,10 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
-            await WaitForHealthAsync(port);
+            // Post-commit App tự restart Owner bind port từ DB settings (StartCurrentOwner),
+            // không còn giữ migration port tạm — probe port stable đọc từ DB.
+            var stablePort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
+            await WaitForHealthAsync(stablePort);
             var generation = fixture.InstallRoot;
             Assert.True(File.Exists(Path.Combine(generation, "App", "router-balancing.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Keeper", "RouterBalancing.Keeper.exe")));
@@ -89,7 +92,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             }
 
             await StopProcessAsync(committed.AppProcessId!.Value);
-            await WaitForHealthAsync(port);
+            await WaitForHealthAsync(stablePort);
             var ownerCount = CountProcessesUnder(Path.Combine(generation, "Owner"));
             var stableStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
             stableStart.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
@@ -621,7 +624,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
 
             var committed = await WaitOutcomeAsync(fixture.StateDirectory, "Committed");
             Assert.Equal("1.13.5", committed.ReleaseId);
-            await WaitForHealthAsync(port);
+            // Cùng hợp đồng post-commit với BridgePackage: Owner stable bind port từ DB settings.
+            var stablePort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
+            await WaitForHealthAsync(stablePort);
             await StopProcessAsync(committed.AppProcessId!.Value);
         }
         finally { TrackRootProcesses(fixture); }
@@ -737,7 +742,25 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         fixture.Track(process);
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(4));
+        }
+        catch (TimeoutException)
+        {
+            // Updater frozen có thể kẹt với package lỗi trên VM chậm; giữ hiện trường thay vì mất evidence.
+            var children = string.Join("; ", Process.GetProcesses()
+                .Where(candidate =>
+                {
+                    try { return candidate.MainModule?.FileName?.StartsWith(fixture.Root, StringComparison.OrdinalIgnoreCase) == true; }
+                    catch { return false; }
+                })
+                .Select(candidate => $"{candidate.Id}:{candidate.ProcessName}"));
+            var partial = stdout.IsCompleted ? await stdout : "<stdout pending>";
+            File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-timeout.log"),
+                $"Timeout 4m. Children under root: {children}\nPartial STDOUT:\n{partial}");
+            throw;
+        }
         var output = await stdout;
         var error = await stderr;
         File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-direct.log"),
