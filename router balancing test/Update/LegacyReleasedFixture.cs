@@ -20,13 +20,19 @@ internal sealed class LegacyReleasedFixture : IDisposable
         Root = EnsureTemporaryRoot(root ?? Path.Combine(Path.GetTempPath(), "rb-released-" + Guid.NewGuid().ToString("N")));
         InstallRoot = Path.Combine(Root, "install");
         StateDirectory = Path.Combine(Root, "state");
-        AppDataDirectory = Path.Combine(Root, "appdata");
-        LocalAppDataDirectory = Path.Combine(Root, "localappdata");
+        // v1.12.4 released không đọc ROUTER_BALANCING_DATA_DIRECTORY và định vị data theo
+        // GetFolderPath(ApplicationData): runtime env-appdata trả APPDATA nguyên văn, còn một
+        // số runtime trong bundle fallback sang USERPROFILE\AppData\Roaming. Trỏ cả hai env về
+        // cùng một cây để PersistentDataDirectory là bất biến theo chế độ resolution.
+        UserHomeDirectory = Path.Combine(Root, "uphome");
+        AppDataDirectory = Path.Combine(UserHomeDirectory, "AppData", "Roaming");
+        LocalAppDataDirectory = Path.Combine(UserHomeDirectory, "AppData", "Local");
         PersistentDataDirectory = separatePersistentData
             ? Path.Combine(AppDataDirectory, "router-balancing")
             : StateDirectory;
         Directory.CreateDirectory(InstallRoot);
         Directory.CreateDirectory(StateDirectory);
+        Directory.CreateDirectory(UserHomeDirectory);
         Directory.CreateDirectory(AppDataDirectory);
         Directory.CreateDirectory(LocalAppDataDirectory);
     }
@@ -34,6 +40,7 @@ internal sealed class LegacyReleasedFixture : IDisposable
     public string Root { get; }
     public string InstallRoot { get; }
     public string StateDirectory { get; }
+    public string UserHomeDirectory { get; }
     public string AppDataDirectory { get; }
     public string LocalAppDataDirectory { get; }
     public string PersistentDataDirectory { get; }
@@ -52,6 +59,8 @@ internal sealed class LegacyReleasedFixture : IDisposable
         };
         start.Environment["APPDATA"] = AppDataDirectory;
         start.Environment["LOCALAPPDATA"] = LocalAppDataDirectory;
+        start.Environment["USERPROFILE"] = UserHomeDirectory;
+        start.Environment["HOME"] = UserHomeDirectory;
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = PersistentDataDirectory;
         if (_separatePersistentData)
             start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = StateDirectory;
@@ -130,7 +139,10 @@ internal sealed class LegacyReleasedFixture : IDisposable
                 {
                     process.Kill(entireProcessTree: true);
                     if (!process.WaitForExit(30_000))
-                        throw new TimeoutException($"Tracked process {process.Id} did not exit before fixture cleanup.");
+                    {
+                        // Orphan (crashpad/WebView2) có thể detach khỏi tree; cleanup không được
+                        // ném lỗi để mask kết quả product — giai đoạn xóa lo phần locked files.
+                    }
                 }
                 process.Dispose();
             }
