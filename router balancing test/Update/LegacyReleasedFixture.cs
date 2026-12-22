@@ -137,14 +137,17 @@ internal sealed class LegacyReleasedFixture : IDisposable
             catch (InvalidOperationException) { }
         }
         if (!_deleteOnDispose) return;
-        for (var attempt = 0; attempt < 20 && Directory.Exists(Root); attempt++)
+        // Orphan WebView2/crashpad có thể sống hơn 5s và giữ file trong state; Dispose không
+        // được ném lỗi để mask kết quả product — lần thất bại cuối giữ nguyên thư mục cho diagnostics.
+        for (var attempt = 0; attempt < 40 && Directory.Exists(Root); attempt++)
         {
             try
             {
                 Directory.Delete(Root, recursive: true);
             }
-            catch (Exception ex) when (ex is (IOException or UnauthorizedAccessException) && attempt < 19)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                if (attempt == 39) break;
                 // Windows runtime/AV handles có thể nhả chậm sau exact-PID stop; retry có giới hạn.
                 Thread.Sleep(250);
             }

@@ -71,6 +71,106 @@ public sealed class LegacyMigrationBootstrapTests : IDisposable
     }
 
     [Fact]
+    public async Task Migrate_LegacyResidue_EvacuatesUnlistedFilesAndCommits()
+    {
+        WriteMetadata();
+        Directory.CreateDirectory(Path.Combine(_root, "Generations", "staging"));
+        WriteOuterBundle();
+        // Residue của bản cài flat v1.12.4: updater mới giải nén đè lên nhưng không xóa file cũ.
+        Directory.CreateDirectory(Path.Combine(_root, "wwwroot"));
+        Directory.CreateDirectory(Path.Combine(_root, "pt-BR"));
+        File.WriteAllText(Path.Combine(_root, "wwwroot", "legacy-index.html"), "legacy");
+        File.WriteAllText(Path.Combine(_root, "pt-BR", "legacy.resources.dll"), "legacy");
+        File.WriteAllText(Path.Combine(_root, "legacy-migration.json"), "journal");
+        Directory.CreateDirectory(Path.Combine(_root, "operator-backup"));
+        File.WriteAllText(Path.Combine(_root, "operator-backup", "config.json"), "operator");
+        var quarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _root, "legacy-flat-payload-quarantine");
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.True(exit == 0, File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-result.json")));
+        Assert.Equal("Committed", ReadOutcome().RootElement.GetProperty("state").GetString());
+        Assert.False(Directory.Exists(Path.Combine(_root, "wwwroot")));
+        Assert.False(File.Exists(Path.Combine(_root, "pt-BR", "legacy.resources.dll")));
+        Assert.False(Directory.Exists(quarantine));
+        // Persistent data phải sống sót evacuation (khác residue: không nằm trong quarantine bị xóa).
+        Assert.True(File.Exists(Path.Combine(_root, "operator-backup", "config.json")));
+        using var stableManifest = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(_root, "bundle.json")));
+        Assert.DoesNotContain("wwwroot/legacy-index.html", stableManifest.RootElement
+            .GetProperty("files").EnumerateArray()
+            .Select(file => file.GetProperty("path").GetString()));
+        GenerationPackageInspector.ValidateCurrentPayload(_root);
+    }
+
+    [Fact]
+    public async Task Migrate_LegacyResidue_RestoresQuarantinedFilesWhenCommitFails()
+    {
+        WriteMetadata();
+        Directory.CreateDirectory(Path.Combine(_root, "Generations", "staging"));
+        WriteOuterBundle();
+        Directory.CreateDirectory(Path.Combine(_root, "wwwroot"));
+        File.WriteAllText(Path.Combine(_root, "wwwroot", "legacy-index.html"), "legacy");
+        var quarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _root, "legacy-flat-payload-quarantine");
+        // Call 1 = App từ nested generation; call 2 = App từ root trong CompleteAsync.
+        var runner = new FakeProcessRunner { AppStartExceptionOnCall = 2 };
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+
+        var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+        Assert.Equal(1, exit);
+        var outcome = ReadOutcome();
+        Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+        Assert.Contains("Root App readiness failed",
+            outcome.RootElement.GetProperty("error").GetString());
+        Assert.True(File.Exists(Path.Combine(_root, "wwwroot", "legacy-index.html")));
+        Assert.False(Directory.Exists(quarantine));
+    }
+
+    [Fact]
+    public async Task Migrate_GenerationsMoveRetriesTransientLockAndCommits()
+    {
+        WriteMetadata();
+        Directory.CreateDirectory(Path.Combine(_root, "Generations", "staging"));
+        WriteOuterBundle();
+        // Process giữ CWD bên trong Generations chặn Directory.Move của cả cây — cùng cơ chế
+        // với con WebView2 của nested App sống sót sau exact-PID kill (crashpad/browser).
+        using var holder = Process.Start(new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.Combine(_root, "Generations", "staging"),
+            ArgumentList = { "-NoProfile", "-Command", "Start-Sleep -Seconds 4" },
+        })!;
+        var runner = new FakeProcessRunner();
+        var orchestrator = new LegacyMigrationOrchestrator(_root, _state, runner,
+            new MigrationOutcomeStore(_state));
+        try
+        {
+            var exit = await orchestrator.RunAsync(CancellationToken.None);
+
+            Assert.True(exit == 0, File.ReadAllText(Path.Combine(_state, "legacy-bootstrap-result.json")));
+            Assert.Equal("Committed", ReadOutcome().RootElement.GetProperty("state").GetString());
+        }
+        finally
+        {
+            try
+            {
+                if (!holder.HasExited) holder.Kill(entireProcessTree: true);
+                holder.WaitForExit(5000);
+            }
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    [Fact]
     public async Task Migrate_LegacyStateQuarantine_RestoresToCurrentInstallRoot()
     {
         WriteMetadata();

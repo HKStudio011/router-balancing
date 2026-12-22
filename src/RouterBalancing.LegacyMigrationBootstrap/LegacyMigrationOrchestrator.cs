@@ -231,6 +231,20 @@ public sealed class LegacyMigrationOrchestrator(
         }
 
         _progress.Report("GuardCleanup");
+        var flatQuarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _installRoot, "legacy-flat-payload-quarantine");
+        var residueEvacuated = false;
+        try
+        {
+            residueEvacuated = LegacyMigrationCleanup.EvacuateLegacyResidue(_installRoot, flatQuarantine);
+        }
+        catch (Exception ex)
+        {
+            // Cùng semantics với cleanup failure: không launch restore; pre-failure log giữ hiện trường.
+            await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
+            return await WriteRecoveryAsync(ex.Message, cancellationToken,
+                metadata!.ReleaseId, generation);
+        }
         var cleanup = new LegacyMigrationCleanup(_installRoot, _stateDirectory, processRunner);
         var outcomeCommitted = false;
         LegacyMigrationCleanupResult? result = null;
@@ -250,6 +264,8 @@ public sealed class LegacyMigrationOrchestrator(
             _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
             cleanup.MarkReadyToDelete();
             await cleanup.CommitAsync();
+            if (residueEvacuated && Directory.Exists(flatQuarantine))
+                Directory.Delete(flatQuarantine, recursive: true);
             if (webviewQuarantined && Directory.Exists(webviewQuarantine))
                 Directory.Delete(webviewQuarantine, recursive: true);
             return 0;
@@ -262,6 +278,16 @@ public sealed class LegacyMigrationOrchestrator(
                 catch (Exception rollbackError)
                 {
                     ex = new AggregateException(ex, rollbackError);
+                }
+                // Trả residue legacy về đúng chỗ khi commit chưa hoàn tất; sau commit thì
+                // quarantine sẽ được startup sau dọn tiếp nên không restore lại vào root.
+                if (residueEvacuated)
+                {
+                    try { PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine); }
+                    catch (Exception restoreError)
+                    {
+                        ex = new AggregateException(ex, restoreError);
+                    }
                 }
             }
             if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(
