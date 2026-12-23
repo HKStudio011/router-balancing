@@ -81,15 +81,56 @@ public sealed class ComponentFreshInstallAcceptanceTests
                 datasetDirectory, provider, TestContext.Current.CancellationToken, clientKey: clientKey);
             Assert.Equal(provider.ResponseMarker, request.ResponseMarker);
             Assert.False(appProcess.HasExited);
+
+            // T017 corrupted-runtime: runtime role/epoch state hỏng phải tự hồi phục
+            // (owner mới issue epoch/records) mà không mất DB/settings/dataset.
+            stage = "CorruptingRuntime";
+            await StopProcessesUnderAsync(fixture.Root);
+            Assert.Equal(0, CountProcessesUnder(fixture.Root));
+            foreach (var relative in new[]
+                     {
+                         "owner-launch.json", "current-generation.json",
+                         "runtime/owner-epoch", "runtime/ui-owner.json", "runtime/updater-owner.json",
+                     })
+            {
+                var path = Path.Combine(fixture.StateDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(path)) File.WriteAllText(path, "corrupted-by-acceptance");
+            }
+
+            stage = "WaitingForRecoveredLaunch";
+            using var thirdBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot restart fresh root entry point after corruption.");
+            await thirdBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, thirdBootstrapper.ExitCode);
+            var recovered = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", recovered.State);
+            Assert.True(recovered.AppProcessId > 0);
+            Assert.NotEqual(relaunched.AppProcessId, recovered.AppProcessId);
+            TrackRootProcesses(fixture.Released);
+            appProcess = Process.GetProcessById(recovered.AppProcessId!.Value);
+            await WaitForHealthAsync(publicPort);
+            Assert.False(appProcess.HasExited);
+
+            stage = "SendingFakeRequestAfterRecovery";
+            var afterRecovery = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, clientKey: clientKey);
+            Assert.Equal(provider.ResponseMarker, afterRecovery.ResponseMarker);
+            Assert.NotEqual(request.RequestId, afterRecovery.RequestId);
+            Assert.False(appProcess.HasExited);
+            var datasetRecords = DatasetEvidenceReader.CountRecords(datasetDirectory);
+            Assert.Equal(2, datasetRecords);
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
             {
                 ["state"] = "Passed",
                 ["rootEntryPoint"] = rootExecutable,
                 ["appProcessId"] = appProcess.Id,
                 ["firstLaunchAppProcessId"] = firstAppProcessId,
+                ["recoveredAppProcessId"] = recovered.AppProcessId,
                 ["appRunning"] = !appProcess.HasExited,
                 ["requestId"] = request.RequestId,
                 ["responseMarker"] = request.ResponseMarker,
+                ["recoveredRequestId"] = afterRecovery.RequestId,
+                ["datasetRecordCount"] = datasetRecords,
             });
         }
         catch (Exception ex)
