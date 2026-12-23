@@ -65,7 +65,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             // Post-commit App tự restart Owner bind port từ DB settings (StartCurrentOwner),
             // không còn giữ migration port tạm — probe port stable đọc từ DB.
             var stablePort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
-            await WaitForHealthAsync(stablePort);
+            await WaitForHealthAsync(stablePort, fixture);
             var generation = fixture.InstallRoot;
             Assert.True(File.Exists(Path.Combine(generation, "App", "router-balancing.exe")));
             Assert.True(File.Exists(Path.Combine(generation, "Keeper", "RouterBalancing.Keeper.exe")));
@@ -626,7 +626,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.Equal("1.13.5", committed.ReleaseId);
             // Cùng hợp đồng post-commit với BridgePackage: Owner stable bind port từ DB settings.
             var stablePort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
-            await WaitForHealthAsync(stablePort);
+            await WaitForHealthAsync(stablePort, fixture);
             await StopProcessAsync(committed.AppProcessId!.Value);
         }
         finally { TrackRootProcesses(fixture); }
@@ -744,7 +744,9 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         var stderr = process.StandardError.ReadToEndAsync();
         try
         {
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(4));
+            // Frozen updater có retry path dài khi launch fail trên VM; 8 phút để phân định
+            // "chậm nhưng xong" vs "kẹt thật" (scene diagnostics đi theo exception).
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(8));
         }
         catch (TimeoutException)
         {
@@ -759,7 +761,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 .Select(candidate => $"{candidate.Id}:{candidate.ProcessName}"));
             var partial = stdout.IsCompleted ? await stdout : "<stdout pending>";
             var partialError = stderr.IsCompleted ? await stderr : "<stderr pending>";
-            var scene = $"Legacy updater did not exit within 4m. Children under root: [{children}] " +
+            var scene = $"Legacy updater did not exit within 8m. Children under root: [{children}] " +
                 $"Partial STDOUT: {partial} Partial STDERR: {partialError}";
             try
             {
@@ -1007,10 +1009,11 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             throw new InvalidOperationException($"Publish failed {project}: {await process.StandardError.ReadToEndAsync()}");
     }
 
-    internal static async Task WaitForHealthAsync(int port)
+    internal static async Task WaitForHealthAsync(int port, LegacyReleasedFixture? fixture = null)
     {
         using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        // App tự chờ role record tới 2 phút (WaitForRoleAsync) — probe phải không ngặt hơn product.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(120);
         while (DateTime.UtcNow < deadline)
         {
             try
@@ -1020,7 +1023,37 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             catch (HttpRequestException) { }
             await Task.Delay(100);
         }
-        throw new TimeoutException("Migrated Owner did not become healthy.");
+        throw new TimeoutException($"Migrated Owner did not become healthy on port {port}.{DescribeFixtureForDiagnostics(fixture)}");
+    }
+
+    private static string DescribeFixtureForDiagnostics(LegacyReleasedFixture? fixture)
+    {
+        if (fixture is null) return string.Empty;
+        try
+        {
+            var state = fixture.StateDirectory;
+            var logs = Directory.Exists(state)
+                ? string.Join("; ", Directory.EnumerateFiles(state, "*.log", SearchOption.AllDirectories)
+                    .Take(12).Select(path =>
+                    {
+                        var text = File.ReadAllText(path);
+                        if (text.Length > 600) text = text[^600..];
+                        return $"{Path.GetRelativePath(state, path)}={text}";
+                    }))
+                : "<state missing>";
+            var processes = string.Join("; ", Process.GetProcesses()
+                .Where(candidate =>
+                {
+                    try { return candidate.MainModule?.FileName?.StartsWith(fixture.Root, StringComparison.OrdinalIgnoreCase) == true; }
+                    catch { return false; }
+                })
+                .Select(candidate => $"{candidate.Id}:{candidate.ProcessName}"));
+            return $"\nDiagnostics: processes=[{processes}] logs=[{logs}]";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"\nDiagnostics unavailable: {ex.Message}";
+        }
     }
 
     internal static async Task StopProcessAsync(int processId)
