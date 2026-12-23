@@ -358,6 +358,24 @@ Kết luận: xác minh acceptance duy nhất có giá trị = **gate trên VM s
 2. **Move race**: con WebView2/crashpad giữ CWD trong Generations chặn `Directory.Move` → tree-kill + move retry 15×1s.
 Bốn khoảng trống harness/test (không phải product): injection IPv6Any vô hại (#1), fixture profile resolution của v1.12.4 (#5 — app không đọc `ROUTER_BALANCING_DATA_DIRECTORY`; resolve theo APPDATA-env/USERPROFILE tùy runtime → convergence env), health probe port post-commit (Owner = con App từ thời guard-cleanup → tree-kill giết Owner → stable-launch-first), race lock outcome-vs-exit (zero-timeout lock + CommitAsync vài giây → chờ bootstrapper exit). Limitations đã ghi: frozen updater v1.12.4 kẹt im lặng trên VM RDP session với invalid root exe (#4 — best-effort + scene diagnostics; exits ngay trên dev/console); gates 6/11/13 artifact-blocked (v1.13.1/v1.13.5 không còn trên GitHub) — chờ quyết định người dùng.
 
+## Trạng thái sau campaign gate 12 (2026-12-23, phiên T008/T017/T020)
+
+**T017 COMPLETE**: fresh r4 (repo `fe39472`) GREEN với corrupted-runtime phase — corrupt `runtime/owner-epoch`+`ui-owner.json`+`updater-owner.json` → restart → recovery `Committed` PID mới (21880→12608), request sau recovery OK (`GENERATIONAL_REQUEST_OK`, requestId `db506186` ≠ `fb6f3d37`), `datasetRecordCount=2`, app chạy. Evidence: `evidence\t038-fresh-r4\` + summary fixture remote `evidence\fresh-install\summary.json`. UI oracle = pipe-ACK contract (option A, `3a17128`).
+
+**T020 product fix COMPLETE (`c1d1543`, TDD)**: `ResolveStableLauncherPath` nay resolve qua `GenerationInstallLayout.ResolveInstallRoot` cho cả Generations lẫn stable layout → Run key trỏ root launcher (bootstrapper), không còn bỏ qua stable-launch orchestration. Unit mới + class 8/8 green. **Logon proof còn thiếu (gộp T008).**
+
+**T008 — harness logon (mảnh còn lại của T008+T020 proof), thiết kế**: gate scenario mới trên DESKTOP-81BG: (1) phase setup chạy TRƯỚC logon: extract package stable vào install isolated của rbGates + ghi HKCU Run = root launcher (mô phỏng `startWithWindows=true`); (2) `ConnectRdpGate` = logon event thật → Explorer fire Run key → root bootstrapper → stable launch → App/Owner/Keeper; (3) phase verify (script trong session): chờ owner health + fake request qua provider tối giản (HttpListener marker) + ghi evidence (Run key, PID tree, request marker); (4) logoff + cleanup chuẩn rbGates. Rủi ro: Run key fire lúc logon trước khi task verify chạy được không — cần orchestrator chờ session active rồi mới verify (cơ chế RB-ExternalGate hiện có lo đúng phần này).
+
+**Re-pin gates 6/11/13 (quyết định người dùng 2026-12-23: re-pin v1.13.6)**:
+- Khảo sát GitHub 2026-12-23: MỌI release v1.13.x biến mất (v1.13.0/1/4/5/6 = 404 tag+asset); chỉ còn ≤ v1.12.4 (latest).
+- `release-notes-v1.13.6.md` ghi v1.13.6 prerelease TỪNG tồn tại: asset `router-balancing-v1.13.6-win.zip` **311,952,856 B, SHA `deadc705...`**, sig `ef576d8e...`, đã verify PASS — nay release bị xóa.
+- Gates 6/11: sau khi người dùng re-publish v1.13.6 (workflow `release.yml` + signing approval — hành động người dùng, nhánh đang forbid push): đo lại size/sha → update pins hardcoded (`LegacyUpdateDownloadDriverTests.cs` 547605011/`7f233f8a...` → giá trị mới; `LegacyProductionReleaseAcceptanceTests.cs` tag "v1.13.5"→"v1.13.6" + assertions version "1.13.5"→"1.13.6" ở nhiều chỗ) → chạy 2 gate.
+- Gate 13: updater shipped v1.13.1 KHÔNG thể re-pin (mất vĩnh viễn; không còn release generational nào cũ hơn v1.13.6). Scenario "updater generational cũ stage package mới" không còn representative ngoài thực tế (field chỉ có v1.12.4 — đường đi thật = bridge gate 12 ĐÃ GREEN). Phương án: retire gate 13 có ghi chú, hoặc đổi thành mechanism-test dùng updater trong package gates (bớt giá trị cross-version). Chờ người dùng chốt khi re-publish.
+
+**T050**: giữ open theo quyết định người dùng (tasks.md đã ghi; không tái hiện qua r3→r9).
+
+**T038**: vẫn `[ ]` — 11/14 gate green; 3 gate artifact-blocked chờ re-publish v1.13.6 (mục trên). Release decision + production restart: việc riêng của người dùng.
+
 ## Spec Kit convergence và manual-test outcome
 
 T039–T042 đã ghi ở các mục trên + tasks.md Phase 9. Manual acceptance: T032 PASS (2 lần), dataset-update PASS (2 lần), T029 PASS-with-known-issue (2026-12-22). Còn chờ quyết định của người dùng: T038 (full matrix — cần chốt host/clean-runner), T008/T017/T020 (deferred 2026-12-14 — cần xác nhận giữ defer), production restart (chờ mọi gate xong theo quyết định 2026-12-21).
