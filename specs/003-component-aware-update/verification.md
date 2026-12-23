@@ -376,6 +376,22 @@ Bốn khoảng trống harness/test (không phải product): injection IPv6Any v
 
 **T038**: vẫn `[ ]` — 11/14 gate green; 3 gate artifact-blocked chờ re-publish v1.13.6 (mục trên). Release decision + production restart: việc riêng của người dùng.
 
+## Harness logon T008/T020 — đã build, chặn tại cơ chế pre-logon setup (2026-12-23)
+
+**Đã build + commit:**
+- `WindowsLogonAcceptanceTests.LogonStart_RunKeyEntry_OpensAppAndServesRequest` (`4af80fe`): verify Run key = root launcher (contract T020), chờ App do logon start (240s), đọc port từ DB profile thật (`GetFolderPath(UserProfile)` bỏ qua env override), health + fake request (dataset không assert — T017 đã chứng minh); `SendAsync` thêm `requireDatasetRecord` option.
+- Orchestrator `Invoke-RdpInteractiveGate.ps1` +`-LogonProof`: phase setup TRƯỚC khi chờ RDP session; `Setup-LogonInstall.ps1` (extract package + ghi HKCU Run đúng format `SetEnabled`); `Local-StartLogonGate.ps1` (dev-side). Scripts tại `D:\Temp\rb-gates-20261220\` (không thuộc repo).
+
+**Root cause chặn (chứng minh bằng diagnosis thủ công giữ task):** setup pre-logon chạy bằng scheduled task batch (`schtasks /RU rbGates /RP <pw>`) — chính schtasks cảnh báo: *"The task is registered, but may fail to start. **Batch logon privilege needs to be enabled for the task principal**."* → `LastTaskResult=267011 (SCHED_S_TASK_HAS_NOT_RUN)`, không output, không profile. **rbGates (standard user) không có quyền "Log on as a batch job" (SeBatchLogonRight)** — task action không bao giờ execute. (Các lỗi trước đó đã sửa dọc đường: principal thiếu `-Principal $principal` → user mặc định Interactive; `/TR` >261 ký tự → params JSON; `Expand-Archive` PS5.1 quá chậm cho 270MB → `ZipFile.ExtractToDirectory`.)
+
+**Phương án còn lại (chờ chọn):**
+1. **Hai chu kỳ session** (sạch nhất, đúng cơ chế product HKCU): setup chạy trong session 1 bằng RB-Interactive task (cơ chế interactive đã chứng minh) → orchestrator logoff → dev ConnectRdp lần 2 = logon fire Run key → verify. Cần restructure orchestrator (~40-60 dòng, các cơ chế đều đã proven).
+2. **Cấp SeBatchLogonRight cho rbGates qua secedit** (rẻ nhất về code): export policy → thêm right → import → refresh; touch host policy (reversible nhưng rủi ro refresh semantics không chắc chắn).
+3. **HKLM Run do SYSTEM ghi**: SYSTEM không cần profile/user right — entry HKLM fire mọi logon; NHƯNG khác entry product ghi (HKCU) — contract HKCU đã cover bằng unit test; đây là proxy.
+4. **Defer** logon proof: T020 fix + unit đã xong; giữ T008/T020 mở.
+
+**Trạng thái task**: T008 `[ ]` (harness ~80% built, chặn cơ chế setup), T020 `[ ]` (product fix `c1d1543` ✅ + unit ✅; logon proof chờ), T017 `[X]`, T050 giữ open, T038 `[ ]` (11/14 green; 3 gate artifact-blocked chờ re-publish v1.13.6).
+
 ## Spec Kit convergence và manual-test outcome
 
 T039–T042 đã ghi ở các mục trên + tasks.md Phase 9. Manual acceptance: T032 PASS (2 lần), dataset-update PASS (2 lần), T029 PASS-with-known-issue (2026-12-22). Còn chờ quyết định của người dùng: T038 (full matrix — cần chốt host/clean-runner), T008/T017/T020 (deferred 2026-12-14 — cần xác nhận giữ defer), production restart (chờ mọi gate xong theo quyết định 2026-12-21).
