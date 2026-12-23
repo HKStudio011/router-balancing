@@ -32,7 +32,21 @@ public sealed class WindowsLogonAcceptanceTests
         var launcher = Path.Combine(installRoot, "router-balancing.exe");
         if (!File.Exists(launcher)) throw new InvalidOperationException($"Package has no root launcher: {launcher}");
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        key.SetValue("router-balancing", $"\"{launcher}\"");
+        // DIAGNOSTIC D3: Run key trỏ wrapper log (chứng minh fire + bắt output/exit bootstrapper)
+        // thay vì launcher trực tiếp — LogonStart sẽ fail assert Run target (chấp nhận ở d3);
+        // sau khi rõ nguyên nhân, wrapper thay lại bằng launcher trực tiếp cho proof thật.
+        var probeDir = Path.GetDirectoryName(installRoot)!;
+        var probeCmd = Path.Combine(probeDir, "logon-probe.cmd");
+        var probeFired = Path.Combine(probeDir, "logon-probe-fired.txt");
+        var probeOut = Path.Combine(probeDir, "logon-probe-out.txt");
+        File.Delete(probeFired);
+        File.Delete(probeOut);
+        File.WriteAllText(probeCmd,
+            "@echo off\r\n" +
+            $"echo fired %date% %time% user=%username% > \"{probeFired}\"\r\n" +
+            $"\"{launcher}\" >> \"{probeOut}\" 2>&1\r\n" +
+            $"echo EXIT=%errorlevel% >> \"{probeOut}\"\r\n");
+        key.SetValue("router-balancing", $"\"{probeCmd}\"");
         var evidence = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_EVIDENCE")
             ?? throw new InvalidOperationException("Evidence root is required.");
         var directory = Path.Combine(evidence, "windows-logon-setup");
