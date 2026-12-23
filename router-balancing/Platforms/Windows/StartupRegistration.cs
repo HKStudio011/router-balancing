@@ -41,18 +41,19 @@ internal sealed class StartupRegistration : IStartupRegistration
         }
     }
 
-    /// <summary>Bỏ nháy kép bọc ngoài — giá trị Run có thể do người dùng ghi tay không theo format của app.</summary>
-    /// <summary>Startup luôn trỏ root launcher; flat legacy path được giữ cho bridge migration.</summary>
+    /// <summary>Bỏ nháy kép bọc ngoài - giá trị Run có thể do người dùng ghi tay không theo format của app.</summary>
+    /// <summary>
+    /// Startup luôn trỏ root launcher (bootstrapper) cho cả layout Generations lẫn stable
+    /// (root có bundle.json + Owner); layout không nhận diện được giữ nguyên đường dẫn App
+    /// như trước. Logon phải đi qua orchestration của stable launch, không chạy App exe trực tiếp.
+    /// </summary>
     internal static string ResolveStableLauncherPath(string processPath)
     {
         var full = Path.GetFullPath(processPath);
         var appDirectory = Directory.GetParent(full);
         if (appDirectory is null || appDirectory.Name != "App") return full;
-        var releaseDirectory = appDirectory.Parent;
-        var generationsDirectory = releaseDirectory?.Parent;
-        if (generationsDirectory?.Name != "Generations" || generationsDirectory.Parent is null) return full;
-        var root = RouterBalancing.Contracts.Generations.GenerationInstallLayout
-            .ResolveInstallRoot(full);
+        var root = RouterBalancing.Contracts.Generations.GenerationInstallLayout.ResolveInstallRoot(full);
+        if (string.Equals(root, appDirectory.FullName, StringComparison.OrdinalIgnoreCase)) return full;
         var launcher = Path.Combine(root, "router-balancing-launcher.cmd");
         return File.Exists(launcher) ? launcher : Path.Combine(root, Path.GetFileName(full));
     }
