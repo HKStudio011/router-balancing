@@ -748,7 +748,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
         catch (TimeoutException)
         {
-            // Updater frozen có thể kẹt với package lỗi trên VM chậm; giữ hiện trường thay vì mất evidence.
+            // Updater frozen có thể kẹt với package lỗi trên VM chậm; hiện trường phải đi theo
+            // exception vì fixture Dispose xóa file diagnostics trước khi evidence được thu.
             var children = string.Join("; ", Process.GetProcesses()
                 .Where(candidate =>
                 {
@@ -757,9 +758,18 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 })
                 .Select(candidate => $"{candidate.Id}:{candidate.ProcessName}"));
             var partial = stdout.IsCompleted ? await stdout : "<stdout pending>";
-            File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-timeout.log"),
-                $"Timeout 4m. Children under root: {children}\nPartial STDOUT:\n{partial}");
-            throw;
+            var partialError = stderr.IsCompleted ? await stderr : "<stderr pending>";
+            var scene = $"Legacy updater did not exit within 4m. Children under root: [{children}] " +
+                $"Partial STDOUT: {partial} Partial STDERR: {partialError}";
+            try
+            {
+                File.WriteAllText(Path.Combine(fixture.StateDirectory, "legacy-updater-timeout.log"), scene);
+            }
+            catch (Exception diagnosticEx) when (diagnosticEx is IOException or UnauthorizedAccessException)
+            {
+                // Diagnostic file là best-effort; exception message giữ evidence chính.
+            }
+            throw new TimeoutException(scene);
         }
         var output = await stdout;
         var error = await stderr;
@@ -846,9 +856,20 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             "-AppSource", app, "-KeeperSource", keeper, "-OwnerSource", owner,
             "-BootstrapperSource", bootstrapper, "-LegacyBackupSource", legacy);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start bridge publisher.");
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
+        var scriptStdout = process.StandardOutput.ReadToEndAsync();
+        var scriptStderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            // Hash + zip ~1.1GB payload: máy VM bận có thể vượt 2 phút; budget rộng + giữ output một phần.
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(6));
+        }
+        catch (TimeoutException)
+        {
+            var partial = scriptStdout.IsCompleted ? await scriptStdout : "<stdout pending>";
+            throw new TimeoutException($"Bridge publisher did not exit within 6m. Partial STDOUT: {partial}");
+        }
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Bridge publish failed: {await process.StandardError.ReadToEndAsync()}");
+            throw new InvalidOperationException($"Bridge publish failed: {await scriptStderr}");
         var outer = Path.Combine(output, "outer", "Generations", "1.13.5");
         var zip = Path.Combine(build, "router-balancing-v1.13.5-win.zip");
         ZipFile.CreateFromDirectory(outer, zip);
@@ -981,7 +1002,7 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         foreach (var argument in extraArguments) start.ArgumentList.Add(argument);
         AddArguments(start, "-c", configuration, "-r", "win-x64", "--self-contained", "true", "-o", output);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start dotnet publish.");
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(3));
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(5));
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Publish failed {project}: {await process.StandardError.ReadToEndAsync()}");
     }
