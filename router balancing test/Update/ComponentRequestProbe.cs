@@ -17,7 +17,8 @@ internal static class ComponentRequestProbe
 {
     public static async Task<ComponentRequestEvidence> SendAsync(string dataDirectory, int publicPort,
         string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
-        string prompt = "Return the acceptance marker.", string? clientKey = null)
+        string prompt = "Return the acceptance marker.", string? clientKey = null,
+        bool requireDatasetRecord = true)
     {
         if (clientKey is null) clientKey = await SeedAsync(dataDirectory, datasetDirectory, provider, cancellationToken);
         else await WaitForSchemaAsync(dataDirectory, cancellationToken);
@@ -55,9 +56,12 @@ internal static class ComponentRequestProbe
         using var upstreamJson = JsonDocument.Parse(upstream.Body);
         Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
         Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
-        var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
-            requestId, TimeSpan.FromSeconds(10), cancellationToken);
-        DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
+        if (requireDatasetRecord)
+        {
+            var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
+                requestId, TimeSpan.FromSeconds(10), cancellationToken);
+            DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
+        }
         return new ComponentRequestEvidence(requestId, responseMarker, upstream.Path);
     }
 
