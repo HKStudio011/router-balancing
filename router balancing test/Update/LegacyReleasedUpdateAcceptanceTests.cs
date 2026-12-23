@@ -126,7 +126,17 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
                 throw new TimeoutException($"Stable launcher did not exit. HasExited={stable.HasExited}\n" +
                     $"Outcome={outcome}\nProcesses={string.Join("\n", running)}\nStableTrace:\n{stableTrace}\nProcessTrace:\n{processTrace}");
             }
-            Assert.Equal(0, stable.ExitCode);
+            if (stable.ExitCode != 0)
+            {
+                // Bootstrapper exit khác 0 = RunAsync đã WriteRecoveryAsync; outcome/trace trong
+                // state là bằng chứng duy nhất còn trước khi fixture Dispose — nhúng vào exception.
+                throw new InvalidOperationException(
+                    $"Stable launcher exited {stable.ExitCode}. " +
+                    $"Outcome={ReadTailIfExists(Path.Combine(fixture.StateDirectory, "legacy-bootstrap-result.json"))}\n" +
+                    $"StableTrace:\n{ReadTailIfExists(Path.Combine(fixture.StateDirectory, "legacy-stable-trace.log"))}\n" +
+                    $"RecoveryLog:\n{ReadTailIfExists(Path.Combine(fixture.StateDirectory, "legacy-bootstrap-recovery.log"))}\n" +
+                    $"ProcessTrace:\n{ReadTailIfExists(Path.Combine(fixture.StateDirectory, "legacy-process-trace.log"))}");
+            }
             var stableOutcome = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", stableOutcome.State);
             Assert.NotEqual(committed.AppProcessId, stableOutcome.AppProcessId);
@@ -1038,6 +1048,20 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             await Task.Delay(100);
         }
         throw new TimeoutException($"Migrated Owner did not become healthy on port {port}.{DescribeFixtureForDiagnostics(fixture)}");
+    }
+
+    private static string ReadTailIfExists(string path, int max = 2000)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "<missing>";
+            var text = File.ReadAllText(path);
+            return text.Length > max ? text[^max..] : text;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"<unreadable: {ex.Message}>";
+        }
     }
 
     private static string DescribeFixtureForDiagnostics(LegacyReleasedFixture? fixture)
