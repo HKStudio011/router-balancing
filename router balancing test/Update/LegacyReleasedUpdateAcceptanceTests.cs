@@ -62,6 +62,11 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             Assert.Equal("1.13.5", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
+            // Outcome Committed được ghi trong khi migration bootstrapper vẫn giữ lock
+            // (CommitAsync dọn quarantine mất vài giây); stable launch dùng lock timeout zero
+            // nên phải chờ bootstrapper exit thật sự, nếu không dính race "Another legacy
+            // migration is still running".
+            await WaitForBootstrapperExitAsync(fixture.InstallRoot, TimeSpan.FromSeconds(60));
             // Post-commit App tự restart Owner bind port từ DB settings (StartCurrentOwner),
             // không còn giữ migration port tạm — probe port stable đọc từ DB.
             var stablePort = ComponentRequestProbe.ReadConfiguredPort(fixture.PersistentDataDirectory);
@@ -1048,6 +1053,31 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             await Task.Delay(100);
         }
         throw new TimeoutException($"Migrated Owner did not become healthy on port {port}.{DescribeFixtureForDiagnostics(fixture)}");
+    }
+
+    private static async Task WaitForBootstrapperExitAsync(string installRoot, TimeSpan timeout)
+    {
+        var bootstrapper = Path.Combine(installRoot, "router-balancing.exe");
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var alive = Process.GetProcesses().Any(candidate =>
+            {
+                try
+                {
+                    return string.Equals(candidate.MainModule?.FileName, bootstrapper,
+                        StringComparison.OrdinalIgnoreCase);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException
+                    or System.ComponentModel.Win32Exception)
+                {
+                    return false;
+                }
+            });
+            if (!alive) return;
+            await Task.Delay(250);
+        }
+        throw new TimeoutException("Migration bootstrapper did not exit before stable launch.");
     }
 
     private static string ReadTailIfExists(string path, int max = 2000)
