@@ -499,23 +499,16 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             stage = "SeedReleasedV1124";
             var legacyBinaries = await ComponentUpdateFixture.EnsureReleasedV1124Async();
             CopyDirectory(legacyBinaries, fixture.InstallRoot);
-            var firstStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
-            using var first = Process.Start(firstStart)
-                ?? throw new InvalidOperationException("Cannot start released v1.12.4 for seeding.");
-            fixture.Track(first);
-            await LegacyProcessReadiness.WaitAsync(first, TimeSpan.FromSeconds(30),
-                TestContext.Current.CancellationToken);
+            using var first = await StartLegacyReadyAsync(fixture,
+                fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe")), "first start");
             var clientKey = await ComponentRequestProbe.SeedAsync(fixture.PersistentDataDirectory,
                 datasetDirectory, provider, TestContext.Current.CancellationToken, closeToTray: false);
             await StopProcessAsync(first.Id);
 
             // v1.12.4 cache AppSettings lúc startup; restart sau seed để rollback đọc đúng cấu hình đã lưu.
-            var seededStart = fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe"));
-            using var seeded = Process.Start(seededStart)
-                ?? throw new InvalidOperationException("Cannot restart released v1.12.4 after seeding.");
-            fixture.Track(seeded);
-            await LegacyProcessReadiness.WaitAsync(seeded, TimeSpan.FromSeconds(30),
-                TestContext.Current.CancellationToken);
+            using var seeded = await StartLegacyReadyAsync(fixture,
+                fixture.CreateProcess(Path.Combine(fixture.InstallRoot, "router-balancing.exe")),
+                "restart after seeding");
             var legacyPort = Assert.Single(LegacyProcessReadiness.GetListeningPorts(seeded.Id));
             var before = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, legacyPort,
                 datasetDirectory, provider, TestContext.Current.CancellationToken,
@@ -1052,7 +1045,8 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
             catch (HttpRequestException) { }
             await Task.Delay(100);
         }
-        throw new TimeoutException($"Migrated Owner did not become healthy on port {port}.{DescribeFixtureForDiagnostics(fixture)}");
+        throw new TimeoutException($"Migrated Owner did not become healthy on port {port}." +
+            (fixture is null ? string.Empty : DescribeFixtureForDiagnostics(fixture.Root, fixture.StateDirectory)));
     }
 
     private static async Task WaitForBootstrapperExitAsync(string installRoot, TimeSpan timeout)
@@ -1094,25 +1088,23 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         }
     }
 
-    private static string DescribeFixtureForDiagnostics(LegacyReleasedFixture? fixture)
+    private static string DescribeFixtureForDiagnostics(string root, string stateDirectory)
     {
-        if (fixture is null) return string.Empty;
         try
         {
-            var state = fixture.StateDirectory;
-            var logs = Directory.Exists(state)
-                ? string.Join("; ", Directory.EnumerateFiles(state, "*.log", SearchOption.AllDirectories)
+            var logs = Directory.Exists(stateDirectory)
+                ? string.Join("; ", Directory.EnumerateFiles(stateDirectory, "*.log", SearchOption.AllDirectories)
                     .Take(12).Select(path =>
                     {
                         var text = File.ReadAllText(path);
                         if (text.Length > 600) text = text[^600..];
-                        return $"{Path.GetRelativePath(state, path)}={text}";
+                        return $"{Path.GetRelativePath(stateDirectory, path)}={text}";
                     }))
                 : "<state missing>";
             var processes = string.Join("; ", Process.GetProcesses()
                 .Where(candidate =>
                 {
-                    try { return candidate.MainModule?.FileName?.StartsWith(fixture.Root, StringComparison.OrdinalIgnoreCase) == true; }
+                    try { return candidate.MainModule?.FileName?.StartsWith(root, StringComparison.OrdinalIgnoreCase) == true; }
                     catch { return false; }
                 })
                 .Select(candidate => $"{candidate.Id}:{candidate.ProcessName}"));
@@ -1121,6 +1113,39 @@ public sealed class LegacyReleasedUpdateAcceptanceTests
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return $"\nDiagnostics unavailable: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Start released v1.12.4 và chờ owned health; exit sớm (single-instance: orphan
+    /// WebView2/crashpad từ kill trước có thể giữ handle vài chục giây) được retry có giới hạn
+    /// vì holder là transient trong fixture-isolated context. Timeout (app sống nhưng không
+    /// healthy) không retry — đó là failure thật, cần diagnostics.
+    /// </summary>
+    private static async Task<Process> StartLegacyReadyAsync(ComponentUpdateFixture fixture,
+        ProcessStartInfo startInfo, string description)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException($"Cannot start released v1.12.4 ({description}).");
+            fixture.Track(process);
+            try
+            {
+                await LegacyProcessReadiness.WaitAsync(process, TimeSpan.FromSeconds(30),
+                    TestContext.Current.CancellationToken);
+                return process;
+            }
+            catch (InvalidOperationException) when (attempt < 3)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20 * attempt), TestContext.Current.CancellationToken);
+            }
+            catch (InvalidOperationException exitFailure)
+            {
+                throw new InvalidOperationException(
+                    $"Legacy App exited before becoming healthy after {attempt} attempts ({description}). " +
+                    DescribeFixtureForDiagnostics(fixture.Root, fixture.StateDirectory), exitFailure);
+            }
         }
     }
 
