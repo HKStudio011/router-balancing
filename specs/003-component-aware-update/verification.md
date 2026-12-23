@@ -390,6 +390,14 @@ Bốn khoảng trống harness/test (không phải product): injection IPv6Any v
 3. **HKLM Run do SYSTEM ghi**: SYSTEM không cần profile/user right — entry HKLM fire mọi logon; NHƯNG khác entry product ghi (HKCU) — contract HKCU đã cover bằng unit test; đây là proxy.
 4. **Defer** logon proof: T020 fix + unit đã xong; giữ T008/T020 mở.
 
+**Cập nhật 24/12 — người dùng giao quyền chọn: ĐÃ CHỌN phương án 1 (hai chu kỳ session) và build xong. Kết quả d2→d5:**
+- **d2**: full flow chạy — session 1 (id 40) → setup task **Passed** (extract + ghi Run key, marker summary Passed) → logoff → **session 2 (id 41) fresh logon** ✓ → verify task chạy → `LogonStart` fail: **App process không xuất hiện trong 240s**. Install tree sau gate hoàn chỉnh (launcher+App+bundle.json+Owner). Nguyên nhân App không start CHƯA rõ (d2 chưa có probe; profile thật bị xóa theo user → mất trace).
+- **d3** (probe wrapper `logon-probe.cmd` thay launcher trong Run key — `42dc711`): session 1 OK (marker) nhưng session-2 window (240s) hết trước khi dev reconnect → fail. Fix: window 240→600s + driver tự động `Invoke-LogonGateCycle.ps1` (poll marker 10s → auto-reconnect → poll gate).
+- **d4/d5** (cycle tự động, có connect-retry ×8): mstsc sống + click nhưng **session không xuất hiện** (d5: MSTSC_TITLE rỗng) → SETUP_MARKER_TIMEOUT; orchestrator: "No external interactive session appeared". d4/d5 fail ở tầng RDP establishment (d2/d3 connect được bình thường) — nghi VM RDP state degrade sau nhiều chu kỳ; TermService Running, không bắt được nguyên nhân từ xa.
+- **Probe files chưa từng được viết** → câu hỏi "Run key có fire + bootstrapper exit gì" vẫn chưa có câu trả lời.
+- **Trạng thái chốt**: harness hai chu kỳ đã build + sync (HEAD `42dc711`); `LogonSetup` proven; `LogonStart` còn 2 lớp chưa pass: (1) RDP establishment ổn định, (2) Run-key-fire + App-start tại logon #2. VM đã dọn sạch (0 task/user/process, DENYTS=1, credential xóa hai đầu).
+- **Next session**: (1) kiểm tra RDP health VM trước (event log RdpCoreTS/LocalSessionManager, qwinsta trước/sau, thử 1 connect đơn lẻ không gate); (2) chạy cycle d6 → đọc `runner\logon-probe-fired.txt`/`logon-probe-out.txt`; (3) fired+EXIT=0 → revert wrapper về launcher trực tiếp (1 edit) → d7 = proof thật (LogonStart pass = T008+T020 đóng); fired+EXIT≠0 → sửa theo stderr; không fired → điều tra Explorer/Run-key policy trên VM (hoặc phương án 3 HKLM Run kèm ghi chú limitation).
+
 **Trạng thái task**: T008 `[ ]` (harness ~80% built, chặn cơ chế setup), T020 `[ ]` (product fix `c1d1543` ✅ + unit ✅; logon proof chờ), T017 `[X]`, T050 giữ open, T038 `[ ]` (11/14 green; 3 gate artifact-blocked chờ re-publish v1.13.6).
 
 ## Spec Kit convergence và manual-test outcome
