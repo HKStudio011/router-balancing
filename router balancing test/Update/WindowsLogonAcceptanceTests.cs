@@ -8,6 +8,44 @@ namespace router_balancing_test.Update;
 /// Dataset không assert: DatasetExport bị cache trong App đang chạy; đã chứng minh ở T017 (fresh r4).</summary>
 public sealed class WindowsLogonAcceptanceTests
 {
+    /// <summary>
+    /// Cycle 1 (session 1): extract package stable + ghi HKCU Run đúng format
+    /// StartupRegistration.SetEnabled. Batch logon không dùng được (standard user thiếu
+    /// SeBatchLogonRight) nên setup chạy trong interactive session; logoff sau đó để
+    /// Run key fire ở lần đăng nhập kế tiếp — chính là điều LogonStart verify.
+    /// </summary>
+    [Fact(Explicit = true)]
+    public void LogonSetup_ExtractPackageAndWriteRunEntry()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Windows logon acceptance requires Windows.");
+        var package = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTER_BALANCING_COMPONENT_PACKAGE")
+            ?? throw new InvalidOperationException("The generation candidate package is required."));
+        // TEMP = <profileRoot>\temp (Run-GateInline) → install root nằm dưới runner (rbGates có quyền F).
+        var temp = Path.GetFullPath(Environment.GetEnvironmentVariable("TEMP")!);
+        var profileRoot = Path.GetDirectoryName(temp)!;
+        var runnerRoot = Path.GetDirectoryName(profileRoot)!;
+        var installRoot = Path.Combine(runnerRoot, "rb-logon-install");
+        if (Directory.Exists(installRoot)) Directory.Delete(installRoot, recursive: true);
+        Directory.CreateDirectory(installRoot);
+        System.IO.Compression.ZipFile.ExtractToDirectory(package, installRoot);
+        var launcher = Path.Combine(installRoot, "router-balancing.exe");
+        if (!File.Exists(launcher)) throw new InvalidOperationException($"Package has no root launcher: {launcher}");
+        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        key.SetValue("router-balancing", $"\"{launcher}\"");
+        var evidence = Environment.GetEnvironmentVariable("ROUTER_BALANCING_ACCEPTANCE_EVIDENCE")
+            ?? throw new InvalidOperationException("Evidence root is required.");
+        var directory = Path.Combine(evidence, "windows-logon-setup");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "summary.json"),
+            System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["state"] = "Passed",
+                ["installRoot"] = installRoot,
+                ["runTarget"] = launcher,
+            }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+    }
+
     [Fact(Explicit = true)]
     public async Task LogonStart_RunKeyEntry_OpensAppAndServesRequest()
     {
