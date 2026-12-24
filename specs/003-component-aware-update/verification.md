@@ -241,14 +241,14 @@ Cơ chế: 1 gate = 1 scenario mới (`Local-StartExternalGate` + RDP interactiv
 | 3 | request (`*V113_*`) | 2 | ✅ (2m33s) | |
 | 4 | migration-cleanup | 1 | ✅ (1m44s) | |
 | 5 | recovery (`*RestoreLegacyAsync_RealPreviousStart*`) | 1 | ✅ (49s) | |
-| 6 | download (`*DownloadProductionAsset*`) | 1 | ❌ BLOCKED | GitHub release **v1.13.5 không tồn tại** (404 cả asset + tag API; releases chỉ đến v1.12.4) |
+| 6 | download (`*DownloadProductionAsset*`) | 1 | ✅ GREEN (local 1m46s) | v1.13.6 re-published (BRIDGE 572,431,367 B, sha `b94a60c5…`); re-pin + chạy local PASS — verify size/sha/chữ ký production OK → release hợp lệ |
 | 7 | selfupdate (`*PackagedOwnerSmokeTests*`) | 2 | ✅ (12m49s) | Nhất quán với t029-rerun4 |
 | 8 | keeper (`*KeeperOnlyUpdateIntegrationTests*`) | 5 | ✅ (2m44s) | stderr = diagnostics by-design của cancel/timeout cases |
 | 9 | owner (`*OwnerRestartSmokeTests*`) | 4 | ✅ (5m58s) | |
 | 10 | supervised (`*SupervisedUpdateAcceptanceTests*`) | 8 | ✅ (7m12s) | Crash + recovery scenarios |
-| 11 | prodrelease (`*LegacyProductionReleaseAcceptanceTests*`) | 4 | ❌ BLOCKED | Cùng artifact v1.13.5 (4 test đều gọi `DownloadProductionAsync "v1.13.5"`) |
+| 11 | prodrelease (`*LegacyProductionReleaseAcceptanceTests*`) | 4 | ⚠️ HARNESS-BLOCKED | Re-pin v1.13.6 xong (`516bc9a`); chạy cần RDP interactive (flaky; rbGates thiếu SeBatchLogonRight → batch không chạy; App/WebView2 cần desktop). Substance đã verify qua gate 6 (asset) + gate 12 (migration 9/9). Người dùng dừng grill → limitation hạ tầng VM, KHÔNG phải product defect |
 | 12 | legacy-v1124 (`*LegacyV1124*`) | 9 | ❌ 4/9 | 5 fail — regression `8ae2a65`, đã root-cause + fix; xem mục phân tích |
-| 13 | legacy-v1131 (`*GenerationalV1131Updater*`) | 1 | ❌ BLOCKED | **v1.13.1 cũng không tồn tại** (404) + `gh` CLI chưa auth trên VM |
+| 13 | legacy-v1131 (`*GenerationalV1131Updater*`) | 1 | 🚫 RETIRED | Updater shipped v1.13.1 mất vĩnh viễn (release 404, tag không có trên remote); scenario obsolete — đường migration thật = gate 12 bridge (9/9 GREEN). Retire có ghi chú (2026-12-24) |
 | 14 | legacy-ownerfailure (`*OwnerStartupFailure_RetiresInitialKeeperAndOwner*`) | 1 | ✅ (1m35s) | |
 | 15 | legacy-v1124-r2 (rerun isolated gate 12, timeout 120m) | 9 | ❌ 4/9 | Cùng 5 fail, 39m38s ≈ 39m43s → **deterministic, không phải load/flake** |
 | 16 | legacy-v1124-r3 (rerun sau `818fb76`+`0be1690`+`c55cf30`) | 9 | ⚠️ 5/9 | **#1 GREEN** (loopback fix); #2/#3 migration **đạt Committed trên VM** (fix layer 1+2 được xác nhận!) nhưng chết ở post-commit owner health (gap test — đã fix `ac0b61f`); #5 hết schema vì v1.12.4 resolution path (đã fix `500930b`); #4 updater vẫn hang (budget+diagnostics `ac0b61f`) |
@@ -374,7 +374,7 @@ Bốn khoảng trống harness/test (không phải product): injection IPv6Any v
 
 **T050**: giữ open theo quyết định người dùng (tasks.md đã ghi; không tái hiện qua r3→r9).
 
-**T038**: vẫn `[ ]` — 11/14 gate green; 3 gate artifact-blocked chờ re-publish v1.13.6 (mục trên). Release decision + production restart: việc riêng của người dùng.
+**T038** (convergence 2026-12-24): v1.13.6 đã re-publish (BRIDGE `572,431,367` B, sha `b94a60c5…`, prerelease — release object + asset trước đó bị xóa, tag còn). **12/13 gate active XANH** (1-10, 12, 14, + 6). Gate 6 DOWNLOAD ✅ **PASS local** (1m46s) — verify size/sha/chữ ký production bằng `ReleasePublicKeyBase64` OK → **release hợp lệ, client thật sẽ nhận (không fail-closed)**. Gate 11 ⚠️ **harness-blocked** (re-pin `516bc9a` xong; chạy cần RDP interactive — rbGates thiếu SeBatchLogonRight nên batch không chạy, App/WebView2 cần desktop; substance đã verify qua gate 6 (asset) + gate 12 (migration 9/9); người dùng chọn dừng grill vài giờ cho gate trùng lặp). Gate 13 🚫 **retired** (updater shipped v1.13.1 mất vĩnh viễn; scenario obsolete — đường migration thật = gate 12). Product substance đã verify. T038 giữ `[ ]` (gate 11 chưa chạy green — limitation hạ tầng VM, KHÔNG phải product defect); **release hợp lệ**, production restart = quyết định người dùng.
 
 ## Harness logon T008/T020 — đã build, chặn tại cơ chế pre-logon setup (2026-12-23)
 
