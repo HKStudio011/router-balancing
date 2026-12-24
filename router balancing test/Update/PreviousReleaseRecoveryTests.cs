@@ -301,6 +301,36 @@ public sealed class PreviousReleaseRecoveryTests
     }
 
     [Fact]
+    public async Task QuarantinePreviousFlatFiles_RemovesDirectoriesLeftEmptyByMovedFiles()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-previous-flat-empty-directories-");
+        var quarantine = install.FullName + "-quarantine";
+        await using var server = new PreviousReleaseServer(flatLegacy: true);
+        try
+        {
+            var moved = Path.Combine(install.FullName, "content", "inside.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+            File.WriteAllText(moved, "previous-content");
+            Directory.CreateDirectory(Path.Combine(install.FullName, "App"));
+            File.WriteAllText(Path.Combine(install.FullName, "App", "new.dll"), "new");
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"),
+                "{\"releaseId\":\"candidate\",\"files\":[{\"path\":\"App/new.dll\",\"sha256\":\"00\"}]}");
+            var recovery = new PreviousReleaseRecovery(new HttpClient { BaseAddress = server.BaseAddress },
+                server.PublicKeyBase64, () => Task.FromResult(true));
+
+            await recovery.QuarantinePreviousFlatFilesAsync("v1.12.4", install.FullName, quarantine);
+
+            Assert.False(Directory.Exists(Path.Combine(install.FullName, "content")));
+            Assert.True(File.Exists(Path.Combine(quarantine, "content", "inside.txt")));
+            Assert.True(File.Exists(Path.Combine(install.FullName, "App", "new.dll")));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task QuarantinePreviousFlatFiles_RecordsSourceRootForRestore()
     {
         var parent = Directory.CreateTempSubdirectory("rb-previous-flat-root-");

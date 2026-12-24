@@ -5,7 +5,13 @@ using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
 namespace router_balancing_test.Update;
 
-/// <summary>Baseline fresh-extract: một entry point, UI thật và request/dataset.</summary>
+/// <summary>Baseline fresh-extract: một entry point; UI readiness theo contract product
+/// (readiness-pipe ACK sau Dashboard render mà stable-launch bắt buộc trước AppStarted);
+/// request/dataset. CDP DOM-check không dùng: product strip --remote-debugging-* có chủ đích
+/// (AppReadinessPipe.ConfigureForProcessStart, security hardening 6e43dfc).
+/// Dataset-export settings chỉ có hiệu lực sau khi process start (AppSettingsService cache lúc
+/// ctor) nên test seed sau first launch rồi restart stack trước khi probe — đúng pattern
+/// DatasetUpdateAcceptanceTests ("restart sau seed mới phản ánh Dataset Export").</summary>
 public sealed class ComponentFreshInstallAcceptanceTests
 {
     [Fact(Explicit = true)]
@@ -20,7 +26,6 @@ public sealed class ComponentFreshInstallAcceptanceTests
         Process? app = null;
         Process? appProcess = null;
         var publicPort = 0;
-        var debugPort = 0;
         var stage = "NotStarted";
         try
         {
@@ -30,13 +35,10 @@ public sealed class ComponentFreshInstallAcceptanceTests
 
             // Acceptance publish dùng Debug: AppSettingsService.Port mặc định 8417 (Release là 8317).
             publicPort = 8417;
-            debugPort = FreePort();
-            var start = fixture.CreateProcess(rootExecutable);
-            start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
-            start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
-            WebViewReadinessProbe.ConfigureForProcessStart(start, debugPort);
-            app = Process.Start(start) ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
+            app = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
             fixture.Track(app);
+            // Stable-launch bắt buộc readiness-pipe ACK sau Dashboard render — bằng chứng UI theo contract product.
             var launched = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", launched.State);
             Assert.True(launched.AppProcessId > 0);
@@ -44,27 +46,91 @@ public sealed class ComponentFreshInstallAcceptanceTests
             appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
             stage = "WaitingForOwnerHealth";
             await WaitForHealthAsync(publicPort);
-            stage = "WaitingForUiReadiness";
-            var ui = await WebViewReadinessProbe.WaitForDashboardAsync(debugPort,
-                TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            Assert.False(appProcess.HasExited);
+            var firstAppProcessId = launched.AppProcessId!.Value;
+
+            // First launch chạy xong storage init thật (DatabaseMigrated/seed) trước khi seed settings.
+            stage = "SeedingSettings";
+            await using var provider = new FakeLlmProvider();
+            await provider.StartAsync();
+            var clientKey = await ComponentRequestProbe.SeedAsync(fixture.PersistentDataDirectory, datasetDirectory,
+                provider, TestContext.Current.CancellationToken);
+
+            stage = "StoppingStackForReseededLaunch";
+            await StopProcessesUnderAsync(fixture.Root);
+            Assert.Equal(0, CountProcessesUnder(fixture.Root));
+
+            // Second launch = flow production thật (đóng app, mở lại): owner/app start sau seed
+            // nên cache settings chứa DatasetExport; outcome mới phải mang AppProcessId khác first.
+            stage = "WaitingForSecondLaunch";
+            using var secondBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot restart fresh root entry point.");
+            await secondBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, secondBootstrapper.ExitCode);
+            var relaunched = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", relaunched.State);
+            Assert.True(relaunched.AppProcessId > 0);
+            Assert.NotEqual(firstAppProcessId, relaunched.AppProcessId);
+            TrackRootProcesses(fixture.Released);
+            appProcess = Process.GetProcessById(relaunched.AppProcessId!.Value);
+            await WaitForHealthAsync(publicPort);
             Assert.False(appProcess.HasExited);
 
             stage = "SendingFakeRequest";
-            await using var provider = new FakeLlmProvider();
-            await provider.StartAsync();
             var request = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
-                datasetDirectory, provider, TestContext.Current.CancellationToken);
+                datasetDirectory, provider, TestContext.Current.CancellationToken, clientKey: clientKey);
             Assert.Equal(provider.ResponseMarker, request.ResponseMarker);
             Assert.False(appProcess.HasExited);
+
+            // T017 corrupted-runtime: runtime role/epoch state hỏng phải tự hồi phục
+            // (owner mới issue epoch/records) mà không mất DB/settings/dataset.
+            stage = "CorruptingRuntime";
+            await StopProcessesUnderAsync(fixture.Root);
+            Assert.Equal(0, CountProcessesUnder(fixture.Root));
+            foreach (var relative in new[]
+                     {
+                         "owner-launch.json", "current-generation.json",
+                         "runtime/owner-epoch", "runtime/ui-owner.json", "runtime/updater-owner.json",
+                     })
+            {
+                var path = Path.Combine(fixture.StateDirectory, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(path)) File.WriteAllText(path, "corrupted-by-acceptance");
+            }
+
+            stage = "WaitingForRecoveredLaunch";
+            using var thirdBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+                ?? throw new InvalidOperationException("Cannot restart fresh root entry point after corruption.");
+            await thirdBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, thirdBootstrapper.ExitCode);
+            var recovered = await WaitOutcomeAsync(fixture.StateDirectory);
+            Assert.Equal("Committed", recovered.State);
+            Assert.True(recovered.AppProcessId > 0);
+            Assert.NotEqual(relaunched.AppProcessId, recovered.AppProcessId);
+            TrackRootProcesses(fixture.Released);
+            appProcess = Process.GetProcessById(recovered.AppProcessId!.Value);
+            await WaitForHealthAsync(publicPort);
+            Assert.False(appProcess.HasExited);
+
+            stage = "SendingFakeRequestAfterRecovery";
+            var afterRecovery = await ComponentRequestProbe.SendAsync(fixture.PersistentDataDirectory, publicPort,
+                datasetDirectory, provider, TestContext.Current.CancellationToken, clientKey: clientKey);
+            Assert.Equal(provider.ResponseMarker, afterRecovery.ResponseMarker);
+            Assert.NotEqual(request.RequestId, afterRecovery.RequestId);
+            Assert.False(appProcess.HasExited);
+            var datasetRecords = DatasetEvidenceReader.CountRecords(datasetDirectory);
+            Assert.Equal(2, datasetRecords);
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
             {
                 ["state"] = "Passed",
                 ["rootEntryPoint"] = rootExecutable,
                 ["appProcessId"] = appProcess.Id,
+                ["firstLaunchAppProcessId"] = firstAppProcessId,
+                ["recoveredAppProcessId"] = recovered.AppProcessId,
                 ["appRunning"] = !appProcess.HasExited,
-                ["uiPageWebSocketUrl"] = ui.PageWebSocketUrl,
                 ["requestId"] = request.RequestId,
                 ["responseMarker"] = request.ResponseMarker,
+                ["recoveredRequestId"] = afterRecovery.RequestId,
+                ["datasetRecordCount"] = datasetRecords,
             });
         }
         catch (Exception ex)
@@ -77,9 +143,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
                 ["appProcessId"] = appProcess?.Id,
                 ["appRunning"] = appProcess is { HasExited: false },
                 ["appExitCode"] = appProcess is { HasExited: true } ? appProcess.ExitCode : null,
-                ["debugPort"] = debugPort,
                 ["publicPort"] = publicPort,
-                ["cdpSnapshot"] = await CaptureCdpSnapshotAsync(debugPort, fixture.StateDirectory),
             });
             throw;
         }
@@ -89,49 +153,39 @@ public sealed class ComponentFreshInstallAcceptanceTests
         }
     }
 
-    private static async Task<string> CaptureCdpSnapshotAsync(int debugPort, string stateDirectory)
+    private static ProcessStartInfo CreateRootStart(ComponentUpdateFixture fixture, string rootExecutable, int publicPort)
     {
-        if (debugPort <= 0) return "CDP was not configured.";
-        var response = await RunSnapshotProcessAsync("curl.exe", ["-sS", "--max-time", "10",
-            $"http://127.0.0.1:{debugPort}/json/list"]);
-        var localhost = await RunSnapshotProcessAsync("curl.exe", ["-sS", "--max-time", "10",
-            $"http://localhost:{debugPort}/json/list"]);
-        var listenerCommand = "$c=Get-NetTCPConnection -LocalPort " + debugPort +
-            " -ErrorAction SilentlyContinue; $c | ForEach-Object { $p=Get-Process -Id $_.OwningProcess " +
-            "-ErrorAction SilentlyContinue; [PSCustomObject]@{Address=$_.LocalAddress;Port=$_.LocalPort;" +
-            "State=$_.State;Pid=$_.OwningProcess;Process=$p.ProcessName;Path=$p.Path} } | ConvertTo-Json -Compress";
-        var listener = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", listenerCommand]);
-        const string processCommand = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'msedge|webview' -and $_.CommandLine -match 'router-balancing|webview2|remote-debugging' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
-        var processes = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", processCommand]);
-        var activePortPath = Path.Combine(stateDirectory, "webview2", "EBWebView", "DevToolsActivePort");
-        var activePort = File.Exists(activePortPath) ? await File.ReadAllTextAsync(activePortPath) : "DevToolsActivePort is missing";
-        const string policyCommand = "$paths=@('HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge'); $results=foreach($path in $paths){ Get-ItemProperty -Path $path -Name RemoteDebuggingAllowed,DeveloperToolsAvailability -ErrorAction SilentlyContinue | Select-Object PSPath,RemoteDebuggingAllowed,DeveloperToolsAvailability }; $results | ConvertTo-Json -Compress";
-        var policies = await RunSnapshotProcessAsync("pwsh", ["-NoProfile", "-Command", policyCommand]);
-        return $"CURL\n{response}\nLOCALHOST\n{localhost}\nLISTENER\n{listener}\nACTIVE_PORT\n{activePort}\nPOLICIES\n{policies}\nPROCESSES\n{processes}";
+        var start = fixture.CreateProcess(rootExecutable);
+        start.Environment["ROUTER_BALANCING_LEGACY_MIGRATION_PORT"] = publicPort.ToString();
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = PackageSignatureVerifier.ReleasePublicKeyBase64;
+        return start;
     }
 
-    private static async Task<string> RunSnapshotProcessAsync(string fileName, IReadOnlyList<string> arguments)
+    /// <summary>Dừng toàn bộ process chạy từ fixture root (app/owner/keeper) trước second launch.</summary>
+    private static async Task StopProcessesUnderAsync(string root)
     {
-        try
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (DateTime.UtcNow < deadline)
         {
-            var start = new ProcessStartInfo
+            var victims = new List<int>();
+            foreach (var process in Process.GetProcesses())
             {
-                FileName = fileName,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Snapshot process failed to start.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-            var text = $"exit={process.ExitCode}\n{await output}\n{await error}";
-            return text.Length <= 8000 ? text : text[..8000];
-        }
-        catch (Exception ex)
-        {
-            return ex.Message;
+                try
+                {
+                    if (process.MainModule?.FileName?.StartsWith(root, StringComparison.OrdinalIgnoreCase) == true)
+                        victims.Add(process.Id);
+                }
+                catch
+                {
+                    // Process exits giữa enumeration và identity read — bỏ qua.
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
+            if (victims.Count == 0) return;
+            foreach (var pid in victims) await StopProcessAsync(pid);
         }
     }
 }

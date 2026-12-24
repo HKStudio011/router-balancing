@@ -73,7 +73,47 @@ public sealed class LegacyMigrationOrchestrator(
                     TraceStable("StableResolved");
                     TraceStable("AppStartRequested");
                     _progress.Report("StartupReadiness");
-                    var appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    int appPid;
+                    try
+                    {
+                        appPid = await processRunner.StartAppAndWaitAsync(CreateStartInfo(decision.AppExecutable!), cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // OCR T040: cancellation giữ OperationCanceledException, không coi là startup failure.
+                        TraceStable($"AppStartFailed={SensitiveDataRedactor.Redact(ex.Message)}");
+                        // Run này không sửa payload (không quarantine) → không phải candidate của update;
+                        // giữ RecoveryRequired, không downgrade install đã commit (OCR T040 gate).
+                        if (!quarantined && !webviewQuarantined) throw;
+                        // Payload đã bị sửa trong run này → trở về previous stable (US3 scenario 2).
+                        // Rollback không được chặn vì restore quarantine thất bại: log-and-continue
+                        // (OCR T040 HIGH — destination WebView2 có thể bị App launch recreate).
+                        if (webviewQuarantined)
+                        {
+                            try
+                            {
+                                PreviousReleaseRecovery.RestoreWebViewRuntime(generation!, webviewQuarantine);
+                            }
+                            catch (Exception restoreEx)
+                            {
+                                TraceStable($"WebViewRestoreFailed={SensitiveDataRedactor.Redact(restoreEx.Message)}");
+                            }
+                        }
+                        if (quarantined)
+                        {
+                            try
+                            {
+                                PreviousReleaseRecovery.RestorePreviousFlatFiles(generation!, flatQuarantine);
+                            }
+                            catch (Exception restoreEx)
+                            {
+                                TraceStable($"FlatRestoreFailed={SensitiveDataRedactor.Redact(restoreEx.Message)}");
+                            }
+                        }
+                        _ = await LegacyRestoreWatcher.LaunchAsync(_installRoot, _stateDirectory, releaseId,
+                            processRunner, cancellationToken, downloadPreviousPackage: true);
+                        return 1;
+                    }
                     _progress.Report("StableLaunch", new { processId = appPid });
                     TraceStable($"AppStarted={appPid}");
                     await outcomeStore.WriteAsync(new MigrationOutcome
@@ -85,6 +125,7 @@ public sealed class LegacyMigrationOrchestrator(
                         ProcessExitCode = 0,
                     }, cancellationToken);
                     TraceStable("OutcomePersisted");
+                    _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
                     if (quarantined && Directory.Exists(flatQuarantine)) Directory.Delete(flatQuarantine, recursive: true);
                     if (webviewQuarantined && Directory.Exists(webviewQuarantine))
                         Directory.Delete(webviewQuarantine, recursive: true);
@@ -190,6 +231,20 @@ public sealed class LegacyMigrationOrchestrator(
         }
 
         _progress.Report("GuardCleanup");
+        var flatQuarantine = PreviousReleaseRecovery.ResolveQuarantineDirectory(
+            _installRoot, "legacy-flat-payload-quarantine");
+        var residueEvacuated = false;
+        try
+        {
+            residueEvacuated = LegacyMigrationCleanup.EvacuateLegacyResidue(_installRoot, flatQuarantine);
+        }
+        catch (Exception ex)
+        {
+            // Cùng semantics với cleanup failure: không launch restore; pre-failure log giữ hiện trường.
+            await TryWritePrefailureAsync(releaseId, ex, cancellationToken);
+            return await WriteRecoveryAsync(ex.Message, cancellationToken,
+                metadata!.ReleaseId, generation);
+        }
         var cleanup = new LegacyMigrationCleanup(_installRoot, _stateDirectory, processRunner);
         var outcomeCommitted = false;
         LegacyMigrationCleanupResult? result = null;
@@ -209,6 +264,8 @@ public sealed class LegacyMigrationOrchestrator(
             _progress.Complete(ready: true, ComponentUpdateOutcome.Committed);
             cleanup.MarkReadyToDelete();
             await cleanup.CommitAsync();
+            if (residueEvacuated && Directory.Exists(flatQuarantine))
+                Directory.Delete(flatQuarantine, recursive: true);
             if (webviewQuarantined && Directory.Exists(webviewQuarantine))
                 Directory.Delete(webviewQuarantine, recursive: true);
             return 0;
@@ -221,6 +278,16 @@ public sealed class LegacyMigrationOrchestrator(
                 catch (Exception rollbackError)
                 {
                     ex = new AggregateException(ex, rollbackError);
+                }
+                // Trả residue legacy về đúng chỗ khi commit chưa hoàn tất; sau commit thì
+                // quarantine sẽ được startup sau dọn tiếp nên không restore lại vào root.
+                if (residueEvacuated)
+                {
+                    try { PreviousReleaseRecovery.RestorePreviousFlatFiles(_installRoot, flatQuarantine); }
+                    catch (Exception restoreError)
+                    {
+                        ex = new AggregateException(ex, restoreError);
+                    }
                 }
             }
             if (webviewQuarantined) PreviousReleaseRecovery.RestoreWebViewRuntime(

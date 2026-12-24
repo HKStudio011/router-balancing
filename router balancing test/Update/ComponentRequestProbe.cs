@@ -17,7 +17,8 @@ internal static class ComponentRequestProbe
 {
     public static async Task<ComponentRequestEvidence> SendAsync(string dataDirectory, int publicPort,
         string datasetDirectory, FakeLlmProvider provider, CancellationToken cancellationToken = default,
-        string prompt = "Return the acceptance marker.", string? clientKey = null)
+        string prompt = "Return the acceptance marker.", string? clientKey = null,
+        bool requireDatasetRecord = true)
     {
         if (clientKey is null) clientKey = await SeedAsync(dataDirectory, datasetDirectory, provider, cancellationToken);
         else await WaitForSchemaAsync(dataDirectory, cancellationToken);
@@ -55,9 +56,12 @@ internal static class ComponentRequestProbe
         using var upstreamJson = JsonDocument.Parse(upstream.Body);
         Assert.Equal("fake-model", upstreamJson.RootElement.GetProperty("model").GetString());
         Assert.True(upstreamJson.RootElement.GetProperty("stream").GetBoolean());
-        var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
-            requestId, TimeSpan.FromSeconds(10), cancellationToken);
-        DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
+        if (requireDatasetRecord)
+        {
+            var dataset = await DatasetEvidenceReader.WaitForSingleRecordAsync(datasetDirectory,
+                requestId, TimeSpan.FromSeconds(10), cancellationToken);
+            DatasetEvidenceReader.AssertPromptAndCompletion(dataset, prompt, provider.ResponseMarker);
+        }
         return new ComponentRequestEvidence(requestId, responseMarker, upstream.Path);
     }
 
@@ -117,8 +121,20 @@ internal static class ComponentRequestProbe
         var options = new DbContextOptionsBuilder<RouterBalancingDbContext>()
             .UseSqlite($"Data Source={Path.Combine(dataDirectory, "router-balancing.db")};Pooling=False")
             .Options;
-        using var settings = new AppSettingsService(new ProbeDbContextFactory(options));
-        return settings.Port;
+        // Mở DB ngay sau khi hard-kill process có thể gặp lock/AV transient (SQLITE_IOERR);
+        // retry có backoff thay vì fail gate.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var settings = new AppSettingsService(new ProbeDbContextFactory(options));
+                return settings.Port;
+            }
+            catch (SqliteException) when (attempt < 9)
+            {
+                Thread.Sleep(500 * (attempt + 1));
+            }
+        }
     }
 
     private static async Task WaitForSchemaAsync(string dataDirectory, CancellationToken cancellationToken)
@@ -144,7 +160,22 @@ internal static class ComponentRequestProbe
             }
             await Task.Delay(100, cancellationToken);
         }
-        throw new TimeoutException("Shared schema was not ready within 30 seconds.");
+        // Timeout phải tự chứng minh hiện trường: DB có tồn tại, nằm ở đâu, data dir có gì.
+        string listing;
+        try
+        {
+            listing = Directory.Exists(dataDirectory)
+                ? string.Join("; ", Directory.EnumerateFileSystemEntries(dataDirectory, "*", SearchOption.AllDirectories)
+                    .Take(20).Select(path => Path.GetRelativePath(dataDirectory, path)))
+                : "<data directory missing>";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            listing = $"<listing failed: {ex.Message}>";
+        }
+        throw new TimeoutException(
+            $"Shared schema was not ready within 30 seconds. dataDirectory={dataDirectory} " +
+            $"dbExists={File.Exists(databasePath)} listing=[{listing}]");
     }
 
     private sealed class ProbeDbContextFactory(DbContextOptions<RouterBalancingDbContext> options)

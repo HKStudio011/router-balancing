@@ -52,3 +52,16 @@ Thiết kế Sandbox thay RDP cho local acceptance đã được ghi vào `plan.
 - Group task `BUILTIN\Users` với `RunLevel Limited` tạo context `isAdministrator=true`, nên bị loại làm standard-user evidence.
 - Admin đăng ký `/IT` cho temporary standard user và chính standard user tự đăng ký/start task đều dừng ở `SCHED_S_TASK_HAS_NOT_RUN (0x41303)` sau 90 giây; không có task-context mới hoặc TaskScheduler events. Helper credential không tạo điều kiện interactive logon mà Task Scheduler chấp nhận.
 - Không có fresh UI result và không được suy ra root cause `Loading...` từ các lỗi bootstrap này. Theo stop rule, hướng helper đã dừng; quyết định tiếp theo là ephemeral autologon thật hoặc external interactive Windows VM, không phải thêm scheduled-task workaround.
+
+## Evidence 2026-12-21 — DESKTOP-81BG RDP and Avast blocker
+
+- RDP loopback qua SSH tunnel tạo được real interactive standard-user session `rbGates` sau khi logoff console; identity capture xác nhận `IsAdmin=False`, Medium IL và session RDP đang active. Cơ chế này đủ để chạy T032, nhưng không được xem là PASS khi acceptance fail.
+- T032 fail ở lần restart `v1.12.4` sau seed. Probe trực tiếp cho thấy first start healthy, kill tree xong và mutex không còn holder; sau đó `router-balancing.exe` trong install root biến mất trong 1 giây. Avast chest ghi `IDP.Generic` cho đúng file exe tại các root T032/probe và một script probe; đây là quarantine của host, không phải bằng chứng lỗi product.
+- Mọi interactive gate trên `DESKTOP-81BG` cần được xem là bị chặn cho tới khi người dùng duyệt exclusion/restore phù hợp hoặc chuyển sang host sạch. Không tự tắt/quarantine-bypass AV và không đổi production code theo failure này.
+
+## Evidence 2026-12-21 — T032 PASS sau exclusion + fix product
+
+- Người dùng tự thêm Avast exclusion cho gate root; canary probe xác nhận binary không còn bị quarantine; seeded restart `v1.12.4` chạy ổn định về sau.
+- Sau fix product (StableLaunch startup failure → `LegacyRestoreWatcher` tải previous + restore `v1.12.4`, theo US3 scenario 2) và redesign injection (giữ `configuredPort=8417` đến trace `AppStartFailed` rồi giải phóng), T032 **PASS** trên rbGates **session 3** thật (`IsAdmin=False`, Medium IL, task interactive `/RL LIMITED`): xUnit 1/1 trong 2m33s; outcome `RolledBack` (`legacyProcessId=15048`); Owner mới bind fail `address already in use`; watcher download/verify/restore thật từ GitHub release; hash/owned health/request/settings/dataset verify đủ.
+- Cơ chế RDP loopback qua SSH (XPPipe) + scheduled task interactive đã được chứng minh đủ cho acceptance standard-user trên `DESKTOP-81BG`. Chi tiết + evidence: `verification.md` mục "T032 PASS — 2026-12-21"; local `D:\Temp\rb-gates-20261220\evidence\t032-rerun\`.
+- T008/T017/T020/T038 vẫn OPEN; fresh UI/CDP acceptance vẫn chưa có PASS nên deferral theo thiết kế ở trên vẫn chặn release decision.

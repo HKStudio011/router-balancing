@@ -301,6 +301,7 @@ public sealed class PreviousReleaseRecovery(
             var allowed = ReadManifestPaths(root);
             Directory.CreateDirectory(quarantine);
             File.WriteAllText(Path.Combine(quarantine, FlatQuarantineRootRecord), root);
+            var movedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var archive = ZipFile.OpenRead(packagePath);
             foreach (var entry in archive.Entries)
             {
@@ -311,6 +312,29 @@ public sealed class PreviousReleaseRecovery(
                 var destination = GenerationBundleManifestLoader.SafePayloadPath(quarantine, entry.FullName);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.Move(source, destination);
+                for (var directory = Directory.GetParent(source); directory is not null;
+                     directory = Directory.GetParent(directory.FullName))
+                {
+                    if (!directory.FullName.StartsWith(root + Path.DirectorySeparatorChar,
+                            StringComparison.OrdinalIgnoreCase)) break;
+                    movedDirectories.Add(directory.FullName);
+                }
+            }
+            // Cosmetic cleanup: lỗi transient của delete thư mục rỗng (AV lock, race xóa)
+            // không được undo các move quarantine đã thành công (OCR T040).
+            try
+            {
+                foreach (var directory in movedDirectories.OrderByDescending(path => path.Length))
+                {
+                    if (!Directory.Exists(directory)
+                        || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+                        || Directory.EnumerateFileSystemEntries(directory).Any()) continue;
+                    Directory.Delete(directory);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort: thư mục trống còn sót không ảnh hưởng correctness của quarantine.
             }
         }
         catch

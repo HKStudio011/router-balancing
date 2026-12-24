@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Owner.V1;
@@ -59,8 +60,6 @@ public sealed class PackagedOwnerSmokeTests
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
                 WorkingDirectory = owner,
                 Arguments = OwnerArgs(release, zip, signature, key, port),
                 Environment =
@@ -71,8 +70,11 @@ public sealed class PackagedOwnerSmokeTests
             }) ?? throw new InvalidOperationException("Cannot start packaged Owner.");
             await WaitForHealthAsync(ownerProcess, port);
             var roles = new OwnerRoleBootstrap(Path.Combine(data, "runtime"));
-            using var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui));
-            var status = await client.GetStatusAsync();
+            RouterBalancing.Contracts.Keeper.V1.GenerationStatus status;
+            using (var client = new OwnerControlGrpcClient(await roles.ReadCurrentAsync(OwnerRole.Ui)))
+            {
+                status = await client.GetStatusAsync();
+            }
 
             Assert.True(status.DispatchAllowed);
             Assert.False(ownerProcess.HasExited);
@@ -257,16 +259,46 @@ public sealed class PackagedOwnerSmokeTests
             start.ArgumentList.Add(currentApp.StartTime.ToUniversalTime().Ticks.ToString());
         }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start Updater.");
-        await process.WaitForExitAsync();
+        // Tiêu thụ stdout/stderr trong lúc chạy: supervisor ghi diagnostics ra stderr và pipe
+        // buffer (~4KB) đầy mà không ai đọc sẽ làm chính supervisor treo theo.
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        process.OutputDataReceived += (_, args) => { if (args.Data is not null) stdout.AppendLine(args.Data); };
+        process.ErrorDataReceived += (_, args) => { if (args.Data is not null) stderr.AppendLine(args.Data); };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        // Supervisor tự có deadline 2 phút (+3 phút grace rollback + recovery) — quá 10 phút là
+        // test đang treo, không phải đang chờ; fail sớm để không đóng băng gate.
+        // Poll HasExited thay vì WaitForExitAsync: khi đã attach async readers, WaitForExitAsync
+        // chờ cả EOF stream — owner/keeper (descendants của updater, kế thừa write handle) giữ
+        // EOF không bao giờ đến dù supervisor đã exit (ngữ nghĩa .NET 10, đã chứng minh bằng
+        // repro 4-mode; chính EOF-wait này làm 2 lần rerun gate miss cap 10 phút trong vô ích).
+        var waitDeadline = Stopwatch.StartNew();
+        while (!process.HasExited)
+        {
+            if (waitDeadline.Elapsed > TimeSpan.FromMinutes(10))
+            {
+                // Kill kèm toàn bộ diagnostics đã capture — không để mất vị trí treo lần sau.
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                throw new InvalidOperationException(
+                    $"Supervisor did not exit within 10 minutes (killed).{stderr}STDOUT{stdout}{DiagnosticsContext(roleDirectory)}");
+            }
+            await Task.Delay(50);
+        }
         if (process.ExitCode != 0)
         {
-            var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
-            var outcome = File.Exists(outcomePath) ? File.ReadAllText(outcomePath) : "missing-outcome";
-            var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
-            var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
             throw new InvalidOperationException(
-                $"Updater failed: {await process.StandardError.ReadToEndAsync()}\nOutcome={outcome}\nJournal={journal}");
+                $"Updater failed: {stderr}STDOUT\n{stdout}{DiagnosticsContext(roleDirectory)}");
         }
+    }
+
+    private static string DiagnosticsContext(string roleDirectory)
+    {
+        var outcomePath = Path.Combine(roleDirectory, "supervised-update-result.json");
+        var outcome = File.Exists(outcomePath) ? File.ReadAllText(outcomePath) : "missing-outcome";
+        var journalPath = Path.Combine(Path.GetDirectoryName(roleDirectory)!, "handoff-journal.json");
+        var journal = File.Exists(journalPath) ? File.ReadAllText(journalPath) : "missing-journal";
+        return $"\nOutcome={outcome}\nJournal={journal}";
     }
 
     private static async Task<HandoffSnapshot> WaitForCommitAsync(OwnerControlGrpcClient client,
@@ -274,7 +306,9 @@ public sealed class PackagedOwnerSmokeTests
     {
         for (var attempt = 0; attempt < 100; attempt++)
         {
-            var snapshot = await client.GetHandoffAsync();
+            // Call gRPC không deadline có thể treo vĩnh viễn khi control pipe của owner không
+            // còn respond sau rollback — giới hạn mỗi poll 10s để test fail nhanh thay vì đóng băng gate.
+            var snapshot = await client.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
             if (snapshot.State == "Committed")
             {
                 Assert.NotEqual(oldGenerationId, snapshot.DispatchOwnerGenerationId);
@@ -296,23 +330,7 @@ public sealed class PackagedOwnerSmokeTests
             File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)), overwrite: true);
     }
 
-    private static bool IsElevated()
-    {
-        var sid = new byte[64];
-        if (!CreateWellKnownSid(26, IntPtr.Zero, sid, out var size)) return true;
-        Array.Resize(ref sid, size);
-        return CheckTokenMembership(IntPtr.Zero, sid, out var isMember) && isMember;
-    }
-
-    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CreateWellKnownSid(int sidType, IntPtr domainSid,
-        byte[] sid, out int sidSize);
-
-    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool CheckTokenMembership(IntPtr tokenHandle, byte[] sid,
-        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool isMember);
+    private static bool IsElevated() => LegacyReleasedUpdateAcceptanceTests.IsElevated();
 
     private static string RepositoryRoot
     {
@@ -350,9 +368,12 @@ public sealed class PackagedOwnerSmokeTests
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(output);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start dotnet publish.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Publish failed: {project}\n{await process.StandardError.ReadToEndAsync()}");
+            throw new InvalidOperationException(
+                $"Publish failed: {project}\nExitCode={process.ExitCode}\nSTDOUT\n{await stdout}\nSTDERR\n{await stderr}");
     }
 
     private static void WriteComponentManifest(string root, string releaseId, bool allChanged)
@@ -405,8 +426,13 @@ public sealed class PackagedOwnerSmokeTests
 
     private static async Task WaitForHealthAsync(Process owner, int port)
     {
-        using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
-        for (var attempt = 0; attempt < 100; attempt++)
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}"),
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(300);
+        while (DateTime.UtcNow < deadline)
         {
             if (owner.HasExited)
                 throw new InvalidOperationException("Owner exited early; see captured process output.");
@@ -415,13 +441,13 @@ public sealed class PackagedOwnerSmokeTests
                 var response = await client.GetAsync("/health");
                 if (response.StatusCode == HttpStatusCode.OK) return;
             }
-            catch (HttpRequestException)
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
-                // Owner chưa bind xong.
+                // Owner chưa bind xong; Keeper migration và package validation có thể mất vài chục giây.
             }
-            await Task.Delay(100);
+            await Task.Delay(1000);
         }
-        throw new TimeoutException("Packaged Owner did not become healthy.");
+        throw new TimeoutException("Packaged Owner did not become healthy within 300 seconds.");
     }
 
     private static int FreePort()

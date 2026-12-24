@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using RouterBalancing.Contracts.Generations;
+using RouterBalancing.Core.Update;
 
 namespace RouterBalancing.LegacyMigrationBootstrap;
 
@@ -387,20 +388,8 @@ internal sealed class LegacyMigrationCleanup(
         {
             var source = GenerationBundleManifestLoader.SafePayloadPath(_installRoot, relative);
             var destination = GenerationBundleManifestLoader.SafePayloadPath(_quarantine, relative);
-            if (Directory.Exists(source))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                Directory.Move(source, destination);
-            }
-            else if (File.Exists(source))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Move(source, destination);
-            }
-            else
-            {
-                continue;
-            }
+            if (!Directory.Exists(source) && !File.Exists(source)) continue;
+            MovePayloadEntryWithRetry(source, destination);
             _moved.Add(new MovedPayload(source, destination));
         }
         WriteCommitJournal();
@@ -439,8 +428,107 @@ internal sealed class LegacyMigrationCleanup(
         || path.Equals("router-balancing-launcher.cmd", StringComparison.OrdinalIgnoreCase)
         || path.Equals("start-current-generation.ps1", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Đưa file legacy không còn trong outer manifest sang quarantine để guard validation chỉ
+    /// thấy payload mới; migration-owned và persistent data được giữ nguyên tại chỗ.
+    /// </summary>
+    /// <param name="installRoot">Install root có outer manifest tại bundle.json.</param>
+    /// <param name="quarantineDirectory">Thư mục quarantine cùng volume, bên ngoài install root.</param>
+    /// <returns><see langword="true"/> nếu đã đưa ít nhất một file sang quarantine.</returns>
+    /// <exception cref="InvalidDataException">Quarantine đã có nội dung hoặc thiếu outer manifest.</exception>
+    internal static bool EvacuateLegacyResidue(string installRoot, string quarantineDirectory)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        var quarantine = Path.GetFullPath(quarantineDirectory);
+        if (Directory.Exists(quarantine) && Directory.EnumerateFileSystemEntries(quarantine).Any())
+            throw new InvalidDataException("Flat quarantine must be empty or restored first.");
+        var outer = JsonSerializer.Deserialize<GenerationBundleManifest>(
+            File.ReadAllText(Path.Combine(root, "bundle.json")), JsonOptions)
+            ?? throw new InvalidDataException("Outer migration manifest is missing.");
+        var allowed = outer.Files.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var residue = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(root, path).Replace('\\', '/'))
+            .Where(path => !path.Equals("bundle.json", StringComparison.OrdinalIgnoreCase)
+                && !allowed.Contains(path)
+                && !IsMigrationOwned(path)
+                && !GenerationBundleManifestLoader.IsPersistentData(path))
+            .ToArray();
+        if (residue.Length == 0) return false;
+        var movedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            Directory.CreateDirectory(quarantine);
+            foreach (var relative in residue)
+            {
+                var source = GenerationBundleManifestLoader.SafePayloadPath(root, relative);
+                var destination = GenerationBundleManifestLoader.SafePayloadPath(quarantine, relative);
+                MovePayloadEntryWithRetry(source, destination);
+                for (var directory = Directory.GetParent(source); directory is not null;
+                     directory = Directory.GetParent(directory.FullName))
+                {
+                    if (!directory.FullName.StartsWith(root + Path.DirectorySeparatorChar,
+                            StringComparison.OrdinalIgnoreCase)) break;
+                    movedDirectories.Add(directory.FullName);
+                }
+            }
+            // Cosmetic cleanup: lỗi transient khi xóa thư mục rỗng không được undo các move đã thành công.
+            try
+            {
+                foreach (var directory in movedDirectories.OrderByDescending(path => path.Length))
+                {
+                    if (!Directory.Exists(directory)
+                        || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+                        || Directory.EnumerateFileSystemEntries(directory).Any()) continue;
+                    Directory.Delete(directory);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort: thư mục trống còn sót không ảnh hưởng correctness của evacuation.
+            }
+            return true;
+        }
+        catch
+        {
+            PreviousReleaseRecovery.RestorePreviousFlatFiles(root, quarantine);
+            throw;
+        }
+    }
+
     private static string HashFile(string path) =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private const int PayloadMoveAttempts = 15;
+
+    /// <summary>
+    /// Move payload có retry giới hạn: handle Windows nhả chậm sau kill (WebView2 child,
+    /// crashpad, AV) là transient — không được kết luận migration hỏng chỉ vì chúng.
+    /// </summary>
+    private static void MovePayloadEntryWithRetry(string source, string destination)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(source))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    Directory.Move(source, destination);
+                }
+                else if (File.Exists(source))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Move(source, destination);
+                }
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                && attempt < PayloadMoveAttempts - 1)
+            {
+                Thread.Sleep(1000);
+            }
+        }
+    }
 
     internal static async Task StopProcessesAsync(string payloadRoot)
     {
@@ -478,7 +566,9 @@ internal sealed class LegacyMigrationCleanup(
                     if (!string.Equals(executable, match.Executable, StringComparison.OrdinalIgnoreCase)
                         || match.Process.StartTime.ToUniversalTime().Ticks != match.StartedUtcTicks)
                         throw new InvalidOperationException("Candidate process identity changed during cleanup.");
-                    match.Process.Kill();
+                    // Tree kill: con WebView2/crashpad của candidate App giữ CWD trong generation
+                    // và chặn move quarantine nếu chỉ kill exact-PID.
+                    match.Process.Kill(entireProcessTree: true);
                     await match.Process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException

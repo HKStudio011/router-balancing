@@ -12,7 +12,7 @@ public sealed class LegacyUpdateDownloadDriverTests
     {
         using var fixture = new LegacyReleasedFixture();
         var (legacy, driver) = await BuildDriverAsync(fixture);
-        var start = fixture.CreateProcess(driver);
+        var start = fixture.CreateProcess(driver, captureOutput: true);
         AddArguments(start, "--print-core-version");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start download driver.");
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -32,12 +32,12 @@ public sealed class LegacyUpdateDownloadDriverTests
     public async Task DownloadProductionAsset_UsesReleasedNetworkDownloaderAndValidSignature()
     {
         using var fixture = new LegacyReleasedFixture();
-        var download = await DownloadProductionAsync(fixture, "v1.13.5");
+        var download = await DownloadProductionAsync(fixture, "v1.13.6");
 
-        Assert.Equal(547605011, download.Length);
-        Assert.Equal("7f233f8a84218f8a052b5816dc27504cc043fa1078da646062b8a0dbbfa019d5", download.Sha256);
+        Assert.Equal(572431367, download.Length);
+        Assert.Equal("b94a60c5586258eb1aacb5570cc4b4e533eaf85e352397f3945e14dd63b3c37e", download.Sha256);
         Assert.Equal(Path.Combine(fixture.Root, "download-temp", "RouterBalancing_Update",
-            "router-balancing-v1.13.5-win.zip"), download.ZipPath);
+            "router-balancing-v1.13.6-win.zip"), download.ZipPath);
     }
 
     internal static async Task<ProductionDownload> DownloadProductionAsync(LegacyReleasedFixture fixture,
@@ -45,7 +45,7 @@ public sealed class LegacyUpdateDownloadDriverTests
     {
         var (legacy, driver) = await BuildDriverAsync(fixture);
         var temp = Directory.CreateDirectory(Path.Combine(fixture.Root, "download-temp")).FullName;
-        var start = fixture.CreateProcess(driver);
+        var start = fixture.CreateProcess(driver, captureOutput: true);
         start.Environment["TEMP"] = temp;
         start.Environment["TMP"] = temp;
         if (install)

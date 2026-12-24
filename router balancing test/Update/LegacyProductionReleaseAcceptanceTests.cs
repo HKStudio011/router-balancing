@@ -9,7 +9,7 @@ using static router_balancing_test.Update.LegacyUpdateDownloadDriverTests;
 
 namespace router_balancing_test.Update;
 
-/// <summary>Acceptance bằng released downloader/updater và production-signed v1.13.5 asset.</summary>
+/// <summary>Acceptance bằng released downloader/updater và production-signed v1.13.6 asset.</summary>
 [SupportedOSPlatform("windows")]
 public sealed class LegacyProductionReleaseAcceptanceTests
 {
@@ -21,28 +21,28 @@ public sealed class LegacyProductionReleaseAcceptanceTests
         ProductionDownload? download = null;
         try
         {
-            download = await DownloadProductionAsync(fixture, "v1.13.5");
+            download = await DownloadProductionAsync(fixture, "v1.13.6");
             var port = FreePort();
             var updaterExit = await RunLegacyUpdaterAsync(fixture, PackageSignatureVerifier.ReleasePublicKeyBase64,
                 download.LegacyBinaries, download.ZipPath, port);
             Assert.Equal(0, updaterExit);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5", committed.ReleaseId);
+            Assert.Equal("1.13.6", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
 
             var generation = fixture.InstallRoot;
             var appExe = GetItemPath(generation, "App/router-balancing.exe");
-            Assert.Equal("1.13.5.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
-            Assert.StartsWith("1.13.5", FileVersionInfo.GetVersionInfo(appExe).ProductVersion);
-            Assert.Equal("1.13.5.0", System.Reflection.AssemblyName.GetAssemblyName(
+            Assert.Equal("1.13.6.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
+            Assert.StartsWith("1.13.6", FileVersionInfo.GetVersionInfo(appExe).ProductVersion);
+            Assert.Equal("1.13.6.0", System.Reflection.AssemblyName.GetAssemblyName(
                 Path.Combine(generation, "App", "router-balancing.dll")).Version?.ToString());
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5", status.ReleaseId);
+                Assert.Equal("1.13.6", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
 
@@ -78,23 +78,23 @@ public sealed class LegacyProductionReleaseAcceptanceTests
         try
         {
             var port = FreePort();
-            download = await DownloadProductionAsync(fixture, "v1.13.5", install: true, migrationPort: port);
+            download = await DownloadProductionAsync(fixture, "v1.13.6", install: true, migrationPort: port);
             Assert.True(download.InstallStarted);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5", committed.ReleaseId);
+            Assert.Equal("1.13.6", committed.ReleaseId);
             Assert.True(committed.AppProcessId > 0);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
             var generation = committed.GenerationDirectory!;
             var appExe = GetItemPath(generation, "App/router-balancing.exe");
-            Assert.Equal("1.13.5.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
+            Assert.Equal("1.13.6.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
             using var app = Process.GetProcessById(committed.AppProcessId!.Value);
             Assert.False(app.HasExited);
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5", status.ReleaseId);
+                Assert.Equal("1.13.6", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
             await StopProcessAsync(committed.AppProcessId.Value);
@@ -117,21 +117,21 @@ public sealed class LegacyProductionReleaseAcceptanceTests
             var staleGeneration = Path.Combine(fixture.Root, "legacy install", "Generations", "1.13.0-legacy");
             WriteStaleLaunchRecord(fixture, staleGeneration);
             var port = FreePort();
-            download = await DownloadProductionAsync(fixture, "v1.13.5", install: true, migrationPort: port);
+            download = await DownloadProductionAsync(fixture, "v1.13.6", install: true, migrationPort: port);
             Assert.True(download.InstallStarted);
             var committed = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", committed.State);
-            Assert.Equal("1.13.5", committed.ReleaseId);
+            Assert.Equal("1.13.6", committed.ReleaseId);
             TrackRootProcesses(fixture);
             await WaitForHealthAsync(port);
             var appExe = GetItemPath(committed.GenerationDirectory!, "App/router-balancing.exe");
-            Assert.Equal("1.13.5.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
+            Assert.Equal("1.13.6.0", FileVersionInfo.GetVersionInfo(appExe).FileVersion);
             using var app = Process.GetProcessById(committed.AppProcessId!.Value);
             Assert.False(app.HasExited);
             using (var appControl = CreateIsolatedAppControl(fixture))
             {
                 var status = await appControl.GetStatusAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                Assert.Equal("1.13.5", status.ReleaseId);
+                Assert.Equal("1.13.6", status.ReleaseId);
                 Assert.True(status.DispatchAllowed);
             }
             var quarantine = Assert.Single(Directory.GetDirectories(Path.Combine(
@@ -178,7 +178,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
         ProductionDownload? download = null;
         try
         {
-            download = await DownloadProductionAsync(fixture, "v1.13.5");
+            download = await DownloadProductionAsync(fixture, "v1.13.6");
             await RunLegacyUpdaterAsync(fixture, PackageSignatureVerifier.ReleasePublicKeyBase64,
                 download.LegacyBinaries, download.ZipPath, port);
 
@@ -237,7 +237,7 @@ public sealed class LegacyProductionReleaseAcceptanceTests
         var outcomePath = Path.Combine(fixture.StateDirectory, "legacy-bootstrap-result.json");
         File.WriteAllText(Path.Combine(destination, "summary.json"), JsonSerializer.Serialize(new
         {
-            releaseTag = "v1.13.5",
+            releaseTag = "v1.13.6",
             downloadLength = download?.Length,
             downloadSha256 = download?.Sha256,
             outcome = File.Exists(outcomePath)

@@ -21,6 +21,34 @@ public sealed class GenerationLifetimeTests
     }
 
     [Fact]
+    public void StartupRegistration_StableLayoutUsesRootLauncher()
+    {
+        var install = Directory.CreateTempSubdirectory("rb-stable-launcher-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(install.FullName, "App"));
+            Directory.CreateDirectory(Path.Combine(install.FullName, "Owner"));
+            File.WriteAllText(Path.Combine(install.FullName, "bundle.json"), "{}");
+            var appExe = Path.Combine(install.FullName, "App", "router-balancing.exe");
+            File.WriteAllText(appExe, "app");
+
+            // Stable layout (post-migration): Run key phải trỏ root launcher (bootstrapper),
+            // không phải App exe — logon đi qua orchestration đầy đủ của stable launch.
+            Assert.Equal(Path.Combine(install.FullName, "router-balancing.exe"),
+                StartupRegistration.ResolveStableLauncherPath(appExe));
+
+            // launcher.cmd còn tồn tại (nested era) thì ưu tiên trỏ nó.
+            File.WriteAllText(Path.Combine(install.FullName, "router-balancing-launcher.cmd"), "launcher");
+            Assert.Equal(Path.Combine(install.FullName, "router-balancing-launcher.cmd"),
+                StartupRegistration.ResolveStableLauncherPath(appExe));
+        }
+        finally
+        {
+            install.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Retire_StopsOnlyRegisteredProcessIdentity()
     {
         var directory = Directory.CreateTempSubdirectory("rb-lifetime-");
