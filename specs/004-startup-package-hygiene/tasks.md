@@ -43,12 +43,12 @@
 
 ### Tests
 
-- [ ] T009 [US2] Viết RED test trong `router balancing test/Contracts/ProjectTopologyTests.cs` yêu cầu bootstrap csproj khai báo `ApplicationIcon` trỏ tới `router-balancing/Resources/AppIcon/appicon.ico` hiện có.
+- [X] T009 [US2] Viết RED test trong `router balancing test/Contracts/ProjectTopologyTests.cs` yêu cầu bootstrap csproj khai báo `ApplicationIcon` trỏ tới `router-balancing/Resources/AppIcon/appicon.ico` hiện có.
 
 ### Implementation
 
-- [ ] T010 [US2] Thêm `ApplicationIcon`/link icon vào `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj`; không tạo icon mới.
-- [ ] T011 [US2] Publish bootstrap và kiểm tra icon resource/Explorer recognition; ghi evidence vào ledger.
+- [X] T010 [US2] Thêm `ApplicationIcon`/link icon vào `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj`; không tạo icon mới.
+- [X] T011 [US2] Publish bootstrap và kiểm tra icon resource/Explorer recognition; ghi evidence vào ledger.
 
 **Checkpoint**: US2 đạt mà không đổi branding.
 

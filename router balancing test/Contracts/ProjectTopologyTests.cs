@@ -114,6 +114,23 @@ public sealed class ProjectTopologyTests
     }
 
     [Fact]
+    public void LegacyMigrationBootstrapProject_UsesExistingApplicationIcon()
+    {
+        var repoRoot = FindRepoRoot();
+        var projectPath = Path.Combine(repoRoot, "src", "RouterBalancing.LegacyMigrationBootstrap",
+            "RouterBalancing.LegacyMigrationBootstrap.csproj");
+        var iconPath = Path.Combine(repoRoot, "router-balancing", "Resources", "AppIcon", "appicon.ico");
+
+        Assert.True(File.Exists(projectPath), $"Missing project: {projectPath}");
+        Assert.True(File.Exists(iconPath), $"Missing application icon: {iconPath}");
+        var project = File.ReadAllText(projectPath);
+        var expectedIconPath = Path.GetRelativePath(
+            Path.GetDirectoryName(projectPath)!, iconPath);
+        Assert.Contains("<ApplicationIcon", project);
+        Assert.Contains(expectedIconPath, project);
+    }
+
+    [Fact]
     public void LegacyMigrationBootstrap_PublishesGuiSubsystem()
     {
         var repoRoot = FindRepoRoot();
