@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace router_balancing_test.Contracts;
 
@@ -128,6 +129,58 @@ public sealed class ProjectTopologyTests
             Path.GetDirectoryName(projectPath)!, iconPath);
         Assert.Contains("<ApplicationIcon", project);
         Assert.Contains(expectedIconPath, project);
+    }
+
+    [Fact]
+    public async Task AppProject_DoesNotPublishViteDevelopmentFiles()
+    {
+        var repoRoot = FindRepoRoot();
+        var project = Path.Combine(repoRoot, "router-balancing", "router-balancing.csproj");
+        var start = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = repoRoot,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("msbuild");
+        start.ArgumentList.Add(project);
+        start.ArgumentList.Add("-p:TargetFramework=net10.0-windows10.0.19041.0");
+        start.ArgumentList.Add("-getItem:Content");
+        start.ArgumentList.Add("-getItem:None");
+
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("Cannot start dotnet msbuild.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+
+        using var document = JsonDocument.Parse(await stdout);
+        var violations = new List<string>();
+        if (document.RootElement.TryGetProperty("Items", out var items))
+        {
+            foreach (var itemKind in new[] { "Content", "None" })
+            {
+                if (!items.TryGetProperty(itemKind, out var evaluatedItems))
+                    continue;
+                foreach (var item in evaluatedItems.EnumerateArray())
+                {
+                    var identity = item.TryGetProperty("Identity", out var value)
+                        ? value.GetString()
+                        : null;
+                    if (identity is null
+                        || !identity.StartsWith("vite-project", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (item.TryGetProperty("CopyToOutputDirectory", out _)
+                        || item.TryGetProperty("CopyToPublishDirectory", out _))
+                        violations.Add(identity);
+                }
+            }
+        }
+
+        Assert.Empty(violations);
     }
 
     [Fact]

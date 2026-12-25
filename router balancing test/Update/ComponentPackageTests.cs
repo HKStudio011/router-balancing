@@ -108,6 +108,32 @@ public sealed class ComponentPackageTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_root, "output", "package")));
     }
 
+    [Theory]
+    [InlineData("vite-project/package.json", "vite-project")]
+    [InlineData("node_modules/example.dll", "node_modules")]
+    [InlineData("onnxruntime.dll", "onnxruntime")]
+    public async Task PublishComponentPackage_ForbiddenDevelopmentArtifact_IsRejected(
+        string relativePath, string expectedErrorFragment)
+    {
+        var app = CreatePayload("app-forbidden", "router-balancing.exe");
+        File.WriteAllText(Path.Combine(app, "RouterBalancing.Updater.exe"), "updater");
+        var forbidden = Path.Combine(app, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(forbidden)!);
+        File.WriteAllText(forbidden, "forbidden");
+        var keeper = CreatePayload("keeper-forbidden", "RouterBalancing.Keeper.exe");
+        var owner = CreatePayload("owner-forbidden", "RouterBalancing.SocketOwner.exe");
+        var bootstrapper = CreatePayload("bootstrapper-forbidden", "router-balancing.exe");
+        var output = Path.Combine(_root, "output-" + relativePath.Replace('/', '_'));
+
+        var result = await RunPowerShell(["-ReleaseId", "1.14.0", "-OutputRoot", output,
+            "-AppSource", app, "-KeeperSource", keeper, "-OwnerSource", owner,
+            "-BootstrapperSource", bootstrapper]);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains(expectedErrorFragment, result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(Path.Combine(output, "package")));
+    }
+
     private string CreatePayload(string name, string executable)
     {
         var path = Path.Combine(_root, name);
@@ -115,6 +141,12 @@ public sealed class ComponentPackageTests : IDisposable
         File.WriteAllText(Path.Combine(path, executable), name);
         File.WriteAllText(Path.Combine(path, executable.Replace(".exe", ".runtimeconfig.json")), "{}");
         File.WriteAllText(Path.Combine(path, "hostfxr.dll"), "hostfxr");
+        if (name.StartsWith("app", StringComparison.OrdinalIgnoreCase))
+        {
+            var sidecar = Path.Combine(path, "runtimes", "win-x64", "native", "opencode-proxy.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(sidecar)!);
+            File.WriteAllText(sidecar, "sidecar");
+        }
         return path;
     }
 

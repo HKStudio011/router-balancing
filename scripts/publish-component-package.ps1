@@ -38,6 +38,51 @@ function Get-ComponentFiles([string]$component) {
     return @($files)
 }
 
+function Assert-PackageHygiene([string]$Root) {
+    $forbiddenDirectories = @("Generations", "LegacyMigration", "LegacyBackup", "vite-project", "node_modules")
+    $requiredFiles = @(
+        "router-balancing.exe",
+        "router-balancing.runtimeconfig.json",
+        "hostfxr.dll",
+        "App/router-balancing.exe",
+        "App/RouterBalancing.Updater.exe",
+        "Keeper/RouterBalancing.Keeper.exe",
+        "Owner/RouterBalancing.SocketOwner.exe",
+        "App/runtimes/win-x64/native/opencode-proxy.exe"
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    foreach ($directory in Get-ChildItem -LiteralPath $Root -Directory -Recurse) {
+        $relative = [System.IO.Path]::GetRelativePath($Root, $directory.FullName).Replace("\", "/")
+        if ($forbiddenDirectories -contains $directory.Name) {
+            $violations.Add("$relative : forbidden development/migration directory")
+        }
+        if ($directory.Name -match "onnxruntime") {
+            $violations.Add("$relative : forbidden OnnxRuntime artifact; trace required before packaging")
+        }
+    }
+
+    foreach ($file in Get-ChildItem -LiteralPath $Root -File -Recurse) {
+        $relative = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace("\", "/")
+        if ($file.Extension -ieq ".zip") {
+            $violations.Add("$relative : nested package is not allowed")
+        }
+        if ($file.Name -match "onnxruntime") {
+            $violations.Add("$relative : forbidden OnnxRuntime artifact; trace required before packaging")
+        }
+    }
+
+    foreach ($relative in $requiredFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) {
+            $violations.Add("$relative : required package entry is missing")
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        throw "Package hygiene violations:`n$($violations -join "`n")"
+    }
+}
+
 try {
     $bootstrapper = [System.IO.Path]::GetFullPath($BootstrapperSource)
     $bootstrapperExe = Join-Path $bootstrapper "router-balancing.exe"
@@ -74,11 +119,7 @@ try {
 }
 '@ | Set-Content -LiteralPath (Join-Path $staging "router-balancing.runtimeconfig.json") -Encoding utf8
 
-    $forbidden = @(Get-ChildItem -LiteralPath $staging -Directory -Recurse | Where-Object {
-        $_.Name -in @("Generations", "LegacyMigration", "LegacyBackup") })
-    if ($forbidden.Count -gt 0 -or @(Get-ChildItem -LiteralPath $staging -File -Filter "*.zip" -Recurse).Count -gt 0) {
-        throw "Nested generation, migration backup, or nested packages are not allowed."
-    }
+    Assert-PackageHygiene $staging
 
     $components = @()
     foreach ($kind in @("App", "Owner", "Keeper")) {

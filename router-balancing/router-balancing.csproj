@@ -53,6 +53,13 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <!-- Frontend source stays in the repository for development, but must not become
+             static web assets or publish payload; Vite writes runtime assets to wwwroot/build. -->
+        <Content Remove="vite-project\**" />
+        <None Remove="vite-project\**" />
+    </ItemGroup>
+
+    <ItemGroup>
         <!-- App Icon -->
         <!-- Color #6366F1 = stop đầu gradient indigo→violet của logo (appicon.svg) -->
         <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#6366F1" />
