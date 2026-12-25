@@ -10,8 +10,8 @@
 
 **Purpose**: Establish repeatable evidence before production changes.
 
-- [ ] T001 Verify branch `004-startup-package-hygiene`, clean baseline cho production code, và ghi baseline test/publish evidence vào SDD ledger trong `.superpowers/sdd/plan/progress.md`.
-- [ ] T002 [P] Xác nhận lại các baseline đã ghi trong `specs/004-startup-package-hygiene/research.md`: ZIP 1.13.6 là 311.952.856 byte, root bootstrap PE subsystem là CUI, App publish chứa `vite-project`, và chưa tìm thấy OnnxRuntime trong publish local.
+- [X] T001 Verify branch `004-startup-package-hygiene`, clean baseline cho production code, và ghi baseline test/publish evidence vào SDD ledger trong `.superpowers/sdd/plan/progress.md`.
+- [X] T002 [P] Xác nhận lại các baseline đã ghi trong `specs/004-startup-package-hygiene/research.md`: ZIP 1.13.6 là 311.952.856 byte, root bootstrap PE subsystem là CUI, App publish chứa `vite-project`, và chưa tìm thấy OnnxRuntime trong publish local.
 
 **Checkpoint**: Baseline có thể tái hiện; chưa sửa production.
 
@@ -23,15 +23,15 @@
 
 ### Tests
 
-- [ ] T003 [US1] Viết RED test trong `router balancing test/Contracts/ProjectTopologyTests.cs` yêu cầu `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj` dùng Windows GUI subsystem (`WinExe`).
-- [ ] T004 [US1] Viết RED test trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho failure path trước App ready: exit code/outcome giữ nguyên và diagnostic không phụ thuộc console.
+- [X] T003 [US1] Viết RED test trong `router balancing test/Contracts/ProjectTopologyTests.cs` yêu cầu `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj` dùng Windows GUI subsystem (`WinExe`).
+- [X] T004 [US1] Viết RED test trong `router balancing test/Update/LegacyMigrationBootstrapTests.cs` cho failure path trước App ready: exit code/outcome giữ nguyên và diagnostic không phụ thuộc console.
 
 ### Implementation
 
-- [ ] T005 [US1] Đổi `OutputType` sang `WinExe` trong `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj`.
-- [ ] T006 [US1] Implement failure channel cần thiết trong `src/RouterBalancing.LegacyMigrationBootstrap/Program.cs` hoặc file liên quan, dùng log file hiện có/`StartupErrorReporter`/MessageBox có kiểm soát; không đổi `--restore` contract.
-- [ ] T007 [US1] Audit `router-balancing/Platforms/Windows/StartupRegistration.cs` và `scripts/router-balancing-launcher.cmd`; stable layout phải ưu tiên root exe, đường được hỗ trợ không được đưa terminal trở lại.
-- [ ] T008 [US1] Chạy focused tests, publish lại bootstrap và kiểm tra PE subsystem = GUI; ghi kết quả vào ledger.
+- [X] T005 [US1] Đổi `OutputType` sang `WinExe` trong `src/RouterBalancing.LegacyMigrationBootstrap/RouterBalancing.LegacyMigrationBootstrap.csproj`.
+- [X] T006 [US1] Implement failure channel cần thiết trong `src/RouterBalancing.LegacyMigrationBootstrap/Program.cs` hoặc file liên quan, dùng log file hiện có/`StartupErrorReporter`/MessageBox có kiểm soát; không đổi `--restore` contract.
+- [X] T007 [US1] Audit `router-balancing/Platforms/Windows/StartupRegistration.cs` và `scripts/router-balancing-launcher.cmd`; stable layout phải ưu tiên root exe, đường được hỗ trợ không được đưa terminal trở lại.
+- [X] T008 [US1] Chạy focused tests, publish lại bootstrap và kiểm tra PE subsystem = GUI; ghi kết quả vào ledger.
 
 **Checkpoint**: US1 độc lập đạt; recovery regression xanh.
 

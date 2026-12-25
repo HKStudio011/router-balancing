@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace router_balancing_test.Contracts;
 
 /// <summary>
@@ -109,6 +111,58 @@ public sealed class ProjectTopologyTests
         Assert.Contains(relativeProject, File.ReadAllText(Path.Combine(repoRoot, "router-balancing.slnx")));
         Assert.Contains("RouterBalancing.LegacyMigrationBootstrap.csproj", File.ReadAllText(
             Path.Combine(repoRoot, "router balancing test", "router balancing test.csproj")));
+    }
+
+    [Fact]
+    public void LegacyMigrationBootstrap_PublishesGuiSubsystem()
+    {
+        var repoRoot = FindRepoRoot();
+        var project = Path.Combine(repoRoot, "src", "RouterBalancing.LegacyMigrationBootstrap",
+            "RouterBalancing.LegacyMigrationBootstrap.csproj");
+        var output = Directory.CreateTempSubdirectory("rb-bootstrap-subsystem-");
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = "dotnet",
+                WorkingDirectory = repoRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.ArgumentList.Add("publish");
+            start.ArgumentList.Add(project);
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add("Release");
+            start.ArgumentList.Add("-r");
+            start.ArgumentList.Add("win-x64");
+            start.ArgumentList.Add("--self-contained");
+            start.ArgumentList.Add("-o");
+            start.ArgumentList.Add(output.FullName);
+
+            using var process = Process.Start(start)
+                ?? throw new InvalidOperationException("Cannot start dotnet publish.");
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+
+            var executable = Path.Combine(output.FullName, "router-balancing.exe");
+            Assert.True(File.Exists(executable), "Published root entry point is missing.");
+            Assert.Equal(2, ReadPeSubsystem(executable));
+        }
+        finally
+        {
+            output.Delete(recursive: true);
+        }
+    }
+
+    private static int ReadPeSubsystem(string executable)
+    {
+        using var stream = File.OpenRead(executable);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 0x3C;
+        var peOffset = reader.ReadInt32();
+        stream.Position = peOffset + 24 + 68;
+        return reader.ReadUInt16();
     }
 
     private static string FindRepoRoot()
