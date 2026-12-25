@@ -40,6 +40,20 @@ public sealed class ReleaseWorkflowTests
     }
 
     [Fact]
+    public void ReleaseWorkflow_ReportsPackageSizeAgainstBaseline()
+    {
+        var workflow = File.ReadAllText(Path.Combine(FindRepoRoot(), ".github", "workflows", "release.yml"));
+        var package = workflow.IndexOf("- name: Package zip", StringComparison.Ordinal);
+        var report = workflow.IndexOf("- name: Report package size", StringComparison.Ordinal);
+
+        Assert.True(package >= 0);
+        Assert.True(report >= 0, "Release workflow must report package size evidence.");
+        Assert.True(report > package, "Size report must run after the ZIP exists.");
+        Assert.Contains("311952856", workflow);
+        Assert.Contains("GITHUB_STEP_SUMMARY", workflow);
+    }
+
+    [Fact]
     public void ReleasePackage_PinsPatchedValidationDependency()
     {
         var project = File.ReadAllText(Path.Combine(FindRepoRoot(), "router-balancing", "router-balancing.csproj"));

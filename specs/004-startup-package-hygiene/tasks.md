@@ -62,15 +62,15 @@
 
 - [X] T012 [US3] Viết RED test trong `router balancing test/Contracts/ProjectTopologyTests.cs` hoặc file test publish mới yêu cầu App project loại `vite-project/**` khỏi default/static web asset items.
 - [X] T013 [US3] Viết RED tests trong `router balancing test/Update/ComponentPackageTests.cs` cho forbidden `vite-project/**`, `node_modules/**`, `*onnxruntime*`, nested package và required entry thiếu.
-- [ ] T014 [US3] Viết RED test trong `router balancing test/Update/ReleaseWorkflowTests.cs` yêu cầu workflow gọi guard trước manifest/sign/ZIP và ghi size evidence.
+- [X] T014 [US3] Viết RED test trong `router balancing test/Update/ReleaseWorkflowTests.cs` yêu cầu workflow gọi guard trước manifest/sign/ZIP và ghi size evidence.
 
 ### Implementation
 
 - [X] T015 [US3] Sửa `router-balancing/router-balancing.csproj` để loại `vite-project/**` khỏi publish output theo cơ chế SDK đã reproduce; không move frontend.
 - [X] T016 [US3] Chạy frontend build hiện có tại `router-balancing/vite-project` và kiểm tra `router-balancing/wwwroot/build` không đổi ngoài ý muốn.
 - [X] T017 [US3] Implement forbidden/required rule set trong `scripts/publish-component-package.ps1` theo `specs/004-startup-package-hygiene/contracts/package-hygiene.md`; gọi cùng rule từ `scripts/publish-legacy-bridge.ps1` nếu legacy bridge còn được workflow dùng.
-- [ ] T018 [US3] Thêm size evidence/report vào `scripts/publish-component-package.ps1` và `.github/workflows/release.yml`: bytes, file count, manifest entries, component sizes, so sánh baseline 1.13.6.
-- [ ] T019 [US3] Truy vết 3 DLL OnnxRuntime từ artifact/build thật; cập nhật `specs/004-startup-package-hygiene/research.md` với tên file/version/hash/nguồn hoặc ghi rõ chưa tái hiện. Chỉ thêm exclusion khi có bằng chứng.
+- [X] T018 [US3] Thêm size evidence/report vào `scripts/publish-component-package.ps1` và `.github/workflows/release.yml`: bytes, file count, manifest entries, component sizes, so sánh baseline 1.13.6.
+- [X] T019 [US3] Truy vết 3 DLL OnnxRuntime từ artifact/build thật; cập nhật `specs/004-startup-package-hygiene/research.md` với tên file/version/hash/nguồn hoặc ghi rõ chưa tái hiện. Chỉ thêm exclusion khi có bằng chứng.
 - [ ] T020 [US3] Nếu size giảm dưới mục tiêu 15% vì runtime bắt buộc, dừng và trình decision có số đo; không tự hạ gate.
 
 **Checkpoint**: US3 đạt; package sạch pass, artifact bị cấm fail, size được đo.

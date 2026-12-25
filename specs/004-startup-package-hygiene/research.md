@@ -88,8 +88,10 @@ Ghi chú: đây là dung lượng giải nén từng component, không phải du
 
 - Quét publish local của App/Keeper/Owner/Bootstrap không tìm thấy file hoặc package reference nào khớp `onnx`.
 - `dotnet list package --include-transitive` của App và Bootstrap cũng không liệt kê OnnxRuntime.
-- Người dùng xác nhận build có **3 DLL OnnxRuntime**; thực tế này chưa tái hiện trên publish local, nên artifact quan sát được có thể đến từ bản build cũ, workflow/workload khác, thư mục build khác hoặc residue từ package trước.
-- Kết luận: không được loại bỏ OnnxRuntime chỉ dựa trên local scan; phải tìm đúng 3 DLL trong artifact người dùng thấy, trace nguồn sinh ra chúng và chỉ loại khi chứng minh không dùng.
+- Quét toàn cây `D:\Code\router-balancing` kể cả bin/obj ignored cũng không tìm thấy file OnnxRuntime.
+- Người dùng xác nhận build có **3 DLL OnnxRuntime**; tên ba file này (`Microsoft.ML.OnnxRuntime.dll`, `onnxruntime.dll`, `onnxruntime_providers_shared.dll`) được tìm thấy trong build của các project khác dưới `D:\Code` (ví dụ ReTran Project, color-jam, T3AI Project, AIK Project), không phải trong router-balancing.
+- NuGet cache máy có ba package `microsoft.ml.onnxruntime`, `microsoft.ml.onnxruntime.directml`, `microsoft.ml.onnxruntime.managed`, chứng tỏ chúng được restore bởi một project nào đó trên máy, nhưng chưa phải bằng chứng của router-balancing.
+- Kết luận: chưa tái hiện được 3 DLL trong build router-balancing; cần đường dẫn artifact cụ thể để chốt nguồn. Guard `*onnxruntime*` đã được thêm để release fail nếu artifact đó xuất hiện lại, nhưng không được xoá dependency chỉ dựa trên local scan.
 
 **Alternatives considered**:
 
@@ -122,6 +124,7 @@ Ghi chú: đây là dung lượng giải nén từng component, không phải du
 - Ba component self-contained lặp runtime; đây là chi phí lớn nhưng không tự động là file thừa.
 - Trim/gộp runtime có rủi ro cao hơn lợi ích và không nên làm chung với startup/icon cleanup.
 - Mục tiêu 15% đủ cụ thể để buộc audit, nhưng vẫn giữ cửa quyết định dựa bằng chứng.
+- Số đo local từ payload hiện tại: ZIP 293.090.588 byte, giảm 18.862.268 byte (-6,05%) so với baseline 311.952.856 byte; chưa đạt mục tiêu khởi đầu 15%.
 
 **Alternatives considered**:
 
