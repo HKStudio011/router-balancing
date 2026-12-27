@@ -73,7 +73,7 @@ namespace router_balancing
             builder.Services.AddSingleton<ITraceFeed, TraceFeed>();
             // ApiMonitorStore singleton cùng pattern: ProxyHost.StartAsync re-register cùng
             // instance vào container proxy — panel và hooks ghi/đọc 1 store
-            builder.Services.AddSingleton<IApiMonitorStore, ApiMonitorStore>();
+            builder.Services.AddSingleton(sp => (IApiMonitorStore)sp.GetRequiredService<ApiMonitorStore>());
             // DatasetSink singleton: ProxyRequestHandler (proxy container) Capture sau tee 2xx,
             // UI Settings đọc Stats/Changed — cùng pattern IApiMonitorStore; App ctor dispose
             // khi process thoát để flush dòng cuối (spec dataset §7.6).

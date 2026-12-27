@@ -441,6 +441,26 @@ public sealed class ProxyRequestHandler(
                 // (chỉ đọc 64KB đầu, marker 1 lần — store không cắt lại, fail-open)
                 monitor.RecordError(requestId, (int)response.StatusCode,
                     ApiMonitorStore.DecodeCapped(monitoredErrorBody));
+                try
+                {
+                    var diagnostic = NvidiaRequestDiagnostics.Describe(provider, model.ModelId,
+                        body, requestBody, (int)response.StatusCode, monitoredErrorBody, response);
+                    if (diagnostic is not null)
+                        log.Write(new LogEntry
+                        {
+                            Severity = LogSeverity.Warning,
+                            Category = LogCategory.Request,
+                            Message = $"NVIDIA từ chối request {requestId}: HTTP {(int)response.StatusCode}.",
+                            Details = diagnostic,
+                            RequestId = requestId,
+                            ClientKeyId = ClientKeyItems.IdOf(ctx),
+                            DurationMs = (int)stopwatch.ElapsedMilliseconds,
+                        });
+                }
+                catch
+                {
+                    // intentionally swallow — Log/DB có thể đã lỗi; diagnostic không phá response/retry.
+                }
                 var contentType = errorBodyExceeded
                     ? "application/json"
                     : response.Content.Headers.ContentType?.ToString();

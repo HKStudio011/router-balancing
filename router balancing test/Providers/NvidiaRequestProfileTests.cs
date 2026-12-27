@@ -161,6 +161,32 @@ public class NvidiaRequestProfileTests
     }
 
     [Fact]
+    public void StripToolMessageFields_NormalizesToolMessageWithoutChangingOtherFields()
+    {
+        var body = JsonNode.Parse("""{"messages":[{"role":"tool","tool_call_id":"c","name":"f","tool_name":"g","content":"keep"},{"role":"user","name":"keep"}],"reasoning_effort":"max"}""")!;
+        var normalized = NvidiaRequestProfile.StripToolMessageFields(body)!;
+        var tool = normalized["messages"]!.AsArray()[0]!.AsObject();
+        Assert.False(tool.ContainsKey("name"));
+        Assert.False(tool.ContainsKey("tool_name"));
+        Assert.Equal("keep", tool["content"]!.GetValue<string>());
+        Assert.Equal("keep", normalized["messages"]!.AsArray()[1]!["name"]!.GetValue<string>());
+        Assert.Equal("max", normalized["reasoning_effort"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Apply_NvidiaChat_RemovesToolNames()
+    {
+        using var request = new HttpRequestMessage();
+        using var content = JsonBody("""{"messages":[{"role":"tool","tool_call_id":"c","name":"f","content":"keep"}]}""");
+        NvidiaRequestProfile.Apply(request, content);
+        Assert.NotNull(request.Content);
+        Assert.NotSame(content, request.Content);
+        Assert.Equal("""{"messages":[{"role":"tool","tool_call_id":"c","content":"keep"}]}""", await request.Content!.ReadAsStringAsync());
+        var tool = JsonNode.Parse(await request.Content!.ReadAsStringAsync())!["messages"]!.AsArray()[0]!.AsObject();
+        Assert.False(tool.ContainsKey("name"));
+    }
+
+    [Fact]
     public async Task Create_NvidiaChat_StripChangedBody_ContentLengthMatchesNewBytes()
     {
         // Content-Length copy từ body CŨ trong khi bytes đã bị strip ngắn hơn →

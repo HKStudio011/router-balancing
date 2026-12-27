@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using RouterBalancing.Core.Dataset;
 using RouterBalancing.Core.Domain;
@@ -9,6 +10,7 @@ using RouterBalancing.Core.Logging;
 using RouterBalancing.Core.Proxies;
 using RouterBalancing.Core.Security;
 using RouterBalancing.Core.Server;
+using RouterBalancing.Core.Storage;
 using RouterBalancing.Core.Settings;
 using RouterBalancing.Core.Tools;
 
@@ -88,6 +90,7 @@ public class ProxyRequestHandlerTests
     private sealed class StubUpstream(Func<HttpResponseMessage> factory) : IUpstreamClient
     {
         public string? LastApiKey { get; private set; }
+        public byte[]? LastBody { get; private set; }
 
         // Token mà handler truyền cho PostAsync — test xác minh cancel-before-error
         // (upstream bị hủy TRƯỚC khi outcome/exception tới endpoint ghi lỗi cho client)
@@ -97,6 +100,7 @@ public class ProxyRequestHandlerTests
             Provider provider, string apiKey, string path, byte[] body, string idempotencyKey, CancellationToken ct)
         {
             LastApiKey = apiKey;
+            LastBody = body;
             LastCt = ct;
             return Task.FromResult(factory());
         }
@@ -143,6 +147,7 @@ public class ProxyRequestHandlerTests
         public List<string> Errors { get; } = [];
         public List<string> Debugs { get; } = [];
         public List<LogEntry> Entries { get; } = [];
+        public bool ThrowOnDiagnosticWrite { get; set; }
         public List<(string? RequestId, long? ClientKeyId, int Prompt, int Completion)> Usages { get; } = [];
 
         public event Action<LogEntry>? LogAdded { add { } remove { } }
@@ -151,6 +156,8 @@ public class ProxyRequestHandlerTests
         // để assert Infos/Warns/Errors cũ vẫn đúng; wrapper Info/Warn/Error gọi Write như LogService thật
         public void Write(LogEntry entry)
         {
+            if (ThrowOnDiagnosticWrite && entry.Details?.Contains("\"status\":422") == true)
+                throw new InvalidOperationException("Log unavailable");
             Entries.Add(entry);
             switch (entry.Severity)
             {
@@ -174,9 +181,9 @@ public class ProxyRequestHandlerTests
 
     private ProxyRequestHandler Create(IUpstreamClient upstream, CapturingLog? log = null,
         IRequestUsageSink? sink = null, ApiMonitorStore? monitor = null,
-        StubSettings? settings = null, IDatasetSink? dataset = null)
+        StubSettings? settings = null, IDatasetSink? dataset = null, ILogService? logger = null)
     {
-        var effectiveLog = log ?? new CapturingLog();
+        var effectiveLog = logger ?? (ILogService?)log ?? new CapturingLog();
         var effectiveSettings = settings ?? new StubSettings();
         // Store/feed thật tham gia DI — hook monitor không được đổi hành vi outcome/log đang test;
         // DatasetSink thật nhưng export tắt theo mặc định của StubSettings → không IO, không ghi file
@@ -669,6 +676,198 @@ public class ProxyRequestHandlerTests
         Assert.Equal(AccountIdOf(provider), usageRecord.AccountId);
         Assert.Equal((11, 7), (usageRecord.Prompt, usageRecord.Completion));
         Assert.Single(log.Infos);                                  // LogForwarded vẫn đúng 1 Info
+    }
+
+    [Theory]
+    [InlineData(422, "input rejected by content safety screening")]
+    [InlineData(503, "content safety screening is temporarily unavailable")]
+    public async Task ForwardAsync_WhenNvidiaRejects_LogsDiagnosticWithoutChangingResponse(int status, string message)
+    {
+        var log = new CapturingLog();
+        var errorJson = $$"""
+            {"type":"https://example.test/rejection","title":"Rejected","status":{{status}},
+             "detail":"{{message}}","instance":"/v1/chat/completions","requestId":"11111111-2222-3333-4444-555555555555"}
+            """;
+        var response = Upstream(status, errorJson);
+        response.Headers.TryAddWithoutValidation("x-request-id", "gateway-request-123");
+        var upstream = new StubUpstream(() => response);
+        var sut = Create(upstream, log);
+        var provider = SeedProvider();
+        ModelOf(provider).ModelId = "qwen/qwen4-35b-a3b";
+        provider.BaseUrl = "https://integrate.api.nvidia.com/v1";
+        var ctx = Ctx("""{"model":"qwen4","messages":[{"role":"user","content":"SECRET_PRIVATE_PROMPT"}],"reasoning_effort":"ultra"}""");
+        ctx.Items[ClientKeyItems.RequestId] = "diag-nvidia";
+        ctx.Items[ClientKeyItems.Id] = 42L;
+
+        var outcome = await sut.ForwardAsync(ctx, provider, ModelOf(provider),
+            Body("""{"model":"qwen4","messages":[{"role":"user","content":"SECRET_PRIVATE_PROMPT"}],"reasoning_effort":"ultra"}"""),
+            AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        var expectedBody = errorJson;
+        switch (outcome)
+        {
+            case DispatchOutcome.Passthrough passthrough when status == 422:
+                Assert.Equal(status, passthrough.Status);
+                Assert.Equal(expectedBody, Encoding.UTF8.GetString(passthrough.Body));
+                break;
+            case DispatchOutcome.Retryable retryable when status == 503:
+                Assert.Equal(status, retryable.Status);
+                Assert.Equal(expectedBody, Encoding.UTF8.GetString(retryable.Body));
+                break;
+            default: Assert.Fail("Unexpected outcome: " + outcome); break;
+        }
+        var diagnostic = Assert.Single(log.Entries, e => e.Category == LogCategory.Request && e.Severity == LogSeverity.Warning);
+        Assert.Equal("diag-nvidia", diagnostic.RequestId);
+        Assert.Equal(42L, diagnostic.ClientKeyId);
+        Assert.DoesNotContain("SECRET_PRIVATE_PROMPT", diagnostic.Details);
+        using var details = System.Text.Json.JsonDocument.Parse(diagnostic.Details!);
+        var root = details.RootElement;
+        Assert.Equal(status, root.GetProperty("status").GetInt32());
+        Assert.Equal(message, root.GetProperty("error").GetProperty("detail").GetString());
+        Assert.Equal("11111111-2222-3333-4444-555555555555", root.GetProperty("error").GetProperty("requestId").GetString());
+        Assert.Equal("gateway-request-123", root.GetProperty("requestHeaders").GetProperty("x-request-id").GetString());
+        Assert.Equal("qwen/qwen4-35b-a3b", root.GetProperty("model").GetProperty("modelId").GetString());
+    }
+
+    [Fact]
+    public async Task ForwardAsync_WhenNvidiaRequestChanges_LogsShapeWithoutPromptOrEffortChange()
+    {
+        var log = new CapturingLog();
+        var upstream = new StubUpstream(() => Upstream(422, "input rejected by content safety screening"));
+        var sut = Create(upstream, log);
+        var provider = SeedProvider();
+        ModelOf(provider).ModelId = "qwen/qwen4-35b-a3b";
+        provider.BaseUrl = "https://integrate.api.nvidia.com/v1";
+        const string client = """
+            {"model":"qwen4","messages":[
+              {"role":"system","content":"SECRET_SYSTEM"},
+              {"role":"user","content":[{"type":"text","text":"SECRET_IMAGE_PROMPT"},{"type":"image_url","image_url":{"url":"data:image/png;base64,SECRET_IMAGE"}}]},
+              {"role":"assistant","content":"SECRET_REASONING","reasoning_content":"SECRET_REASONING"},
+              {"role":"tool","tool_call_id":"call1","name":"SECRET_TOOL","content":"SECRET_RESULT"}],
+             "tools":[{"type":"function","function":{"name":"SECRET_TOOL_NAME","parameters":{}}}],
+             "reasoning_effort":"ultra","chat_template_kwargs":{"enable_thinking":true}}
+            """;
+        var ctx = Ctx(client);
+        ctx.Items[ClientKeyItems.RequestId] = "diag-shape";
+
+        await sut.ForwardAsync(ctx, provider, ModelOf(provider), Body(client), AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        var diagnostic = Assert.Single(log.Entries, e => e.Category == LogCategory.Request && e.Severity == LogSeverity.Warning);
+        using var details = System.Text.Json.JsonDocument.Parse(diagnostic.Details!);
+        var root = details.RootElement;
+        var shape = root.GetProperty("request");
+        Assert.True(shape.TryGetProperty("changedFields", out _), diagnostic.Details);
+        Assert.Equal("qwen/qwen4-35b-a3b", root.GetProperty("model").GetProperty("modelId").GetString());
+        var clientMessages = shape.GetProperty("client").GetProperty("messageSummary");
+        var upstreamMessages = shape.GetProperty("upstream").GetProperty("messageSummary");
+        Assert.Equal(1, clientMessages.GetProperty("imageParts").GetInt32());
+        Assert.Equal(1, clientMessages.GetProperty("toolMessages").GetInt32());
+        Assert.Equal(1, clientMessages.GetProperty("toolMessagesWithExtraFields").GetInt32());
+        Assert.Equal(0, upstreamMessages.GetProperty("toolMessagesWithExtraFields").GetInt32());
+        Assert.Equal("ultra", shape.GetProperty("client").GetProperty("reasoningEffort").GetString());
+        Assert.Equal("ultra", shape.GetProperty("upstream").GetProperty("reasoningEffort").GetString());
+        Assert.Equal("qwen4", shape.GetProperty("client").GetProperty("model").GetString());
+        Assert.Equal("qwen/qwen4-35b-a3b", shape.GetProperty("upstream").GetProperty("model").GetString());
+        Assert.Equal(new[] { "model", "stream", "stream_options" },
+            shape.GetProperty("changedFields").EnumerateArray().Select(x => x.GetString()).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("SECRET_", diagnostic.Details!);
+        Assert.True(root.GetProperty("request").GetRawText().Length < 2000);
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"message":"Invalid request","code":"invalid_value","param":"messages.0.content"}}""", "invalid_value", "messages.0.content")]
+    [InlineData("{broken", null, null)]
+    [InlineData("""{"error":{"detail":"SECRET_ECHOED_PROMPT"}}""", null, null)]
+    [InlineData("""{"error":{"code":"SECRET_ECHOED_PROMPT","param":"messages.0.SECRET_ECHOED_PROMPT","requestId":"SECRET_ECHOED_PROMPT"}}""", null, null, true)]
+    public async Task ForwardAsync_WhenNvidiaErrorHasUnknownShape_KeepsSafeMetadata(string error, string? code, string? param, bool redacted = false)
+    {
+        var log = new CapturingLog();
+        var sut = Create(new StubUpstream(() => Upstream(400, error)), log);
+        var provider = SeedProvider();
+        provider.BaseUrl = "https://integrate.api.nvidia.com";
+        var ctx = Ctx("{invalid client body");
+        ctx.Items[ClientKeyItems.RequestId] = "diag-invalid";
+
+        var outcome = await sut.ForwardAsync(ctx, provider, ModelOf(provider), Body("{invalid client body"), AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        var passthrough = Assert.IsType<DispatchOutcome.Passthrough>(outcome);
+        Assert.Equal(400, passthrough.Status);
+        Assert.Equal(error, Encoding.UTF8.GetString(passthrough.Body));
+        var diagnostic = Assert.Single(log.Entries, e => e.Category == LogCategory.Request && e.Severity == LogSeverity.Warning);
+        using var details = System.Text.Json.JsonDocument.Parse(diagnostic.Details!);
+        var loggedError = details.RootElement.GetProperty("error");
+        Assert.Equal(code is null ? (redacted ? System.Text.Json.JsonValueKind.String : System.Text.Json.JsonValueKind.Undefined) : System.Text.Json.JsonValueKind.String,
+            loggedError.TryGetProperty("code", out var codeValue) ? codeValue.ValueKind : System.Text.Json.JsonValueKind.Undefined);
+        if (code is not null) Assert.Equal(code, loggedError.GetProperty("code").GetString());
+        Assert.Equal(param is null ? (redacted ? System.Text.Json.JsonValueKind.String : System.Text.Json.JsonValueKind.Undefined) : System.Text.Json.JsonValueKind.String,
+            loggedError.TryGetProperty("param", out var paramValue) ? paramValue.ValueKind : System.Text.Json.JsonValueKind.Undefined);
+        if (param is not null) Assert.Equal(param, loggedError.GetProperty("param").GetString());
+        Assert.DoesNotContain("SECRET_ECHOED_PROMPT", diagnostic.Details!);
+        Assert.True(details.RootElement.TryGetProperty("request", out var request) && request.ValueKind == System.Text.Json.JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task ForwardAsync_WhenNvidiaLogsDiagnostic_RealLogKeepsShapeAndFinalToolFields()
+    {
+        using var database = new TestDb();
+        DbInitializer.Initialize(database.CreateFactory());
+        var factory = database.CreateFactory();
+        using var log = new LogService(factory);
+        var sut = Create(new StubUpstream(() => Upstream(422, "input rejected by content safety screening")), logger: log);
+        var provider = SeedProvider();
+        provider.BaseUrl = "https://integrate.api.nvidia.com";
+        var client = """{"model":"gpt-4o-mini","messages":[{"role":"tool","tool_call_id":"call1","name":"lookup","content":"18 degrees"}]}""";
+
+        await sut.ForwardAsync(Ctx(), provider, ModelOf(provider), Body(client), AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        var persisted = Assert.Single(log.Query(new LogQuery(Category: LogCategory.Request)),
+            entry => entry.Severity == LogSeverity.Warning && entry.Details!.Contains("\"status\":422"));
+        using var json = System.Text.Json.JsonDocument.Parse(persisted.Details!);
+        var shape = json.RootElement.GetProperty("request");
+        Assert.Equal(1, shape.GetProperty("client").GetProperty("messageSummary").GetProperty("toolMessages").GetInt32());
+        Assert.Equal(1, shape.GetProperty("client").GetProperty("messageSummary").GetProperty("toolMessagesWithExtraFields").GetInt32());
+        Assert.Equal(0, shape.GetProperty("upstream").GetProperty("messageSummary").GetProperty("toolMessagesWithExtraFields").GetInt32());
+        Assert.DoesNotContain("[redacted]", persisted.Details!);
+    }
+
+    [Fact]
+    public async Task ForwardAsync_WhenDiagnosticLoggingFails_PreservesUpstreamFailure()
+    {
+        var log = new CapturingLog { ThrowOnDiagnosticWrite = true };
+        var sut = Create(new StubUpstream(() => Upstream(422, "input rejected by content safety screening")), log);
+        var provider = SeedProvider();
+        provider.BaseUrl = "https://integrate.api.nvidia.com";
+
+        var outcome = await sut.ForwardAsync(Ctx(), provider, ModelOf(provider), Body(ValidJson), AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        var passthrough = Assert.IsType<DispatchOutcome.Passthrough>(outcome);
+        Assert.Equal(422, passthrough.Status);
+        Assert.Equal("input rejected by content safety screening", Encoding.UTF8.GetString(passthrough.Body));
+    }
+
+    [Fact]
+    public async Task ForwardAsync_WhenNvidiaSuccess_DoesNotLogRequestDiagnostics()
+    {
+        var log = new CapturingLog();
+        var sut = Create(new StubUpstream(() => Upstream(200, "{}")), log);
+        var provider = SeedProvider();
+        ModelOf(provider).ModelId = "qwen/qwen4-35b-a3b";
+        provider.BaseUrl = "https://integrate.api.nvidia.com/v1";
+
+        await sut.ForwardAsync(Ctx(), provider, ModelOf(provider), Body(ValidJson), AccountIdOf(provider), ProxyProtocols.Chat, default);
+
+        Assert.DoesNotContain(log.Entries, e => e.Category == LogCategory.Request && e.Severity == LogSeverity.Warning);
+    }
+
+    [Fact]
+    public async Task ForwardAsync_WhenOtherProviderFails_DoesNotLogNvidiaDiagnostics()
+    {
+        var log = new CapturingLog();
+        var sut = Create(new StubUpstream(() => Upstream(422, "other upstream")), log);
+
+        await sut.ForwardAsync(Ctx(), SeedProvider(), ModelOf(SeedProvider()), Body(ValidJson), AccountIdOf(SeedProvider()), ProxyProtocols.Chat, default);
+
+        Assert.DoesNotContain(log.Entries, e => e.Category == LogCategory.Request && e.Severity == LogSeverity.Warning);
     }
 
     [Fact]

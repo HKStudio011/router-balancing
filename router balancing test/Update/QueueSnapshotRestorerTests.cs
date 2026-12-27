@@ -241,6 +241,7 @@ public class QueueSnapshotRestorerTests : IDisposable
         public List<(string RequestId, string Model, byte[] PromptBody)> Started { get; } = [];
 
         public event Action Changed { add { } remove { } }
+        public event Action<ApiCallRecord>? RecordChanged { add { } remove { } }
 
         public long TodayTokens => 0;
 

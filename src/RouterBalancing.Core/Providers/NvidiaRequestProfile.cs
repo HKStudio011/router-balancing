@@ -73,13 +73,40 @@ public static class NvidiaRequestProfile
                 || !string.Equals(roleName, "tool", StringComparison.Ordinal))
                 continue;
 
-            // name/tool_name hợp lệ với user/system nhưng NIM chối trên tool message
             if (message.Remove("name")) changed = true;
             if (message.Remove("tool_name")) changed = true;
         }
 
         if (!changed) return;
-
         ContentReplacer.Replace(request, content, obj.ToJsonString());
+    }
+
+    /// <summary>Dùng chung bước normalization để request gửi đi và metadata chẩn đoán khớp nhau.</summary>
+    internal static JsonNode? StripToolMessageFields(JsonNode? node) =>
+        TryStripToolMessageFields(node, out var result) ? result : node;
+
+    private static bool TryStripToolMessageFields(JsonNode? node, out JsonNode result)
+    {
+        result = node!;
+        if (node is not JsonObject obj || obj["messages"] is not JsonArray messages) return false;
+
+        var changed = false;
+        foreach (var item in messages)
+        {
+            if (item is not JsonObject message) continue;
+            if (message["role"] is not JsonValue role
+                || !role.TryGetValue<string>(out var roleName)
+                || !string.Equals(roleName, "tool", StringComparison.Ordinal))
+                continue;
+
+            // name/tool_name hợp lệ với user/system nhưng NIM chối trên tool message
+            if (message.Remove("name")) changed = true;
+            if (message.Remove("tool_name")) changed = true;
+        }
+
+        if (!changed) return false;
+
+        result = obj;
+        return true;
     }
 }

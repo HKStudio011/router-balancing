@@ -18,11 +18,14 @@ public sealed class OwnerEventRelay : IDisposable
     private Task? _loop;
 
     /// <summary>Tạo relay cho UI stores dùng chung với engine.</summary>
-    public OwnerEventRelay(IOwnerControlClient owner, ITraceFeed trace, ILogService log)
+    private readonly ApiMonitorStore? _monitor;
+
+    public OwnerEventRelay(IOwnerControlClient owner, ITraceFeed trace, ILogService log, ApiMonitorStore? monitor = null)
     {
         _owner = owner;
         _trace = trace;
         _log = log;
+        _monitor = monitor;
     }
 
     /// <summary>Bắt đầu polling event journal theo generation cursor.</summary>
@@ -40,7 +43,7 @@ public sealed class OwnerEventRelay : IDisposable
                 {
                     // Owner cũ chưa có membership: tương thích bằng full snapshot + local
                     // cursor filter, không bao giờ nâng global watermark làm mất event mới.
-                    events.AddRange(await _owner.WatchEventsAsync(0, ["trace", "log"], generationId: null, _cts.Token));
+                    events.AddRange(await _owner.WatchEventsAsync(0, ["trace", "log", "monitor"], generationId: null, _cts.Token));
                 }
                 else
                 {
@@ -48,11 +51,12 @@ public sealed class OwnerEventRelay : IDisposable
                     {
                         var afterEventId = _cursors.GetValueOrDefault(generationId);
                         events.AddRange(await _owner.WatchEventsAsync(
-                            afterEventId, ["trace", "log"], generationId, _cts.Token));
+                            afterEventId, ["trace", "log", "monitor"], generationId, _cts.Token));
                     }
                 }
-                foreach (var item in events.OrderBy(e => e.EventId)
-                             .ThenBy(e => e.GenerationId, StringComparer.Ordinal))
+                foreach (var item in events.GroupBy(e => e.GenerationId, StringComparer.Ordinal)
+                             .OrderBy(g => g.Key, StringComparer.Ordinal)
+                             .SelectMany(g => g.OrderBy(e => e.EventId)))
                 {
                     var cursor = _cursors.GetValueOrDefault(item.GenerationId);
                     if (item.EventId <= cursor) continue;
@@ -60,9 +64,12 @@ public sealed class OwnerEventRelay : IDisposable
                     switch (item.Area)
                     {
                         case "trace":
-                        case "monitor":
                             var trace = JsonSerializer.Deserialize<TraceEvent>(item.Payload.ToByteArray());
                             if (trace is not null) _trace.Publish(trace);
+                            break;
+                        case "monitor" when _monitor is not null && item.Area == "monitor":
+                            var snapshot = JsonSerializer.Deserialize<MonitorSnapshot>(item.Payload.ToByteArray());
+                            if (snapshot is not null) _monitor.ImportRemote(snapshot with { GenerationId = item.GenerationId, EventId = item.EventId });
                             break;
                         case "log":
                             var log = JsonSerializer.Deserialize<LogEntry>(item.Payload.ToByteArray());

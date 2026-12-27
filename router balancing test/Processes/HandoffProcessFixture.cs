@@ -73,6 +73,7 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     internal string OldPipe { get; } = Guid.NewGuid().ToString("N");
     internal string NewPipe { get; } = Guid.NewGuid().ToString("N");
     internal Dictionary<string, KeeperEventBus> EventBuses { get; } = [];
+    internal WebApplication KeeperApp { get; private set; } = null!;
     internal HttpClient Client { get; private set; } = null!;
     internal HttpClient StreamClient { get; private set; } = null!;
 
@@ -184,6 +185,8 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         app.MapGrpcService<KeeperRequestService>();
         app.MapGrpcService<KeeperControlService>();
         await app.StartAsync();
+        _ = app.Services.GetRequiredService<KeeperControlService>();
+        KeeperApp = app;
         return app;
     }
 
