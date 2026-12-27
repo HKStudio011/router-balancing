@@ -67,6 +67,9 @@ public interface IApiMonitorStore
     /// </summary>
     event Action Changed;
 
+    /// <summary>Snapshot sau khi một request đã được ghi; producer dùng để đồng bộ UI.</summary>
+    event Action<ApiCallRecord>? RecordChanged;
+
     /// <summary>
     /// Tổng prompt+completion của các response trong ngày hiện tại CỦA MÚI giờ store được inject
     /// (mặc định UTC) — tile "Token hôm nay".

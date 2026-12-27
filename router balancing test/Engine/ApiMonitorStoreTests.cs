@@ -28,6 +28,20 @@ public class ApiMonitorStoreTests
         new(id, stage, model, route, null, status, success, null, at, mode, ClientKeyId: clientKeyId);
 
     [Fact]
+    public void RecordChanges_EmitSnapshotsOutsideLock()
+    {
+        var snapshots = new List<ApiCallRecord>();
+        _store.RecordChanged += snapshots.Add;
+        _store.StartRequest("r1", "m1", Bytes(Prompt));
+        _store.RecordResponse("r1", 10, 20, null, "{}");
+        _store.RecordError("r1", 422, "{}");
+        Assert.Equal(3, snapshots.Count);
+        Assert.Equal("""{"messages":[]}""", snapshots[0].PromptBody);
+        Assert.Equal(20, snapshots[1].CompletionTokens);
+        Assert.Equal("{}", snapshots[2].ErrorBody);
+    }
+
+    [Fact]
     public void StartRequest_ThenRecordResponse_UpsertsSameRecord_KeepsFirstSeenOrder()
     {
         _store.StartRequest("r1", "m1", Bytes(Prompt));

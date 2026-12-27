@@ -128,7 +128,7 @@
         <span class="monitor-stat--error"><i class="monitor-dot @TraceColors.ForState(ApiCallState.Error)"></i><b>@ErrorCount</b> @L["trace.count.error"]</span>
         <span class="monitor-stat--cancelled"><i class="monitor-dot @TraceColors.ForState(ApiCallState.Cancelled)"></i><b>@CancelledCount</b> @L["trace.count.cancelled"]</span>
         <span>⏱ @L["monitor.tiles.avgLatency"] <b>@AvgLatency</b></span>
-        <span>Σ @L["monitor.tiles.tokensToday"] <b>@Store.TodayTokens</b></span>
+        <span>Σ @L["monitor.tiles.tokensToday"] <b title="@Store.TodayTokens">@MonitorFormat.TokenCount(Store.TodayTokens)</b></span>
     </div>
 
     <div class="monitor-row monitor-row--head">
