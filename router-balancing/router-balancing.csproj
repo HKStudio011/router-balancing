@@ -114,4 +114,44 @@
         <ProjectReference Include="..\src\RouterBalancing.SocketOwner\RouterBalancing.SocketOwner.csproj" />
     </ItemGroup>
 
+    <!-- WindowsAppSDK 1.8+ đóng gói Windows AI/OnnxRuntime trong runtime MSIX; app không dùng nên loại trước khi copy/publish. -->
+    <Target Name="ExcludeUnusedWindowsAiCopyLocalAssets"
+            AfterTargets="ResolvePackageAssets"
+            Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+        <ItemGroup>
+            <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)"
+                                   Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                            or '%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+                                  Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                            or '%(NativeCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <ResourceCopyLocalItems Remove="@(ResourceCopyLocalItems)"
+                                    Condition="'%(ResourceCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                              or '%(ResourceCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+                                          Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                                    or '%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+        </ItemGroup>
+    </Target>
+
+    <Target Name="ExcludeUnusedWindowsAiWindowsAppSdkPayload"
+            BeforeTargets="AddMicrosoftWindowsAppSDKPayloadFilesFromMsix;AddMicrosoftWindowsAppSDKPayloadFilesFromComponents"
+            DependsOnTargets="ExtractMicrosoftWindowsAppSDKMsixFiles;GetWindowsAppSDKNativePlatform"
+            Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+        <ItemGroup>
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="$(MicrosoftWindowsAppSDKMsixContent)\**\onnxruntime*.dll"
+                    Condition="'$(MicrosoftWindowsAppSDKPackageDir)' != ''" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="$(MicrosoftWindowsAppSDKMsixContent)\**\Microsoft.Windows.AI.MachineLearning.*"
+                    Condition="'$(MicrosoftWindowsAppSDKPackageDir)' != ''" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-$(NativePlatform)\native\onnxruntime*.dll" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-$(NativePlatform)\native\Microsoft.Windows.AI.MachineLearning.*" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)metadata\Microsoft.Windows.AI.MachineLearning.winmd" />
+        </ItemGroup>
+    </Target>
+
 </Project>
