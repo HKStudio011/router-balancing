@@ -39,7 +39,7 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         IAppSettingsService settings, IProxyPool proxyPool, ClientKeyAuthCache authCache,
         IProviderQuotaGate quotaGate, ITraceFeed trace, ILogService log,
         IHostApplicationLifetime lifetime, GenerationBootstrap? bootstrap = null,
-        IDatasetSink? datasetSink = null)
+        IDatasetSink? datasetSink = null, IApiMonitorStore? monitorEvents = null)
     {
         _queue = queue;
         _lifetime = lifetime;
@@ -55,9 +55,14 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
         _datasetSink = datasetSink;
         _trace.Published += OnTraceEvent;
         _log.LogAdded += OnLogEntry;
+        if (monitorEvents is not null) monitorEvents.RecordChanged += OnMonitorRecord;
         _lifecycle = lifecycle;
         _lifecycle.StartStandby();
     }
+
+    private void OnMonitorRecord(ApiCallRecord record) =>
+        _eventBus.PublishMonitor(Google.Protobuf.ByteString.CopyFrom(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new MonitorSnapshot(string.Empty, 0, DateTimeOffset.UtcNow, record))));
 
     private void OnTraceEvent(TraceEvent item)
     {

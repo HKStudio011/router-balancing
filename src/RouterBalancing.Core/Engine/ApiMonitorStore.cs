@@ -26,6 +26,11 @@ public sealed class ApiMonitorStore : IApiMonitorStore
     private readonly TimeZoneInfo _zone;
 
     private long _todayTokens;
+    private string? _remoteGeneration;
+    private DateTimeOffset _remoteGenerationTime;
+    private readonly Dictionary<string, RemoteGeneration> _remoteGenerations = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string GenerationId, DateOnly Day), long> _remoteDailyTokens = new();
+    private readonly Dictionary<string, DateOnly> _remoteTokenDays = new(StringComparer.Ordinal);
     private DateOnly _today;
 
     /// <summary>Tạo store và đăng ký ngay vào feed để nhận vòng đời request.</summary>
@@ -55,6 +60,7 @@ public sealed class ApiMonitorStore : IApiMonitorStore
 
     /// <inheritdoc />
     public event Action Changed = delegate { };
+    public event Action<ApiCallRecord>? RecordChanged;
 
     /// <inheritdoc />
     public long TodayTokens
@@ -74,7 +80,10 @@ public sealed class ApiMonitorStore : IApiMonitorStore
                     // Fail-open: TimeProvider nổ thì trả counter hiện có, không nổ UI
                     SafeLog(nameof(TodayTokens), ex);
                 }
-                return _todayTokens;
+                return _todayTokens
+                       + (_remoteGeneration is null
+                           ? 0
+                           : _remoteDailyTokens.GetValueOrDefault((_remoteGeneration, _today)));
             }
         }
     }
@@ -133,7 +142,7 @@ public sealed class ApiMonitorStore : IApiMonitorStore
             SafeLog(nameof(StartRequest), ex);
         }
 
-        InvokeChanged();
+        InvokeChanged(Find(requestId));
     }
 
     /// <inheritdoc />
@@ -167,7 +176,74 @@ public sealed class ApiMonitorStore : IApiMonitorStore
             SafeLog(nameof(RecordResponse), ex);
         }
 
-        InvokeChanged();
+        InvokeChanged(Find(requestId));
+    }
+
+    /// <summary>Nhập snapshot một generation; replay đúng event không cộng lại token.</summary>
+    public void ImportRemote(MonitorSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_gate)
+        {
+            var generation = _remoteGenerations.TryGetValue(snapshot.GenerationId, out var state)
+                ? state : AddRemoteGeneration(snapshot.GenerationId);
+            if (snapshot.EventId <= generation.LastEventId) return;
+            generation.LastEventId = snapshot.EventId;
+            RollToday();
+            // Relay giao từng generation theo thứ tự event; generation nhận sau cùng là generation đang xem.
+            if (_remoteGeneration is null || snapshot.OccurredAt > _remoteGenerationTime)
+            {
+                if (_remoteGeneration != snapshot.GenerationId)
+                {
+                    _calls.Clear();
+                    _remoteTokenDays.Clear();
+                }
+                _remoteGeneration = snapshot.GenerationId;
+                _remoteGenerationTime = snapshot.OccurredAt;
+            }
+            else if (!string.Equals(_remoteGeneration, snapshot.GenerationId, StringComparison.Ordinal)) return;
+            var incoming = snapshot.Record;
+            var index = GetOrCreate(incoming.RequestId, incoming.Model, incoming.StartedAt);
+            var current = _calls[index];
+            var day = LocalDate(snapshot.OccurredAt);
+            var tokens = (long)(incoming.PromptTokens ?? 0) + (incoming.CompletionTokens ?? 0);
+            var currentTokens = (long)(current.PromptTokens ?? 0) + (current.CompletionTokens ?? 0);
+            if (_remoteTokenDays.TryGetValue(incoming.RequestId, out var previousDay))
+                AddRemoteTokens(snapshot.GenerationId, previousDay, -currentTokens);
+            AddRemoteTokens(snapshot.GenerationId, day, tokens);
+            if (tokens == 0) _remoteTokenDays.Remove(incoming.RequestId);
+            else _remoteTokenDays[incoming.RequestId] = day;
+            _calls[index] = current with
+            {
+                PromptTokens = incoming.PromptTokens,
+                CompletionTokens = incoming.CompletionTokens,
+                FirstTokenAt = incoming.FirstTokenAt,
+                PromptBody = incoming.PromptBody,
+                ResponseBody = incoming.ResponseBody,
+                ErrorBody = incoming.ErrorBody,
+            };
+        }
+        InvokeChanged(Find(snapshot.Record.RequestId));
+    }
+
+    private void AddRemoteTokens(string generationId, DateOnly day, long delta)
+    {
+        if (delta == 0) return;
+        var key = (generationId, day);
+        _remoteDailyTokens[key] = _remoteDailyTokens.GetValueOrDefault(key) + delta;
+    }
+
+    private RemoteGeneration AddRemoteGeneration(string generationId)
+    {
+        while (_remoteGenerations.Count >= 50) _remoteGenerations.Remove(_remoteGenerations.Keys.First());
+        var state = new RemoteGeneration();
+        _remoteGenerations.Add(generationId, state);
+        return state;
+    }
+
+    private sealed class RemoteGeneration
+    {
+        public ulong LastEventId { get; set; }
     }
 
     /// <inheritdoc />
@@ -195,7 +271,7 @@ public sealed class ApiMonitorStore : IApiMonitorStore
             SafeLog(nameof(RecordError), ex);
         }
 
-        InvokeChanged();
+        InvokeChanged(Find(requestId));
     }
 
     /// <summary>
@@ -293,7 +369,11 @@ public sealed class ApiMonitorStore : IApiMonitorStore
         _calls.Add(record);
         // Ít hoạt động nhất luôn đứng đầu list → drop từ đầu cho tới khi về cap
         while (_calls.Count > RingCap)
+        {
+            var removed = _calls[0];
             _calls.RemoveAt(0);
+            _remoteTokenDays.Remove(removed.RequestId);
+        }
     }
 
     /// <summary>
@@ -309,6 +389,8 @@ public sealed class ApiMonitorStore : IApiMonitorStore
         {
             _today = today;
             _todayTokens = 0;
+            _remoteDailyTokens.Clear();
+            _remoteTokenDays.Clear();
         }
     }
 
@@ -363,11 +445,12 @@ public sealed class ApiMonitorStore : IApiMonitorStore
     /// tránh deadlock; bọc try/catch để subscriber nổ không lan ra caller
     /// (multicast delegate dừng ở subscriber nổ nên bọc cả chuỗi).
     /// </summary>
-    private void InvokeChanged()
+    private void InvokeChanged(ApiCallRecord? record = null)
     {
         try
         {
             Changed?.Invoke();
+            if (record is not null) RecordChanged?.Invoke(record);
         }
         catch (Exception ex)
         {

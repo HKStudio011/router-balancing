@@ -9,6 +9,26 @@ namespace router_balancing_test.Display;
 /// </summary>
 public class NumberFormatTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0L)]
+    [InlineData(999L)]
+    [InlineData(1234L)]
+    [InlineData(1_500_000L)]
+    [InlineData(1_200_000_000L)]
+    public void TokenCount_formatsLargeValuesWithoutChangingSmallValuesOrMissingData(long? value)
+    {
+        var expected = value switch
+        {
+            null => null,
+            1234 => "1.2k",
+            1_500_000 => "1.5M",
+            1_200_000_000 => "1.2B",
+            _ => value!.Value.ToString(CultureInfo.InvariantCulture),
+        };
+        Assert.Equal(expected, NumberFormat.TokenCount(value, CultureInfo.InvariantCulture));
+    }
+
     [Fact]
     public void Compact_Below1000_NoSuffix()
         => Assert.Equal("999", NumberFormat.Compact(999, CultureInfo.InvariantCulture));

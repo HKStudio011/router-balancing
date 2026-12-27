@@ -15,6 +15,10 @@ public static class NumberFormat
     /// <param name="value">Giá trị cần định dạng — mặc định input không âm (token/request count).</param>
     /// <param name="provider">Format provider cho dấu phân cách; null → <see cref="CultureInfo.CurrentCulture"/>.</param>
     /// <returns>Số nguyên hoặc chuỗi có hậu tố k/M/B.</returns>
+    /// <summary>Rút gọn số token; null (upstream không trả usage) vẫn là dữ liệu thiếu.</summary>
+    public static string? TokenCount(long? value, IFormatProvider? provider = null) =>
+        value.HasValue ? Compact(value.Value, provider) : null;
+
     public static string Compact(long value, IFormatProvider? provider = null)
     {
         var culture = provider ?? CultureInfo.CurrentCulture;

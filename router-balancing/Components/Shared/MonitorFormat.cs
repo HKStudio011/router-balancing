@@ -68,7 +68,7 @@ internal static class MonitorFormat
     public static string Tokens(ApiCallRecord record) =>
         record.PromptTokens is null && record.CompletionTokens is null
             ? Missing
-            : $"↑{record.PromptTokens?.ToString() ?? Missing} ↓{record.CompletionTokens?.ToString() ?? Missing}";
+            : $"↑{RouterBalancing.Core.Display.NumberFormat.TokenCount(record.PromptTokens) ?? Missing} ↓{RouterBalancing.Core.Display.NumberFormat.TokenCount(record.CompletionTokens) ?? Missing}";
 
     /// <summary>
     /// Delegate tới <see cref="RouterBalancing.Core.Display.NumberFormat.Compact"/> (helper nằm ở Core
@@ -81,4 +81,7 @@ internal static class MonitorFormat
     // Giữ tên đầy đủ RouterBalancing.Core.Display.NumberFormat theo chốt của review whole-branch:
     // bare "NumberFormat" không resolve từ namespace file này, và không rút thành using vì tên quá chung.
     public static string Compact(long value) => RouterBalancing.Core.Display.NumberFormat.Compact(value);
+
+    /// <summary>Tổng token hôm nay vẫn là số nguyên đầy đủ trong store; chỉ UI rút gọn.</summary>
+    public static string? TokenCount(long? value) => RouterBalancing.Core.Display.NumberFormat.TokenCount(value);
 }

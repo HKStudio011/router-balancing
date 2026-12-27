@@ -263,11 +263,11 @@
                     @* Token hiển thị số rời (không ↑↓) — chuỗi gộp của MonitorFormat.Tokens dành cho bảng *@
                     <span class="trace-detail-metric">
                         <span class="trace-detail-metric__label">@L["detail.promptTokens"]</span>
-                        @(record.PromptTokens?.ToString() ?? "—")
+                        @(RouterBalancing.Core.Display.NumberFormat.TokenCount(record.PromptTokens) ?? "—")
                     </span>
                     <span class="trace-detail-metric">
                         <span class="trace-detail-metric__label">@L["detail.completionTokens"]</span>
-                        @(record.CompletionTokens?.ToString() ?? "—")
+                        @(RouterBalancing.Core.Display.NumberFormat.TokenCount(record.CompletionTokens) ?? "—")
                     </span>
                     <span class="trace-detail-metric">
                         <span class="trace-detail-metric__label">@L["detail.throughput"]</span>

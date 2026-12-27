@@ -54,6 +54,8 @@ try
     StartupTrace("ServicesConfigured");
     var app = builder.Build();
     StartupTrace("HostBuilt");
+    // Đăng ký projection trước request đầu tiên để không bỏ mất StartRequest/RecordResponse.
+    _ = app.Services.GetRequiredService<KeeperControlService>();
     app.MapGrpcService<KeeperRequestService>();
     app.MapGrpcService<KeeperControlService>();
     StartupTrace("HostStarting");
