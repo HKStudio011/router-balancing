@@ -89,9 +89,10 @@ Ghi chú: đây là dung lượng giải nén từng component, không phải du
 - Quét publish local của App/Keeper/Owner/Bootstrap không tìm thấy file hoặc package reference nào khớp `onnx`.
 - `dotnet list package --include-transitive` của App và Bootstrap cũng không liệt kê OnnxRuntime.
 - Quét toàn cây `D:\Code\router-balancing` kể cả bin/obj ignored cũng không tìm thấy file OnnxRuntime.
-- Người dùng xác nhận build có **3 DLL OnnxRuntime**; tên ba file này (`Microsoft.ML.OnnxRuntime.dll`, `onnxruntime.dll`, `onnxruntime_providers_shared.dll`) được tìm thấy trong build của các project khác dưới `D:\Code` (ví dụ ReTran Project, color-jam, T3AI Project, AIK Project), không phải trong router-balancing.
-- NuGet cache máy có ba package `microsoft.ml.onnxruntime`, `microsoft.ml.onnxruntime.directml`, `microsoft.ml.onnxruntime.managed`, chứng tỏ chúng được restore bởi một project nào đó trên máy, nhưng chưa phải bằng chứng của router-balancing.
-- Kết luận: chưa tái hiện được 3 DLL trong build router-balancing; cần đường dẫn artifact cụ thể để chốt nguồn. Guard `*onnxruntime*` đã được thêm để release fail nếu artifact đó xuất hiện lại, nhưng không được xoá dependency chỉ dựa trên local scan.
+- Người dùng đã chỉ định artifact thật: `D:\Program Files\Router Balancing\App` chứa `Microsoft.ML.OnnxRuntime.dll` (827.392 byte, SHA256 `1D8992A33E89D40B7387FF341912B77F214BEBB1A02AD8780D7CC8672B1F4A92`), `onnxruntime.dll` (21.734.352 byte, SHA256 `FF7F1B5BBCA3883CD6783E5B1C28D523B7EB121BFE52A02C37614EEBAA7A8808`) và `onnxruntime_providers_shared.dll` (52.160 byte, SHA256 `CCC6A6DAC63D1E3E5F525850BC248759727869D6D68E4DCCC4052C6FEDB4C374`).
+- `router-balancing.deps.json` của bản cài 1.13.6 ghi rõ nguồn: `Microsoft.WindowsAppSDK.ML/1.8.2197`, thuộc graph `Microsoft.WindowsAppSDK/1.8.260529003` và `Microsoft.Maui.Controls/10.0.110`.
+- Build local hiện tại trên branch này resolve `Microsoft.Maui.Controls/10.0.20` và `Microsoft.WindowsAppSDK/1.7.250909003`, nên publish local không chứa ba DLL này. Đây là version drift giữa artifact 1.13.6 và build hiện tại, không phải bằng chứng app source trực tiếp reference OnnxRuntime.
+- Release workflow hiện chạy `dotnet workload install maui` không pin workload set, nên CI có thể recreate graph 10.0.110/WindowsAppSDK 1.8 và đưa ba DLL trở lại. Guard `*onnxruntime*` sẽ chặn release nếu điều đó xảy ra; hướng sửa cần pin/exclude một cách tái hiện được thay vì xoá file thủ công.
 
 **Alternatives considered**:
 
