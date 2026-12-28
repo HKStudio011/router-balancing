@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Core.Update;
 using static router_balancing_test.Update.LegacyReleasedUpdateAcceptanceTests;
 
@@ -33,9 +34,9 @@ public sealed class ComponentFreshInstallAcceptanceTests
             var rootExecutable = Path.Combine(fixture.InstallRoot, "router-balancing.exe");
             Assert.True(File.Exists(rootExecutable), $"Fresh package has no root entry point: {rootExecutable}");
 
-            // Acceptance publish dùng Debug: AppSettingsService.Port mặc định 8417 (Release là 8317).
-            publicPort = 8417;
-            app = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
+            // Acceptance payload là Release (quickstart 004): Owner mặc định bind 8317 thay vì
+            // 8417 của Debug publish — đọc listener thật của Owner dưới install root sau commit.
+            app = Process.Start(CreateRootStart(fixture, rootExecutable, 8417))
                 ?? throw new InvalidOperationException("Cannot start fresh root entry point.");
             fixture.Track(app);
             // Stable-launch bắt buộc readiness-pipe ACK sau Dashboard render — bằng chứng UI theo contract product.
@@ -44,6 +45,8 @@ public sealed class ComponentFreshInstallAcceptanceTests
             Assert.True(launched.AppProcessId > 0);
             TrackRootProcesses(fixture.Released);
             appProcess = Process.GetProcessById(launched.AppProcessId!.Value);
+            stage = "DiscoveringOwnerPort";
+            publicPort = await DiscoverOwnerPortAsync(fixture);
             stage = "WaitingForOwnerHealth";
             await WaitForHealthAsync(publicPort);
             Assert.False(appProcess.HasExited);
@@ -65,7 +68,9 @@ public sealed class ComponentFreshInstallAcceptanceTests
             stage = "WaitingForSecondLaunch";
             using var secondBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
                 ?? throw new InvalidOperationException("Cannot restart fresh root entry point.");
-            await secondBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            // Ngân chờ phải rộng hơn timeout ACK 60s của chính bootstrapper — probe không được
+            // ngặt hơn product (cùng nguyên tắc WaitForHealthAsync); máy chậm cần thời gian cold start.
+            await secondBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(90));
             Assert.Equal(0, secondBootstrapper.ExitCode);
             var relaunched = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", relaunched.State);
@@ -100,7 +105,7 @@ public sealed class ComponentFreshInstallAcceptanceTests
             stage = "WaitingForRecoveredLaunch";
             using var thirdBootstrapper = Process.Start(CreateRootStart(fixture, rootExecutable, publicPort))
                 ?? throw new InvalidOperationException("Cannot restart fresh root entry point after corruption.");
-            await thirdBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            await thirdBootstrapper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(90));
             Assert.Equal(0, thirdBootstrapper.ExitCode);
             var recovered = await WaitOutcomeAsync(fixture.StateDirectory);
             Assert.Equal("Committed", recovered.State);
@@ -135,14 +140,16 @@ public sealed class ComponentFreshInstallAcceptanceTests
         }
         catch (Exception ex)
         {
+            // appProcess lấy qua GetProcessById không có handle từ Start — ExitCode/HasExited
+            // có thể ném InvalidOperationException; summary bắt buộc ghi được để không che lỗi gốc.
             fixture.WriteSummary("fresh-install", new Dictionary<string, object?>
             {
                 ["state"] = "Failed",
                 ["stage"] = stage,
                 ["error"] = ex.ToString(),
                 ["appProcessId"] = appProcess?.Id,
-                ["appRunning"] = appProcess is { HasExited: false },
-                ["appExitCode"] = appProcess is { HasExited: true } ? appProcess.ExitCode : null,
+                ["appRunning"] = TryIsRunning(appProcess),
+                ["appExitCode"] = TryGetExitCode(appProcess),
                 ["publicPort"] = publicPort,
             });
             throw;
@@ -151,6 +158,57 @@ public sealed class ComponentFreshInstallAcceptanceTests
         {
             fixture.CopyStateEvidence("fresh-install");
         }
+    }
+
+    /// <summary>Process lấy qua GetProcessById có thể ném khi truy vấn trạng thái sau khi chết —
+    /// summary failure bắt buộc đọc được mà không che lỗi gốc.</summary>
+    private static bool TryIsRunning(Process? process)
+    {
+        if (process is null) return false;
+        try { return !process.HasExited; }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    private static int? TryGetExitCode(Process? process)
+    {
+        if (process is null) return null;
+        try { return process.HasExited ? process.ExitCode : null; }
+        catch (InvalidOperationException) { return null; }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    /// <summary>Port public thật của Owner (TCP listener dưới install root) — Release payload
+    /// bind 8317, Debug bind 8417; test không phụ thuộc cấu hình publish.</summary>
+    private static async Task<int> DiscoverOwnerPortAsync(ComponentUpdateFixture fixture)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (var process in Process.GetProcesses())
+            {
+                string? module = null;
+                try { module = process.MainModule?.FileName; }
+                catch
+                {
+                    // Process thoát giữa enumeration — bỏ qua lượt này.
+                }
+                if (module is null
+                    || !module.StartsWith(fixture.InstallRoot, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(Path.GetFileNameWithoutExtension(module),
+                        "RouterBalancing.SocketOwner", StringComparison.OrdinalIgnoreCase))
+                {
+                    process.Dispose();
+                    continue;
+                }
+                var port = LegacyProcessReadiness.GetListeningPorts(process.Id).FirstOrDefault();
+                process.Dispose();
+                if (port > 0) return port;
+            }
+            await Task.Delay(250);
+        }
+
+        throw new TimeoutException("Owner public listener was not found under the install root.");
     }
 
     private static ProcessStartInfo CreateRootStart(ComponentUpdateFixture fixture, string rootExecutable, int publicPort)
