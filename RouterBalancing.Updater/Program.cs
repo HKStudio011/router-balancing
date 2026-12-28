@@ -110,6 +110,7 @@ try
         {
             FileName = exePath,
             UseShellExecute = true,
+            CreateNoWindow = true,
             WorkingDirectory = appDir
         };
         AppReadinessPipe.ConfigureForProcessStart(start, readiness);
@@ -133,6 +134,7 @@ try
             {
                 FileName = exePath,
                 UseShellExecute = false,
+                CreateNoWindow = true,
                 WorkingDirectory = appDir
             };
             // Previous stable chỉ cần normal start + owned health; không bật CDP cho rollback.
@@ -191,6 +193,7 @@ catch (Exception ex)
             {
                 FileName = Path.Combine(appDir, "router-balancing.exe"),
                 UseShellExecute = true,
+                CreateNoWindow = true,
                 WorkingDirectory = appDir
             });
         }
@@ -248,6 +251,7 @@ static async Task<int> RunLegacyMigration(string[] args)
             {
                 FileName = ownerExe,
                 UseShellExecute = false,
+                CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 Arguments = $"--generation-dir \"{generationDirectory}\" --package \"{durableZip}\" --signature \"{durableSignature}\" --public-key \"{publicKey}\" --port {port}",
@@ -315,6 +319,7 @@ static async Task<int> RunLegacyMigration(string[] args)
                             FileName = Path.Combine(legacyDirectory, "router-balancing.exe"),
                             WorkingDirectory = legacyDirectory,
                             UseShellExecute = false,
+                            CreateNoWindow = true,
                         };
                         LegacyMigrationProcessEnvironment.Configure(legacyStart, stateDirectory,
                             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY"));

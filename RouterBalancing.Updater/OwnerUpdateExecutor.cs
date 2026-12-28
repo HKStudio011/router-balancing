@@ -212,6 +212,7 @@ public sealed class OwnerUpdateExecutor
             FileName = Path.Combine(_installRoot, "Owner", "RouterBalancing.SocketOwner.exe"),
             WorkingDirectory = Path.Combine(_installRoot, "Owner"),
             UseShellExecute = false,
+            CreateNoWindow = true,
             ArgumentList =
             {
                 "--generation-dir", _installRoot,

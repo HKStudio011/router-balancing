@@ -52,6 +52,7 @@ internal static class SupervisedUpdateRunner
                 FileName = prepared.ExecutablePath,
                 WorkingDirectory = prepared.WorkingDirectory,
                 UseShellExecute = false,
+                CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
@@ -208,6 +209,7 @@ internal static class SupervisedUpdateRunner
             FileName = appExecutable,
             WorkingDirectory = Path.GetDirectoryName(appExecutable)!,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         var readiness = AppReadinessLaunch.Create();
         AppReadinessPipe.ConfigureForProcessStart(start, readiness);
@@ -344,6 +346,7 @@ internal static class SupervisedUpdateRunner
         {
             FileName = "pwsh",
             UseShellExecute = false,
+            CreateNoWindow = true,
             ArgumentList = { "-NoProfile", "-Command", command },
         });
     }

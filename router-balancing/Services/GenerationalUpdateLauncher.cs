@@ -26,7 +26,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var generationDirectory = Path.Combine(installRoot, "Generations", releaseId);
         var updater = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
         var ownerExe = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
-        var stage = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
+        var stage = new ProcessStartInfo { FileName = updater, UseShellExecute = false, CreateNoWindow = true };
         stage.ArgumentList.Add("--generation");
         stage.ArgumentList.Add("--zip");
         stage.ArgumentList.Add(zipPath);
@@ -46,7 +46,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             await WaitForProcessExitAsync(stageProcess, TimeSpan.FromMinutes(2));
             if (stageProcess.ExitCode != 0) return false;
         }
-        var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false };
+        var start = new ProcessStartInfo { FileName = updater, UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--migrate-legacy");
         start.ArgumentList.Add("--legacy-dir");
         start.ArgumentList.Add(installRoot);
@@ -86,6 +86,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         {
             FileName = "pwsh",
             UseShellExecute = false,
+            CreateNoWindow = true,
             ArgumentList = { "-NoProfile", "-Command", command },
         });
     }
@@ -199,6 +200,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             FileName = prepared.ExecutablePath,
             WorkingDirectory = prepared.WorkingDirectory,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.ArgumentList.Add("--supervise");
         start.ArgumentList.Add("--zip");

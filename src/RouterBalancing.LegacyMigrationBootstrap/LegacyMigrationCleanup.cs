@@ -69,6 +69,7 @@ internal sealed class LegacyMigrationCleanup(
             FileName = app,
             WorkingDirectory = Path.GetDirectoryName(app)!,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent

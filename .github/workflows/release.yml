@@ -70,12 +70,15 @@ jobs:
       # Publish từng process self-contained; publish-generation.ps1 chỉ copy và hash sau signing.
       - name: Publish generation payloads (Windows)
         run: |
+          # Pin graph MAUI = bản 1.13.6 đang cài (10.0.110): bản patch không nhảy graph MAUI
+          # và package khớp candidate đã duyệt (-2.61% vs 311.952.856 B baseline).
           dotnet publish ${{ env.PROJECT_PATH }} `
             -f net10.0-windows10.0.19041.0 `
             -c Release `
             -r win-x64 `
             --self-contained `
             -p:UseMonoRuntime=false `
+            -p:MauiVersion=10.0.110 `
             -o ${{ env.APP_DIR }}
           dotnet publish src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj `
             -c Release `
@@ -232,6 +235,29 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path "$env:GENERATION_DIR/*" -DestinationPath "router-balancing-$env:PACKAGE_ID-win.zip"
+
+      - name: Report package size
+        shell: pwsh
+        run: |
+          $zip = Get-Item "router-balancing-$env:PACKAGE_ID-win.zip"
+          $baseline = 311952856
+          $bundle = Get-Content (Join-Path $env:GENERATION_DIR "bundle.json") -Raw | ConvertFrom-Json
+          $manifestEntries = @($bundle.files).Count
+          $payloadFiles = @(Get-ChildItem $env:GENERATION_DIR -File -Recurse)
+          $payloadBytes = [int64]($payloadFiles | Measure-Object Length -Sum).Sum
+          $delta = [int64]$zip.Length - $baseline
+          $percent = [math]::Round(($delta / $baseline) * 100, 2)
+          $summary = @"
+          ## Package size
+          - ZIP: **$($zip.Length)** bytes
+          - Baseline v1.13.6: **$baseline** bytes
+          - Delta: **$delta** bytes ($percent%)
+          - Payload files: **$($payloadFiles.Count)**
+          - Uncompressed payload: **$payloadBytes** bytes
+          - Manifest entries: **$manifestEntries**
+          "@
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          Write-Host $summary
 
       # Ký zip bằng ECDSA P-256 (UPDATE_SIGNING_KEY = PKCS#8 Base64, environment secret).
       # Client verify bằng PackageSignatureVerifier.ReleasePublicKeyBase64 trước khi cài

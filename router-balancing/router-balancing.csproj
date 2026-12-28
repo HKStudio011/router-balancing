@@ -38,9 +38,9 @@
 
         <!-- Versions -->
         <!-- Version 4 phần cho assembly/updater; ApplicationDisplayVersion phải là semver 3 phần (bắt buộc bởi Maui.Resizetizer) -->
-        <Version>1.13.6.0</Version>
-        <ApplicationDisplayVersion>1.13.6</ApplicationDisplayVersion>
-        <ApplicationVersion>38</ApplicationVersion>
+        <Version>1.13.7.0</Version>
+        <ApplicationDisplayVersion>1.13.7</ApplicationDisplayVersion>
+        <ApplicationVersion>39</ApplicationVersion>
 
         <!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->
         <WindowsPackageType>None</WindowsPackageType>
@@ -51,6 +51,13 @@
         <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
         <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
     </PropertyGroup>
+
+    <ItemGroup>
+        <!-- Frontend source stays in the repository for development, but must not become
+             static web assets or publish payload; Vite writes runtime assets to wwwroot/build. -->
+        <Content Remove="vite-project\**" />
+        <None Remove="vite-project\**" />
+    </ItemGroup>
 
     <ItemGroup>
         <!-- App Icon -->
@@ -106,5 +113,45 @@
         <ProjectReference Include="..\src\RouterBalancing.Core\RouterBalancing.Core.csproj" />
         <ProjectReference Include="..\src\RouterBalancing.SocketOwner\RouterBalancing.SocketOwner.csproj" />
     </ItemGroup>
+
+    <!-- WindowsAppSDK 1.8+ đóng gói Windows AI/OnnxRuntime trong runtime MSIX; app không dùng nên loại trước khi copy/publish. -->
+    <Target Name="ExcludeUnusedWindowsAiCopyLocalAssets"
+            AfterTargets="ResolvePackageAssets"
+            Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+        <ItemGroup>
+            <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)"
+                                   Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                            or '%(RuntimeCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+                                  Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                            or '%(NativeCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <ResourceCopyLocalItems Remove="@(ResourceCopyLocalItems)"
+                                    Condition="'%(ResourceCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                              or '%(ResourceCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+            <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+                                          Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Microsoft.WindowsAppSDK.ML'
+                                    or '%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'Microsoft.Windows.AI.MachineLearning'" />
+        </ItemGroup>
+    </Target>
+
+    <Target Name="ExcludeUnusedWindowsAiWindowsAppSdkPayload"
+            BeforeTargets="AddMicrosoftWindowsAppSDKPayloadFilesFromMsix;AddMicrosoftWindowsAppSDKPayloadFilesFromComponents"
+            DependsOnTargets="ExtractMicrosoftWindowsAppSDKMsixFiles;GetWindowsAppSDKNativePlatform"
+            Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+        <ItemGroup>
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="$(MicrosoftWindowsAppSDKMsixContent)\**\onnxruntime*.dll"
+                    Condition="'$(MicrosoftWindowsAppSDKPackageDir)' != ''" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="$(MicrosoftWindowsAppSDKMsixContent)\**\Microsoft.Windows.AI.MachineLearning.*"
+                    Condition="'$(MicrosoftWindowsAppSDKPackageDir)' != ''" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-$(NativePlatform)\native\onnxruntime*.dll" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-$(NativePlatform)\native\Microsoft.Windows.AI.MachineLearning.*" />
+            <MicrosoftWindowsAppSDKFilesExcluded
+                    Include="%(WindowsAppSdkComponentPackages.Identity)metadata\Microsoft.Windows.AI.MachineLearning.winmd" />
+        </ItemGroup>
+    </Target>
 
 </Project>

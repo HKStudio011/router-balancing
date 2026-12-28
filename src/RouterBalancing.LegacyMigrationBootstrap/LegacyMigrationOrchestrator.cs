@@ -355,6 +355,7 @@ public sealed class LegacyMigrationOrchestrator(
             FileName = fileName,
             WorkingDirectory = Path.GetDirectoryName(fileName)!,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent

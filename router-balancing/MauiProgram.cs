@@ -72,7 +72,12 @@ namespace router_balancing
             // này vào container proxy, UI và pipeline cùng đọc 1 feed
             builder.Services.AddSingleton<ITraceFeed, TraceFeed>();
             // ApiMonitorStore singleton cùng pattern: ProxyHost.StartAsync re-register cùng
-            // instance vào container proxy — panel và hooks ghi/đọc 1 store
+            // instance vào container proxy — panel và hooks ghi/đọc 1 store.
+            // Concrete PHẢI đăng ký trước factory: OwnerEventRelay inject ApiMonitorStore và
+            // factory resolve concrete — thiếu dòng này làm render Dashboard nổ
+            // "No service for type ApiMonitorStore" (regression 67ae729) và readiness ACK
+            // không bao giờ được gửi sau Dashboard render.
+            builder.Services.AddSingleton<ApiMonitorStore>();
             builder.Services.AddSingleton(sp => (IApiMonitorStore)sp.GetRequiredService<ApiMonitorStore>());
             // DatasetSink singleton: ProxyRequestHandler (proxy container) Capture sau tee 2xx,
             // UI Settings đọc Stats/Changed — cùng pattern IApiMonitorStore; App ctor dispose
