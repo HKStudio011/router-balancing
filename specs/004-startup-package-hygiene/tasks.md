@@ -82,9 +82,9 @@
 - [X] T021 [P] Chạy focused suite: `ComponentPackageTests`, `ReleaseWorkflowTests`, `ProjectTopologyTests`, `LegacyMigrationBootstrapTests`, `StableLaunchResolverTests`, startup registration tests.
 - [X] T022 Chạy full serial test suite và Windows Release build; ghi counts/warnings vào ledger.
 - [X] T023 Đóng package thật từ các payload đã publish, chạy smoke App/Owner/Keeper + fake request và kiểm tra root launch/start-with-Windows/recovery failure channel theo `specs/004-startup-package-hygiene/quickstart.md`. **PASS run 8 trên DESKTOP-81BG** (package SHA `EDBE589C…`, 303,798,639 B): 3 launch cycles Committed, request `GENERATIONAL_REQUEST_OK`, dataset=2, recovery OK. Kèm fix product: DI `ApiMonitorStore` (regression `67ae729`) + `CreateNoWindow` cho 21 launch site console-child (user-reported terminal). Chi tiết: `.superpowers/sdd/plan/progress.md` Task 23.
-- [ ] T024 Cập nhật release notes/verification với size thật, thành phần loại bỏ, OnnxRuntime trace và limitation.
-- [ ] T025 Chạy final whole-branch review, xử lý Critical/Important findings bằng TDD, ghi rulings/minors vào ledger.
-- [ ] T026 Chạy `/speckit.analyze` và `/speckit.converge`; không tự promote release.
+- [X] T024 Cập nhật release notes/verification với size thật, thành phần loại bỏ, OnnxRuntime trace và limitation. → `release-notes-v1.13.7.md` + `verification.md` (size 303,798,639 B / -2.61%, OnnxRuntime trace, limitations).
+- [X] T025 Chạy final whole-branch review, xử lý Critical/Important findings bằng TDD, ghi rulings/minors vào ledger. → Self-review full final diff (`37ad5d9..d99dfaf`): 0 Critical/Important, 2 minors ruled accept; full serial 2293/2245/0-real-failed/45 skipped. Chi tiết: ledger Task 25.
+- [X] T026 Chạy `/speckit.analyze` và `/speckit.converge`; không tự promote release. → Analyze: nhất quán spec↔implementation↔evidence, 0 mâu thuẫn Critical/Important (chi tiết ledger Task 26). Converge: T001–T026 complete; local candidate `1.13.7-local` chưa promote/phát hành; manual gates + rủi ro tồn dư đã ghi trong `verification.md` §8.
 
 ## Dependencies & Execution Order
 
