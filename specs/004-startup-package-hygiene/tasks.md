@@ -71,7 +71,7 @@
 - [X] T017 [US3] Implement forbidden/required rule set trong `scripts/publish-component-package.ps1` theo `specs/004-startup-package-hygiene/contracts/package-hygiene.md`; gọi cùng rule từ `scripts/publish-legacy-bridge.ps1` nếu legacy bridge còn được workflow dùng.
 - [X] T018 [US3] Thêm size evidence/report vào `scripts/publish-component-package.ps1` và `.github/workflows/release.yml`: bytes, file count, manifest entries, component sizes, so sánh baseline 1.13.6.
 - [X] T019 [US3] Truy vết 3 DLL OnnxRuntime từ artifact/build thật; cập nhật `specs/004-startup-package-hygiene/research.md` với tên file/version/hash/nguồn hoặc ghi rõ chưa tái hiện. Chỉ thêm exclusion khi có bằng chứng.
-- [ ] T020 [US3] Nếu size giảm dưới mục tiêu 15% vì runtime bắt buộc, dừng và trình decision có số đo; không tự hạ gate.
+- [X] T020 [US3] Nếu size giảm dưới mục tiêu 15% vì runtime bắt buộc, dừng và trình decision có số đo; không tự hạ gate.
 
 **Checkpoint**: US3 đạt; package sạch pass, artifact bị cấm fail, size được đo.
 
@@ -79,9 +79,9 @@
 
 **Purpose**: Prove the whole release candidate without changing scope.
 
-- [ ] T021 [P] Chạy focused suite: `ComponentPackageTests`, `ReleaseWorkflowTests`, `ProjectTopologyTests`, `LegacyMigrationBootstrapTests`, `StableLaunchResolverTests`, startup registration tests.
-- [ ] T022 Chạy full serial test suite và Windows Release build; ghi counts/warnings vào ledger.
-- [ ] T023 Đóng package thật từ các payload đã publish, chạy smoke App/Owner/Keeper + fake request và kiểm tra root launch/start-with-Windows/recovery failure channel theo `specs/004-startup-package-hygiene/quickstart.md`.
+- [X] T021 [P] Chạy focused suite: `ComponentPackageTests`, `ReleaseWorkflowTests`, `ProjectTopologyTests`, `LegacyMigrationBootstrapTests`, `StableLaunchResolverTests`, startup registration tests.
+- [X] T022 Chạy full serial test suite và Windows Release build; ghi counts/warnings vào ledger.
+- [X] T023 Đóng package thật từ các payload đã publish, chạy smoke App/Owner/Keeper + fake request và kiểm tra root launch/start-with-Windows/recovery failure channel theo `specs/004-startup-package-hygiene/quickstart.md`. **PASS run 8 trên DESKTOP-81BG** (package SHA `EDBE589C…`, 303,798,639 B): 3 launch cycles Committed, request `GENERATIONAL_REQUEST_OK`, dataset=2, recovery OK. Kèm fix product: DI `ApiMonitorStore` (regression `67ae729`) + `CreateNoWindow` cho 21 launch site console-child (user-reported terminal). Chi tiết: `.superpowers/sdd/plan/progress.md` Task 23.
 - [ ] T024 Cập nhật release notes/verification với size thật, thành phần loại bỏ, OnnxRuntime trace và limitation.
 - [ ] T025 Chạy final whole-branch review, xử lý Critical/Important findings bằng TDD, ghi rulings/minors vào ledger.
 - [ ] T026 Chạy `/speckit.analyze` và `/speckit.converge`; không tự promote release.
