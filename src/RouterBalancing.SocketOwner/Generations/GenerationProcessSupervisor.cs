@@ -22,6 +22,7 @@ public static class GenerationProcessSupervisor
             FileName = Path.Combine(generationDirectory, "Keeper", "RouterBalancing.Keeper.exe"),
             WorkingDirectory = generationDirectory,
             UseShellExecute = false,
+            CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

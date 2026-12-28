@@ -34,6 +34,7 @@ public sealed class LegacyRestoreWatcher(
             FileName = watcherExecutable,
             WorkingDirectory = restoreDirectory,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
             Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent
@@ -104,6 +105,7 @@ public sealed class LegacyRestoreWatcher(
                     FileName = legacy,
                     WorkingDirectory = installRoot,
                     UseShellExecute = false,
+                    CreateNoWindow = true,
                 };
                 start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] =
                     Environment.GetEnvironmentVariable("ROUTER_BALANCING_DATA_DIRECTORY") is { Length: > 0 } persistent

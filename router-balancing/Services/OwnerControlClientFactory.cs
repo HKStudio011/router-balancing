@@ -163,6 +163,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             FileName = owner,
             WorkingDirectory = Path.GetDirectoryName(owner)!,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.ArgumentList.Add("--generation-dir");
         start.ArgumentList.Add(_currentPayloadRoot);
@@ -193,6 +194,7 @@ public sealed class OwnerControlClientFactory : IOwnerControlClient, IDisposable
             FileName = settings.OwnerExecutablePath,
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
+            CreateNoWindow = true,
         };
         start.ArgumentList.Add("--generation-dir");
         start.ArgumentList.Add(settings.GenerationDirectory);
