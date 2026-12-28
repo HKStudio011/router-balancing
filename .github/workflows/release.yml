@@ -70,12 +70,15 @@ jobs:
       # Publish từng process self-contained; publish-generation.ps1 chỉ copy và hash sau signing.
       - name: Publish generation payloads (Windows)
         run: |
+          # Pin graph MAUI = bản 1.13.6 đang cài (10.0.110): bản patch không nhảy graph MAUI
+          # và package khớp candidate đã duyệt (-2.61% vs 311.952.856 B baseline).
           dotnet publish ${{ env.PROJECT_PATH }} `
             -f net10.0-windows10.0.19041.0 `
             -c Release `
             -r win-x64 `
             --self-contained `
             -p:UseMonoRuntime=false `
+            -p:MauiVersion=10.0.110 `
             -o ${{ env.APP_DIR }}
           dotnet publish src/RouterBalancing.Keeper/RouterBalancing.Keeper.csproj `
             -c Release `
