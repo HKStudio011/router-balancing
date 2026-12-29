@@ -47,6 +47,32 @@ public class LogEntry
     /// <summary>Model key đã dùng cho request — snapshot tại thời điểm request.</summary>
     public string? ModelKey { get; set; }
 
+    /// <summary>
+    /// Model thật (lá cuối) tại thời điểm terminal — snapshot string. Null khi request chưa
+    /// chọn route (hủy trước attempt) hoặc dữ liệu cũ trước migration → UI hiện "không rõ",
+    /// KHÔNG suy diễn từ ModelKey (alias) — spec 005 D2/FR-010.
+    /// </summary>
+    public string? ResolvedModelKey { get; set; }
+
+    /// <summary>
+    /// Combo đã dùng — snapshot tên rename-resilient như ProviderKey. Null khi request đi
+    /// thẳng model/pin không qua combo, chưa chọn route, hoặc dữ liệu cũ (spec 005 D4).
+    /// </summary>
+    public string? ComboKey { get; set; }
+
+    /// <summary>
+    /// Account đã dùng — snapshot theo TÊN (rename-resilient như ProviderKey, CHOT plan §2).
+    /// Null khi chưa chọn route hoặc dữ liệu cũ (spec 005 D5).
+    /// </summary>
+    public string? AccountName { get; set; }
+
+    /// <summary>
+    /// Nguồn gây hủy — chỉ mang giá trị khi Outcome=Cancelled (Upstream hiếm: hệ thống hủy
+    /// do lỗi upstream, journal vẫn Error). Null khi không phải cancel, nguồn chưa biết,
+    /// hoặc dữ liệu cũ → "không rõ" (spec 005 D3).
+    /// </summary>
+    public RequestCancelSource? CancelSource { get; set; }
+
     /// <summary>HTTP status trả về client — null khi request không tới bước response (timeout, cancel…).</summary>
     public int? HttpStatus { get; set; }
 }
