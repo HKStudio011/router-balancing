@@ -24,7 +24,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var installRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
             .ResolveInstallRoot(AppContext.BaseDirectory);
         var generationDirectory = Path.Combine(installRoot, "Generations", releaseId);
-        var updater = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
+        var updater = ResolveInitialMigrationUpdaterPath(AppContext.BaseDirectory, installRoot);
         var ownerExe = Path.Combine(generationDirectory, "Owner", "RouterBalancing.SocketOwner.exe");
         var stage = new ProcessStartInfo { FileName = updater, UseShellExecute = false, CreateNoWindow = true };
         stage.ArgumentList.Add("--generation");
@@ -72,6 +72,24 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         if (process.ExitCode != 0) return false;
         StartApplicationAfterCurrentExit(generationDirectory);
         return true;
+    }
+
+    /// <summary>
+    /// Updater được publish cạnh app exe trong mọi layout hiện hành (flat: <c>App\</c>,
+    /// generation: <c>Generations\&lt;id&gt;\App\</c>) — install root chỉ chứa launcher.
+    /// Trỏ vào install root làm button-update từ layout flat (v1.13.6) fail
+    /// "file not found" trong RunInitialMigrationAsync.
+    /// </summary>
+    internal static string ResolveInitialMigrationUpdaterPath(string appBaseDirectory, string installRoot)
+    {
+        var besideApp = Path.Combine(appBaseDirectory, "RouterBalancing.Updater.exe");
+        if (File.Exists(besideApp)) return besideApp;
+
+        var atRoot = Path.Combine(installRoot, "RouterBalancing.Updater.exe");
+        if (File.Exists(atRoot)) return atRoot;
+
+        throw new FileNotFoundException(
+            "RouterBalancing.Updater.exe was not found next to the app or at the install root.", besideApp);
     }
 
     private static void StartApplicationAfterCurrentExit(string generationDirectory)

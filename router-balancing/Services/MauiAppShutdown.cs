@@ -14,6 +14,8 @@ public sealed class MauiAppShutdown : IAppShutdown
         if (Application.Current is App app)
         {
             app.MarkReallyExiting();
+            // Update-quit: Owner/Keeper do bundled updater quản lý — app thoát không kill chúng.
+            app.MarkUpdateShutdown();
         }
 
         Application.Current?.Quit();

@@ -96,6 +96,7 @@
     <Compile Include="..\router-balancing\Services\OwnerControlClientFactory.cs" Link="SocketOwner\OwnerControlClientFactory.cs" />
     <Compile Include="..\router-balancing\Services\OwnerEventRelay.cs" Link="SocketOwner\OwnerEventRelay.cs" />
     <Compile Include="..\router-balancing\Services\GenerationalUpdateLauncher.cs" Link="Update\GenerationalUpdateLauncher.cs" />
+    <Compile Include="..\router-balancing\Services\OwnerKeeperStopper.cs" Link="Services\OwnerKeeperStopper.cs" />
   </ItemGroup>
 
 </Project>
