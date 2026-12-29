@@ -319,9 +319,12 @@ public sealed class ApiMonitorStore : IApiMonitorStore
                     {
                         State = ApiCallState.Cancelled,
                         CompletedAt = e.At,
-                        // Pass-through nguồn cancel từ event (spec 005 D3) — chỉ lưu metadata,
-                        // không đổi state machine/mapping event→state (T006)
-                        CancelSource = e.CancelSource,
+                        // Nguồn cancel (spec 005 D3): nguồn điểm phát (RequestCancelService/
+                        // WithdrawPending) publish TRƯỚC event terminal H4 (FIFO feed) —
+                        // nguồn ĐẦU TIÊN thắng, event H4 (null hoặc fallback Client/Upstream)
+                        // không đè nguồn đã biết — cùng luật "không đè giá trị đã có" của
+                        // ClientKeyId. Không đổi state machine/mapping event→state (T006)
+                        CancelSource = current.CancelSource ?? e.CancelSource,
                     },
                     // Parked: marker Live Trace — monitor giữ nguyên state (spec §2.5)
                     TraceStage.Parked => current,
