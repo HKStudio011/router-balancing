@@ -35,7 +35,39 @@ namespace router_balancing
 #if WINDOWS
         // Chỉ Windows dùng: phân biệt thoát từ tray với đóng cửa sổ về khay (AppWindow.Closing)
         private bool _reallyExiting;
+        // Quit do update khởi chạy updater: Owner/Keeper do updater quản lý (handoff đang chạy),
+        // app thoát KHÔNG được kill chúng — khác hẳn quit thường (dừng toàn bộ nền).
+        private bool _shutdownForUpdate;
 #endif
+
+        /// <summary>Đặt bởi <see cref="MauiAppShutdown.Quit"/>: app thoát vì update đã khởi chạy updater.</summary>
+        internal void MarkUpdateShutdown()
+        {
+#if WINDOWS
+            _shutdownForUpdate = true;
+#endif
+        }
+
+        /// <summary>
+        /// Quit thường phải dừng cả Owner/Keeper — nếu không chúng thành process mồ côi
+        /// sống suốt phiên (đã xác nhận trên 81BG). Update-quit bỏ qua: updater quản lý.
+        /// </summary>
+        private void StopBackgroundGenerations()
+        {
+#if WINDOWS
+            try
+            {
+                var installRoot = RouterBalancing.Contracts.Generations.GenerationInstallLayout
+                    .ResolveInstallRoot(AppContext.BaseDirectory);
+                OwnerKeeperStopper.StopProcessesUnderInstallRoot(installRoot, Environment.ProcessId,
+                    _shutdownForUpdate, message => _log.Warn(message));
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Dừng Owner/Keeper khi thoát app thất bại.", ex);
+            }
+#endif
+        }
 
         public App(
             ILogService log,
@@ -218,6 +250,7 @@ namespace router_balancing
             {
                 _log.Error("Dừng proxy khi thoát app thất bại.", ex);
             }
+            StopBackgroundGenerations();
             _tray.Dispose();
             Current?.Quit();
         }
@@ -298,6 +331,8 @@ namespace router_balancing
             {
                 _log.Error("Dừng proxy khi process thoát thất bại.", ex);
             }
+
+            StopBackgroundGenerations();
 
             try
             {
