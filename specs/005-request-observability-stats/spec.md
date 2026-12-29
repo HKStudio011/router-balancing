@@ -2,7 +2,7 @@
 
 **Feature Branch**: `005-request-observability-stats`  
 **Created**: 2026-12-25  
-**Status**: Draft backlog — chưa phê duyệt implementation
+**Status**: Approved - nguoi dung phe duyet 2026-12-30; 3 open questions da chot (ResolvedModelKey moi, account snapshot theo ten, API Monitor mapping tu audit truth table)
 
 **Input**: Người dùng muốn lịch sử/request info có thêm model; trạng thái chờ slot phải là “đang chờ” chứ không phải “đang thực thi”; Live Request Trace phải hiện model phía sau combo thay vì chỉ tên combo; thống kê phải tính model thật và account khi request đi qua combo; trạng thái cancel phải phân biệt do client hủy hay nguyên nhân khác; cần kiểm tra “headers sent” và “Highest/High” có thực sự tồn tại không; API Monitor đang thiếu trạng thái so với Live Request Trace.
 
