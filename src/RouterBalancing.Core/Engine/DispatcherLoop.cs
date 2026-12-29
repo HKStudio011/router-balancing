@@ -259,7 +259,10 @@ public sealed class DispatcherLoop(
                 // Pruned null (phòng drift prune/FilterRemaining) → ComboPath null, không NRE.
                 root is null
                     ? null
-                    : ComboPathOf(PruneTriedTree(root, request), candidate));
+                    : ComboPathOf(PruneTriedTree(root, request), candidate),
+                // Model LÁ thật attempt này gửi upstream — direct/pin (root null) cũng mang,
+                // không suy diễn từ alias (spec 005 D2)
+                candidate.Model.ModelId);
             // H3a: publish attempt start ngay trước lần gửi upstream, với route đủ combo/provider/
             // account — UI vẽ circle vào nhánh ngay khi attempt đang chạy (spec trace §4).
             // Đặt NGOÀI try: các catch bên dưới chỉ dành cho ForwardAsync — publish không đổi behavior.

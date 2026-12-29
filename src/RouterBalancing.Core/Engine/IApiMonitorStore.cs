@@ -1,3 +1,5 @@
+using RouterBalancing.Core.Domain;
+
 namespace RouterBalancing.Core.Engine;
 
 /// <summary>Trạng thái xử lý của một request trong API Monitor — suy ra từ vòng đời feed (H1–H4).</summary>
@@ -44,6 +46,9 @@ public enum ApiCallState
 /// <param name="ClientKeyId">Client key inbound đã auth (id trong bảng ClientKeys) — chỉ event
 /// <c>Received</c> đầu mang giá trị, các update sau giữ nguyên; <see langword="null"/> khi app
 /// không bật API key hoặc request chưa có auth.</param>
+/// <param name="CancelSource">Nguồn gây hủy pass-through từ event Canceled (spec 005 D3) —
+/// chỉ LƯU metadata, không đổi state machine (T006); <see langword="null"/> khi không phải
+/// cancel hoặc nguồn chưa xác định.</param>
 public sealed record ApiCallRecord(
     string RequestId, string Model, DateTimeOffset StartedAt, ApiCallState State,
     DateTimeOffset? FirstTokenAt, DateTimeOffset? CompletedAt,
@@ -51,7 +56,7 @@ public sealed record ApiCallRecord(
     int? PromptTokens, int? CompletionTokens,
     string? Combo, string? Provider, string? Account, string? Mode,
     string? PromptBody, string? ResponseBody, string? ErrorBody,
-    long? ClientKeyId = null);
+    long? ClientKeyId = null, RequestCancelSource? CancelSource = null);
 
 /// <summary>
 /// Store in-memory API Monitor: ring 50 record (mới nhất trước) + bộ đếm "Token hôm nay"

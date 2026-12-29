@@ -319,6 +319,9 @@ public sealed class ApiMonitorStore : IApiMonitorStore
                     {
                         State = ApiCallState.Cancelled,
                         CompletedAt = e.At,
+                        // Pass-through nguồn cancel từ event (spec 005 D3) — chỉ lưu metadata,
+                        // không đổi state machine/mapping event→state (T006)
+                        CancelSource = e.CancelSource,
                     },
                     // Parked: marker Live Trace — monitor giữ nguyên state (spec §2.5)
                     TraceStage.Parked => current,

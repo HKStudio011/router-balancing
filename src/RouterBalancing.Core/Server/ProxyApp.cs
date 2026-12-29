@@ -369,8 +369,23 @@ public static class ProxyApp
             && !ctx.RequestAborted.IsCancellationRequested
             ? "network"
             : null;
+        // Nguồn cancel theo signal CÓ SẴN tại đây (spec 005 D3): Aborted = stream chết —
+        // client còn nối là lỗi upstream (cùng điều kiện failureKind "network" phía trên),
+        // client đã ngắt là Client; Cancelled + client đã ngắt = callback RequestAborted
+        // (Register) rút khỏi queue → Client. Cancelled + client còn nối (control API /
+        // withdraw generation) trùng hoàn toàn ở outcome — chưa phân biệt được, T005 nối plumbing.
+        var cancelSource = stage == TraceStage.Canceled
+            ? (outcome, ctx.RequestAborted.IsCancellationRequested) switch
+            {
+                (DispatchOutcome.Aborted, true) => RequestCancelSource.Client,
+                (DispatchOutcome.Aborted, false) => RequestCancelSource.Upstream,
+                (DispatchOutcome.Cancelled, true) => RequestCancelSource.Client,
+                _ => (RequestCancelSource?)null,
+            }
+            : null;
         trace.Publish(new TraceEvent(id, stage, prepared.ModelId,
-            null, null, status, success, failureKind, DateTimeOffset.Now));
+            null, null, status, success, failureKind, DateTimeOffset.Now,
+            CancelSource: cancelSource));
 
         if (ssePipe is not null)
         {

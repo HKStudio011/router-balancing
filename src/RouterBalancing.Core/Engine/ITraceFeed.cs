@@ -35,8 +35,11 @@ public sealed record TraceHop(string Name, ComboMode Mode);
 /// <param name="Account">Tài khoản provider đã dùng.</param>
 /// <param name="ComboPath">Đường đi combo root→leaf (không gồm leaf) khi resolve qua combo
 /// lồng nhau — <see langword="null"/> khi flat path hoặc combo 1 cấp (UI giữ breadcrumb cũ).</param>
+/// <param name="ResolvedModel">Model LÁ thật của attempt (kể cả direct/pin không qua combo) —
+/// <see langword="null"/> khi chưa xác định; <see cref="TraceEvent.Model"/> vẫn là alias client
+/// gửi (CHOT plan §1, spec 005 D2 — không suy diễn model thật từ alias).</param>
 public sealed record TraceRoute(string? Combo, string? Provider, string? Account,
-    IReadOnlyList<TraceHop>? ComboPath = null);
+    IReadOnlyList<TraceHop>? ComboPath = null, string? ResolvedModel = null);
 
 /// <summary>Một điểm sự kiện trong trace của request — immutable, không chứa secret/prompt.</summary>
 /// <param name="RequestId">Id duy nhất của request để ghép các event thành một trace.</param>
@@ -55,12 +58,15 @@ public sealed record TraceRoute(string? Combo, string? Provider, string? Account
 /// <param name="HeadersSent">Header 200 đã commit (early-headers, stream only) — spec G2.</param>
 /// <param name="ClientKeyId">Client key id đã auth — chỉ điền ở event Received đầu; journal writer
 /// carry qua active map để ghi thống kê theo key (spec dashboard-stats §3.1).</param>
+/// <param name="CancelSource">Nguồn gây hủy — chỉ event Canceled mang giá trị khi publisher
+/// xác định được nguồn thật (spec 005 D3); <see langword="null"/> khi không phải cancel hoặc
+/// nguồn chưa xác định (dữ liệu cũ, plumbing chưa nối) — publisher không suy diễn nguồn.</param>
 public sealed record TraceEvent(
     string RequestId, TraceStage Stage, string Model, TraceRoute? Route,
     int? Attempt, int? Status, bool? Success, string? FailureKind,
     DateTimeOffset At, string? Mode = null, bool? AttemptDone = null,
     RequestPriority? Priority = null, string? Endpoint = null, bool? HeadersSent = null,
-    long? ClientKeyId = null);
+    long? ClientKeyId = null, RequestCancelSource? CancelSource = null);
 
 /// <summary>Feed sự kiện trace in-process: publisher (Task 3/4) đẩy, UI (Task 5) subscribe.</summary>
 public interface ITraceFeed
