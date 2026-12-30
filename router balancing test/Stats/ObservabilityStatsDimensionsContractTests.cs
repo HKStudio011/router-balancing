@@ -30,13 +30,18 @@ public class ObservabilityStatsDimensionsContractTests : IDisposable
         _factory = _db.CreateFactory();
         _feed = new TraceFeed(_log);
         _writer = new RequestJournalWriter(_feed, _factory, _log, new StatsInvalidationSource(),
-            TimeProvider.System);
-        _stats = new StatsService(_factory, TimeProvider.System);
+            new FixedTimeProvider(Now));
+        _stats = new StatsService(_factory, new FixedTimeProvider(Now));
     }
 
     public void Dispose() => _db.Dispose();
 
-    private static DateTimeOffset Now => DateTimeOffset.Now;
+    // Mốc cố định (mirror StatsServiceTests) — StatsService query với FixedTimeProvider cùng
+    // mốc; seed event lùi 30s để nằm trong window [nửa đêm UTC, now] (lọc Timestamp <= now).
+    // Trước đây seed theo Now thật +1s/+2s là timestamp tương lai → bị loại khỏi snapshot.
+    // Writer sweep 30 phút cũng so với đồng hồ này — nếu writer chạy giờ thật, entry
+    // 2026-10-11 bị coi là "quá cũ" và sweep trước khi terminal kịp ghi row.
+    private static readonly DateTimeOffset Now = new(2026, 10, 11, 15, 30, 0, TimeSpan.Zero);
 
     private List<LogEntry> Rows()
     {
@@ -47,7 +52,7 @@ public class ObservabilityStatsDimensionsContractTests : IDisposable
     /// <summary>Mô phỏng 1 request qua combo: alias → attempt route (model lá + account) → terminal.</summary>
     private void WriteComboRequest(string id, string alias, string resolvedModel, string account)
     {
-        var t0 = Now;
+        var t0 = Now.AddSeconds(-30);
         _feed.Publish(new TraceEvent(id, TraceStage.Received, alias, null,
             null, null, null, null, t0));
         _feed.Publish(new TraceEvent(id, TraceStage.Attempt, alias,
@@ -87,7 +92,7 @@ public class ObservabilityStatsDimensionsContractTests : IDisposable
     public async Task Failover_TwoAttempts_RequestCountIsOne_AttemptIsSeparateDimension()
     {
         // 1 request failover: 2 attempt event, 1 dòng terminal
-        var t0 = Now;
+        var t0 = Now.AddSeconds(-30);
         _feed.Publish(new TraceEvent("r1", TraceStage.Received, "combo-x", null,
             null, null, null, null, t0));
         _feed.Publish(new TraceEvent("r1", TraceStage.Attempt, "combo-x",
@@ -118,7 +123,7 @@ public class ObservabilityStatsDimensionsContractTests : IDisposable
         {
             db.LogEntries.Add(new LogEntry
             {
-                Timestamp = DateTimeOffset.UtcNow,
+                Timestamp = Now.AddSeconds(-30),
                 Severity = LogSeverity.Info,
                 Category = LogCategory.Request,
                 Message = "Request cũ",
