@@ -1,3 +1,4 @@
+@using RouterBalancing.Core.Domain
 @using RouterBalancing.Core.Engine
 @inject ITraceFeed Feed
 @inject IApiMonitorStore Store
@@ -193,6 +194,10 @@
                 {
                     <span>@detail.Model</span>
                 }
+                @* Combo → model thật (spec 005 US1/D2): thiếu route/resolved (trail evicted,
+                   data cũ) → "—" tại chỗ, KHÔNG suy diễn từ alias *@
+                <span>@L["detail.combo"] @(detail.ComboLabel ?? "—")</span>
+                <span>@L["detail.resolvedModel"] @(detail.ResolvedModel ?? "—")</span>
                 @if (_clientLabel is { } client)
                 {
                     <span>@L["trace.detail.client"] @client</span>
@@ -274,10 +279,19 @@
                         @MonitorFormat.Throughput(record)
                     </span>
                     <span class="trace-detail-metric">
-                        <i class="trace-detail-dot @TraceColors.ForState(record.State)"></i>
+                        <i class="trace-detail-dot @TraceColors.ForState(record)"></i>
                         <span class="trace-detail-metric__label">@L["detail.status"]</span>
                         @StatusText(record).Text
                     </span>
+                    @* Nguồn hủy chỉ có nghĩa khi request bị hủy (spec 005 D3); null (data cũ,
+                       plumbing chưa nối) → "—" thay vì đoán *@
+                    @if (record.State == ApiCallState.Cancelled)
+                    {
+                        <span class="trace-detail-metric">
+                            <span class="trace-detail-metric__label">@L["detail.cancelSource"]</span>
+                            @(CancelSourceLabel(record.CancelSource) ?? "—")
+                        </span>
+                    }
                 </div>
             }
 
@@ -541,8 +555,37 @@
         var model = events.FirstOrDefault()?.Model is { Length: > 0 } firstModel
             ? firstModel
             : record?.Model;
-        return new DetailView(id, model, startedAt, durationText, BuildTrailRows(events));
+
+        // Combo + model thật của attempt CUỐI mang dữ liệu (spec 005 D2/D4): Route.ResolvedModel
+        // là model lá (kể cả direct/pin); breadcrumb lồng từ ComboPath. Không có event nào mang
+        // → "—" ở header (fallback record.Combo — snapshot attempt cuối store đã giữ).
+        var resolvedModel = events.Select(e => e.Route?.ResolvedModel).LastOrDefault(m => m is not null);
+        var lastRouted = events.Select(e => e.Route).LastOrDefault(r => r?.Combo is not null)
+            ?? (record?.Combo is { } combo ? new TraceRoute(combo, record?.Provider, record?.Account) : null);
+
+        return new DetailView(id, model, resolvedModel, ComboLabel(lastRouted),
+            startedAt, durationText, BuildTrailRows(events));
     }
+
+    /// <summary>Nhãn combo cho header: breadcrumb "root › con" khi combo lồng (ComboPath ≥2 hop,
+    /// mockup B), ngược lại tên combo; <see langword="null"/> khi chưa có route.</summary>
+    private static string? ComboLabel(TraceRoute? route) => route switch
+    {
+        null => null,
+        { ComboPath.Count: > 1 } nested => string.Join(" › ", nested.ComboPath.Select(h => h.Name)),
+        _ => route.Combo,
+    };
+
+    /// <summary>Nhãn nguồn hủy (spec 005 D3) — <see langword="null"/> khi nguồn chưa xác định
+    /// (event không mang, data cũ): caller hiện "—" hoặc bỏ trống, không suy diễn.</summary>
+    private string? CancelSourceLabel(RequestCancelSource? source) => source switch
+    {
+        RequestCancelSource.Client => L["trace.cancel.client"],
+        RequestCancelSource.UserApi => L["trace.cancel.userApi"],
+        RequestCancelSource.System => L["trace.cancel.system"],
+        RequestCancelSource.Upstream => L["trace.cancel.upstream"],
+        _ => null,
+    };
 
     /// <summary>
     /// Dựng các dòng timeline từ event của một request, giữ nguyên thứ tự publish.
@@ -596,7 +639,7 @@
                     e.Success == false ? L["trace.detail.failed"] : L["trace.detail.done"],
                     status.Text, status.IsBad || e.Success == false),
                 TraceStage.Canceled => new TrailRow(offset, L["trace.detail.cancelled"],
-                    string.Empty, false),
+                    CancelSourceLabel(e.CancelSource) ?? string.Empty, false),
                 _ => new TrailRow(offset, string.Empty, string.Empty, false),
             });
         }
@@ -644,6 +687,7 @@
     private sealed record TrailRow(string Offset, string Tag, string Detail, bool Bad);
 
     /// <summary>Dữ liệu render modal chi tiết — null khi <see cref="RequestId"/> chưa gán.</summary>
-    private sealed record DetailView(string Id, string? Model, DateTimeOffset? StartedAt,
-        string? DurationText, IReadOnlyList<TrailRow> Rows);
+    private sealed record DetailView(string Id, string? Model, string? ResolvedModel,
+        string? ComboLabel, DateTimeOffset? StartedAt, string? DurationText,
+        IReadOnlyList<TrailRow> Rows);
 }

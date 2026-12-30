@@ -43,6 +43,18 @@ internal static class TraceColors
         ApiCallState.Done => "trace-dot--green",
         ApiCallState.Error => "trace-dot--red",
         ApiCallState.Cancelled => "trace-dot--yellow",
+        // Waiting (chờ slot, spec 005 D1): dot trắng + ring vàng đứt — cùng visual marker
+        // Parked trên Live Trace, phân biệt với Queued trắng trơn mà không thêm màu mới
+        ApiCallState.Waiting => "trace-dot--white trace-dot--park",
         _ => "trace-dot--white",
     };
+
+    /// <summary>
+    /// Màu dot cho một record monitor — trạng thái CHỈ qua mapping trung tâm
+    /// <see cref="LifecycleMapping.MonitorState(ApiCallRecord?)"/> (spec 005 D10: UI không
+    /// tự map); record từ <c>Store.Snapshot()</c> luôn còn trong ring nên fallback
+    /// <see cref="ApiCallRecord.State"/> chỉ là phòng hờ type-system, không phải suy đoán.
+    /// </summary>
+    public static string ForState(ApiCallRecord record) =>
+        ForState(LifecycleMapping.MonitorState(record) ?? record.State);
 }

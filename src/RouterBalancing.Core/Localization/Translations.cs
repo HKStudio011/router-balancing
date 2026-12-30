@@ -41,6 +41,8 @@ public static class Translations
         ["trace.count.ok"] = "OK",
         ["trace.count.error"] = "error",
         ["trace.count.cancelled"] = "cancel",
+        // Trạng thái Waiting (spec 005 D1 — park sau khi từng dispatch)
+        ["trace.count.waiting"] = "waiting",
         ["trace.more"] = "+{0}",
         ["trace.idleAccounts"] = "+{0} idle",
         ["trace.moreAccounts"] = "+{0} more",
@@ -118,6 +120,14 @@ public static class Translations
         ["detail.response"] = "Response",
         ["detail.unavailable"] = "No longer in memory.",
         ["detail.traceGone"] = "Beyond trace history.",
+        // Combo → model thật + nguồn hủy (spec 005 D2/D3) — thiếu dữ liệu → "—", không suy diễn
+        ["detail.combo"] = "Combo",
+        ["detail.resolvedModel"] = "Resolved model",
+        ["detail.cancelSource"] = "Cancel source",
+        ["trace.cancel.client"] = "Client disconnected",
+        ["trace.cancel.userApi"] = "Cancelled by user/API",
+        ["trace.cancel.system"] = "Cancelled by system (shutdown/update)",
+        ["trace.cancel.upstream"] = "Cancelled due to upstream failure",
 
         ["common.copied"] = "Copied",
 
@@ -605,6 +615,8 @@ public static class Translations
         ["trace.count.ok"] = "OK",
         ["trace.count.error"] = "lỗi",
         ["trace.count.cancelled"] = "cancel",
+        // Trạng thái Waiting (spec 005 D1 — park sau khi từng dispatch)
+        ["trace.count.waiting"] = "chờ slot",
         ["trace.more"] = "+{0}",
         ["trace.idleAccounts"] = "+{0} idle",
         ["trace.moreAccounts"] = "+{0} tài khoản",
@@ -682,6 +694,14 @@ public static class Translations
         ["detail.response"] = "Response",
         ["detail.unavailable"] = "Không còn trong bộ nhớ.",
         ["detail.traceGone"] = "Đã vượt lịch sử trace.",
+        // Combo → model thật + nguồn hủy (spec 005 D2/D3) — thiếu dữ liệu → "—", không suy diễn
+        ["detail.combo"] = "Combo",
+        ["detail.resolvedModel"] = "Model thật",
+        ["detail.cancelSource"] = "Nguồn huỷ",
+        ["trace.cancel.client"] = "Client ngắt kết nối",
+        ["trace.cancel.userApi"] = "Huỷ từ user/API",
+        ["trace.cancel.system"] = "Huỷ bởi hệ thống (shutdown/update)",
+        ["trace.cancel.upstream"] = "Huỷ do lỗi upstream",
 
         ["common.copied"] = "Đã sao chép",
 
