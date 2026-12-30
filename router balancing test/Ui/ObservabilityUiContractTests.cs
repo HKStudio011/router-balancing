@@ -55,7 +55,9 @@ public sealed class ObservabilityUiContractTests
         // Key mới phải được định nghĩa đúng tên trong Translations (en + vi) — lệch tên
         // làm LocalizationService trả chính key ra UI (rò key ra màn hình)
         var source = File.ReadAllText(SourcePath("src", "RouterBalancing.Core", "Localization", "Translations.cs"));
-        foreach (var key in new[] { "trace.count.waiting", "detail.combo", "detail.resolvedModel", "detail.cancelSource" })
+        // 4 key cancel được khóa presence trong razor (test nguồn huỷ) — khóa cả định nghĩa tại đây:
+        // thiếu định nghĩa thì LocalizationService trả chính key ra màn hình.
+        foreach (var key in new[] { "trace.count.waiting", "detail.combo", "detail.resolvedModel", "detail.cancelSource", "trace.cancel.client", "trace.cancel.userApi", "trace.cancel.system", "trace.cancel.upstream" })
             Assert.Equal(2, Regex.Matches(source, Regex.Escape($@"""{key}""]")).Count);
     }
 
