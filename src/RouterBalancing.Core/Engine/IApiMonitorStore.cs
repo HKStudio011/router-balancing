@@ -19,6 +19,13 @@ public enum ApiCallState
 
     /// <summary>Bị hủy — feed phát <c>Canceled</c>.</summary>
     Cancelled,
+
+    /// <summary>
+    /// Đã từng dispatch nhưng bị đẩy về queue chờ slot (feed phát <c>Parked</c>) —
+    /// spec 005 D1. Append CUỐI enum: <see cref="ApiCallState"/> serialize qua IPC
+    /// (MonitorSnapshot/KeeperEventBus), thêm member giữa phải renumber — cấm.
+    /// </summary>
+    Waiting,
 }
 
 /// <summary>
