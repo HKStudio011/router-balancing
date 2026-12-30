@@ -33,8 +33,10 @@ public sealed record TraceHop(string Name, ComboMode Mode);
 /// <param name="Combo">Combo id đã chọn.</param>
 /// <param name="Provider">Provider id đã chọn.</param>
 /// <param name="Account">Tài khoản provider đã dùng.</param>
-/// <param name="ComboPath">Đường đi combo root→leaf (không gồm leaf) khi resolve qua combo
-/// lồng nhau — <see langword="null"/> khi flat path hoặc combo 1 cấp (UI giữ breadcrumb cũ).</param>
+/// <param name="ComboPath">Đường đi combo root→leaf (không gồm leaf) gồm cả combo gốc —
+/// combo 1 cấp trả <c>[root]</c> 1 hop, KHÔNG phải null (khớp <c>ComboPathOf</c>: DFS thêm
+/// hop cho mọi ComboUnit đi qua, kể cả gốc). <see langword="null"/> chỉ khi flat path
+/// (direct/pin không qua combo). UI vẽ breadcrumb khi ≥2 hop; 1 hop giữ tên combo.</param>
 /// <param name="ResolvedModel">Model LÁ thật của attempt (kể cả direct/pin không qua combo) —
 /// <see langword="null"/> khi chưa xác định; <see cref="TraceEvent.Model"/> vẫn là alias client
 /// gửi (CHOT plan §1, spec 005 D2 — không suy diễn model thật từ alias).</param>
