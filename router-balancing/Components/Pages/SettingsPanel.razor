@@ -489,9 +489,54 @@
     /// <summary>
     /// Dòng trạng thái export — đủ counter của DatasetStats (spec §7.7 + v2 §7.2:
     /// <see cref="DatasetStats.SkippedSynthetic"/> cho completion do sidecar tự tổng hợp).
+    /// Dung lượng {1} là số THỰC trên đĩa (không phải counter phiên BytesWritten — counter đó
+    /// reset khi app/Keeper restart, từng khiến UI hiển thị "0 MB" dù file đầy).
     /// </summary>
     private string DatasetStatsLine() =>
-        DatasetStatsFormatter.Format(Dataset.Stats, key => L[key]);
+        DatasetStatsFormatter.Format(Dataset.Stats, SampleDatasetDiskBytes(), key => L[key]);
+
+    private long _datasetDiskBytes;
+    private long _datasetDiskSampledAtMs;
+    private bool _datasetDiskErrorLogged;
+
+    /// <summary>
+    /// Tổng byte file trong thư mục dataset (gồm payloads/). Throttle 2s: Changed fire mỗi record
+    /// và render gọi lại dòng này — enumerate nghìn file mỗi lần là lãng phí IO; đủ mới vì đĩa
+    /// chỉ đổi khi writer ghi xong, độ trễ 2s không ảnh hưởng quyết định nào của user.
+    /// </summary>
+    private long SampleDatasetDiskBytes()
+    {
+        var now = Environment.TickCount64;
+        if (now - _datasetDiskSampledAtMs < 2000)
+            return _datasetDiskBytes;
+        _datasetDiskSampledAtMs = now;
+        try
+        {
+            var dir = DatasetPaths.Resolve(_draft.DatasetExportPath);
+            if (!Directory.Exists(dir))
+            {
+                _datasetDiskBytes = 0;
+                _datasetDiskErrorLogged = false;
+                return 0;
+            }
+            long total = 0;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                total += new FileInfo(file).Length;
+            _datasetDiskBytes = total;
+            _datasetDiskErrorLogged = false;
+        }
+        catch (Exception ex)
+        {
+            // Lỗi đĩa/quyền: giữ số lần đo trước — fail-open. Log chỉ LẦN ĐẦU của chuỗi lỗi
+            // liên tiếp (render lặp 2s/lần sẽ spam nếu log mỗi lần); đo lại thành công thì reset.
+            if (!_datasetDiskErrorLogged)
+            {
+                _datasetDiskErrorLogged = true;
+                Log.Error("Đo dung lượng thư mục dataset thất bại.", ex);
+            }
+        }
+        return _datasetDiskBytes;
+    }
 
     /// <summary>Mở explorer vào thư mục dataset (chỉ Windows — spec §7.7); lỗi không được nổ circuit.</summary>
     private void OpenDatasetFolder()
