@@ -113,7 +113,9 @@ public sealed class KeeperControlService : KeeperControlGrpc.KeeperControlServic
 
     /// <summary>Rút Pending chưa dispatch sau khi đã fence new Holding.</summary>
     public override Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand request,
-        ServerCallContext context) => _lifecycle.WithdrawPending(request, _pendingRequests, context.CancellationToken);
+        ServerCallContext context) =>
+        // Truyền trace để lifecycle phát event Canceled nguồn System tại điểm rút (spec 005 D3)
+        _lifecycle.WithdrawPending(request, _pendingRequests, context.CancellationToken, _trace);
 
     /// <summary>Drain/close Dataset writer trước khi Owner activate generation mới.</summary>
     public override async Task<Acknowledgement> DrainDataset(HandoffCommand request, ServerCallContext context)

@@ -41,8 +41,9 @@ public sealed record StatsBreakdownRow(string Key, int Requests, int Errors, lon
 /// UTC); bucket rỗng trả 0.
 /// </param>
 /// <param name="ByProvider">Breakdown theo <c>ProviderKey ?? "—"</c>, sort Requests desc.</param>
-/// <param name="ByModel">Breakdown theo <c>ModelKey ?? "—"</c>, sort Requests desc.</param>
+/// <param name="ByModel">Breakdown theo model lá thật <c>ResolvedModelKey ?? "—"</c> — KHÔNG suy diễn từ alias <c>ModelKey</c> (spec 005 D6/FR-010); sort Requests desc.</param>
 /// <param name="ByClientKey">Breakdown theo tên client key (Name); "—" khi ClientKeyId NULL; id khi key đã bị xóa khỏi bảng — sort Requests desc.</param>
+/// <param name="ByAccount">Breakdown theo <c>AccountName ?? "—"</c> — snapshot TÊN account (spec 005 D5), rename-resilient; sort Requests desc.</param>
 public sealed record StatsSnapshot(
     DateTimeOffset From, DateTimeOffset To,
     int Requests, int Ok, int Errors, int Cancelled,
@@ -51,4 +52,7 @@ public sealed record StatsSnapshot(
     IReadOnlyList<StatsBucket> Buckets,
     IReadOnlyList<StatsBreakdownRow> ByProvider,
     IReadOnlyList<StatsBreakdownRow> ByModel,
-    IReadOnlyList<StatsBreakdownRow> ByClientKey);
+    IReadOnlyList<StatsBreakdownRow> ByClientKey,
+    // Append-cuối (quy ước record T004 review N1 — snapshot này không qua KeeperEventBus,
+    // chỉ query in-process, nhưng giữ nguyên quy tắc cho nhất quán)
+    IReadOnlyList<StatsBreakdownRow> ByAccount);

@@ -63,8 +63,13 @@ public sealed class RequestJournalWriter : IRequestJournalWriter
     /// <param name="Combo">Combo id từ attempt gần nhất.</param>
     /// <param name="Provider">Provider id từ attempt gần nhất — attempt mới nhất đè.</param>
     /// <param name="Account">Account từ attempt gần nhất.</param>
+    /// <param name="ResolvedModel">Model thật (lá cuối) từ attempt gần nhất — attempt mới nhất đè
+    /// (<see cref="TraceRoute.ResolvedModel"/> do dispatcher publish trên Attempt event).</param>
+    /// <param name="CancelSource">Nguồn gây hủy từ event terminal — chỉ nhận khi event mang
+    /// nguồn thật, không suy diễn (spec 005 D3).</param>
     private sealed record Pending(DateTimeOffset StartedAt, string Model, long? ClientKeyId,
-        string? Combo, string? Provider, string? Account);
+        string? Combo, string? Provider, string? Account,
+        string? ResolvedModel, RequestCancelSource? CancelSource);
 
     /// <summary>Nhận event từ feed: sweep entry cũ, cập nhật map hoặc ghi dòng terminal.</summary>
     /// <param name="e">Event trace vừa được publish.</param>
@@ -82,7 +87,7 @@ public sealed class RequestJournalWriter : IRequestJournalWriter
                     // TryAdd fail → thử merge ClientKeyId (priority-update có thể đến trước
                     // Received thật — xem MergeClientKeyId).
                     if (!_active.TryAdd(e.RequestId,
-                            new Pending(e.At, e.Model, e.ClientKeyId, null, null, null)))
+                            new Pending(e.At, e.Model, e.ClientKeyId, null, null, null, null, null)))
                         MergeClientKeyId(e);
                     break;
                 case TraceStage.DispatchStarted:
@@ -150,6 +155,8 @@ public sealed class RequestJournalWriter : IRequestJournalWriter
             Combo = e.Route.Combo,
             Provider = e.Route.Provider,
             Account = e.Route.Account,
+            // Model lá thật từ attempt — attempt mới nhất đè, cùng pattern Combo/Account (spec 005 D2)
+            ResolvedModel = e.Route.ResolvedModel,
         };
         _active.TryUpdate(e.RequestId, updated, current);
     }
@@ -164,6 +171,11 @@ public sealed class RequestJournalWriter : IRequestJournalWriter
     {
         if (!_active.TryGetValue(e.RequestId, out var pending))
             return; // entry đã sweep hoặc không thấy Received — thiếu StartedAt không tính được DurationMs
+
+        // Nguồn cancel chỉ nhận khi event THẬT SỰ mang nó (chỉ Canceled theo design) —
+        // không suy diễn từ outcome (spec 005 D3)
+        if (e.CancelSource is { } source)
+            pending = pending with { CancelSource = source };
 
         var written = false;
         LogEntry? entry = null;
@@ -252,6 +264,14 @@ public sealed class RequestJournalWriter : IRequestJournalWriter
             Outcome = outcome,
             ProviderKey = pending.Provider,
             ModelKey = pending.Model,
+            // Snapshot theo tên/giá trị tại thời điểm terminal (spec 005 D2/D4/D5): data cũ
+            // hoặc cancel trước attempt → null → UI hiện "không rõ", không suy diễn từ alias
+            ResolvedModelKey = pending.ResolvedModel,
+            ComboKey = pending.Combo,
+            AccountName = pending.Account,
+            // Nguồn cancel từ event terminal (capture ở WriteTerminal) — null = không rõ,
+            // mapping outcome nguồn đã có sẵn: Upstream đi kèm FailureKind network → Error
+            CancelSource = pending.CancelSource,
             // Cancelled không có HTTP status trả về client (spec §4)
             HttpStatus = outcome == RequestOutcome.Cancelled ? null : e.Status,
         };

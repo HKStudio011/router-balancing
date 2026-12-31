@@ -275,7 +275,8 @@ public sealed class ApiMonitorStore : IApiMonitorStore
     }
 
     /// <summary>
-    /// Nhận event từ feed: tạo skeleton nếu chưa có record, rồi chuyển trạng thái theo stage.
+    /// Nhận event từ feed: tạo skeleton nếu chưa có record, rồi map trạng thái qua
+    /// <see cref="LifecycleMapping"/> (một nguồn duy nhất — audit §2) + merge field theo stage.
     /// </summary>
     /// <param name="e">Event trace vừa được publish.</param>
     private void OnPublished(TraceEvent e)
@@ -286,6 +287,10 @@ public sealed class ApiMonitorStore : IApiMonitorStore
             {
                 var index = GetOrCreate(e.RequestId, e.Model, e.At);
                 var current = _calls[index];
+                // State đến từ MỘT nguồn duy nhất LifecycleMapping (audit §2 + D1/D10):
+                // Parked sau khi từng dispatch → Waiting (không treo Running); stage lạ →
+                // null → giữ state hiện có (fail-open, như nhánh `_` cũ).
+                var mapped = LifecycleMapping.MonitorState(e, current.State) ?? current.State;
                 var updated = e.Stage switch
                 {
                     // Received: skeleton vừa tạo ở trên đã đúng (Queued); record có sẵn chỉ merge
@@ -293,23 +298,24 @@ public sealed class ApiMonitorStore : IApiMonitorStore
                     // RequestJournalWriter.MergeClientKeyId: priority-update (RequestQueue.
                     // PublishPriorityUpdate) cũng phát stage Received với ClientKeyId=null, nên
                     // null KHÔNG được xóa id đã lấy từ Received đầu tiên của ProxyApp.
+                    // State KHÔNG đụng — re-publish G2/G3 không được demote Running → Queued.
                     TraceStage.Received => current with { ClientKeyId = e.ClientKeyId ?? current.ClientKeyId },
                     TraceStage.DispatchStarted => current with
                     {
-                        State = ApiCallState.Running,
+                        State = mapped,
                         Mode = e.Mode,
                     },
                     // Attempt cuối thắng: attempt mới nhất đè route; prompt/mode giữ nguyên
                     TraceStage.Attempt => current with
                     {
-                        State = ApiCallState.Running,
+                        State = mapped,
                         Combo = e.Route?.Combo,
                         Provider = e.Route?.Provider,
                         Account = e.Route?.Account,
                     },
                     TraceStage.Finished => current with
                     {
-                        State = e.Success == true ? ApiCallState.Done : ApiCallState.Error,
+                        State = mapped,
                         // Status null (lỗi mạng) giữ status tạm do RecordError ghi, không đè
                         Status = e.Status ?? current.Status,
                         Success = e.Success,
@@ -317,11 +323,18 @@ public sealed class ApiMonitorStore : IApiMonitorStore
                     },
                     TraceStage.Canceled => current with
                     {
-                        State = ApiCallState.Cancelled,
+                        State = mapped,
                         CompletedAt = e.At,
+                        // Nguồn cancel (spec 005 D3): nguồn điểm phát (RequestCancelService/
+                        // WithdrawPending) publish TRƯỚC event terminal H4 (FIFO feed) —
+                        // nguồn ĐẦU TIÊN thắng, event H4 (null hoặc fallback Client/Upstream)
+                        // không đè nguồn đã biết — cùng luật "không đè giá trị đã có" của
+                        // ClientKeyId.
+                        CancelSource = current.CancelSource ?? e.CancelSource,
                     },
-                    // Parked: marker Live Trace — monitor giữ nguyên state (spec §2.5)
-                    TraceStage.Parked => current,
+                    // Parked (D1): state qua LifecycleMapping — từng dispatch → Waiting;
+                    // chưa dispatch giữ Queued; đã terminal không hồi sinh
+                    TraceStage.Parked => current with { State = mapped },
                     _ => current,
                 };
 

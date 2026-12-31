@@ -219,7 +219,7 @@ public class ApiMonitorStoreTests
     }
 
     [Fact]
-    public void ParkedEvent_KeepsCurrentState()
+    public void ParkedEvent_MarksWaiting()
     {
         _store.StartRequest("r1", "m1", Bytes(Prompt));
         _feed.Publish(Ev("r1", TraceStage.DispatchStarted, "m1", At));
@@ -227,8 +227,10 @@ public class ApiMonitorStoreTests
 
         _feed.Publish(Ev("r1", TraceStage.Parked, "m1", At));
 
-        // Marker chỉ dành cho Live Trace (spec §2.5) — monitor không đổi state
-        Assert.Equal(ApiCallState.Running, _store.Find("r1")!.State);
+        // D1 (spec 005): park sau dispatch → Waiting — monitor treo Running khi request đang
+        // chờ slot là trạng thái giả (FR-003/SC-002); assert cũ "giữ Running" mô tả hành vi
+        // đã được map lại qua LifecycleMapping
+        Assert.Equal(ApiCallState.Waiting, _store.Find("r1")!.State);
     }
 
     [Fact]

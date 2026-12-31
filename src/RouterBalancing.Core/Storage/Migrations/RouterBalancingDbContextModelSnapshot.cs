@@ -162,11 +162,20 @@ namespace RouterBalancing.Core.Storage.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("AccountName")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("CancelSource")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Category")
                         .HasColumnType("INTEGER");
 
                     b.Property<long?>("ClientKeyId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("ComboKey")
+                        .HasColumnType("TEXT");
 
                     b.Property<int?>("CompletionTokens")
                         .HasColumnType("INTEGER");
@@ -206,6 +215,9 @@ namespace RouterBalancing.Core.Storage.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResolvedModelKey")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("Severity")

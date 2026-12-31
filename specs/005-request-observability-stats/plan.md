@@ -64,11 +64,11 @@ router-balancing/vite-project/src/  # chỉ nếu cần class/style mới; chạ
 5. Integration test combo/failover và dữ liệu cũ.
 6. Full suite, review, convergence.
 
-## Open questions before implementation
+## Open questions - DA CHOT (nguoi dung duyet 2026-12-30)
 
-- Model thật nên ghi vào `ModelKey` hiện có hay thêm `ResolvedModelKey` để giữ alias ban đầu?
-- Account snapshot cần tên hay id? Stats rename-resilience nên nghiêng về tên snapshot như provider/model.
-- API Monitor nên hiển thị bao nhiêu trạng thái: gộp vào 5 state hiện có hay mở rộng enum?
+1. **Model that ghi vao dau?** CHOT: them cot ResolvedModelKey moi (EF migration nho); ModelKey giu nguyen = model alias/yeu cau ban dau. US1 yeu cau hien ca hai.
+2. **Account snapshot luu ten hay id?** CHOT: luu **ten snapshot** (rename-resilient) — nhat quan voi cach provider/model dang lam; id khong rename-safe.
+3. **API Monitor states?** CHOT: audit truth table (Task 001) quyet dinh — uu tien mapping nhat quan tu 5 state hien co; chi tach state (vi du: client-disconnect khoi Cancelled) neu audit cho thieu.
 
 ## Risks
 

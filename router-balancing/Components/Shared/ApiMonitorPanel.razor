@@ -123,6 +123,7 @@
        50 record trong ring, cùng nguồn với bảng bên dưới. Live Trace không còn count row. *@
     <div class="monitor-strip">
         <span><i class="monitor-dot @TraceColors.ForState(ApiCallState.Queued)"></i><b>@QueuedCount</b> @L["trace.count.queued"]</span>
+        <span><i class="monitor-dot @TraceColors.ForState(ApiCallState.Waiting)"></i><b>@WaitingCount</b> @L["trace.count.waiting"]</span>
         <span class="monitor-stat--running"><i class="monitor-dot @TraceColors.ForState(ApiCallState.Running)"></i><b>@RunningCount</b> @L["trace.count.running"]</span>
         <span class="monitor-stat--ok"><i class="monitor-dot @TraceColors.ForState(ApiCallState.Done)"></i><b>@OkCount</b> @L["trace.count.ok"]</span>
         <span class="monitor-stat--error"><i class="monitor-dot @TraceColors.ForState(ApiCallState.Error)"></i><b>@ErrorCount</b> @L["trace.count.error"]</span>
@@ -149,10 +150,10 @@
             @* Row click → popup chi tiết dùng chung (Task 5) — cùng popup với circle Live Trace *@
             @foreach (var record in _rows)
             {
-                @* Pulse chỉ thêm khi Running — tách biến để Razor khỏi parse string literal nhúng trong attribute *@
-                var dotClass = record.State == ApiCallState.Running
-                    ? TraceColors.ForState(record.State) + " monitor-dot--pulse"
-                    : TraceColors.ForState(record.State);
+                @* Dot + pulse qua TraceColors.ForState(record) — mapping trung tâm bên trong;
+                   pulse chỉ khi Running — tách biến để Razor khỏi parse string literal nhúng trong attribute *@
+                var dotClass = TraceColors.ForState(record)
+                    + (record.State == ApiCallState.Running ? " monitor-dot--pulse" : "");
                 <div class="monitor-row" @key="record.RequestId"
                      @onclick="() => OpenDetail(record.RequestId)">
                     <i class="monitor-dot @dotClass"></i>
@@ -181,17 +182,20 @@
     // Component đã gỡ — callback fire-and-forget không được StateHasChanged sau dispose
     private bool _disposed;
 
-    // Đếm theo state cho strip gộp — semantics "50 request gần nhất" (ring), không phải "live trên sơ đồ"
-    private int QueuedCount => _rows.Count(r => r.State == ApiCallState.Queued);
+    // Đếm theo state cho strip gộp — semantics "50 request gần nhất" (ring), không phải "live trên sơ đồ".
+    // Trạng thái CHỈ đọc qua mapping trung tâm (spec 005 D10 — LifecycleMapping là nguồn duy nhất).
+    private int QueuedCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Queued);
 
-    private int RunningCount => _rows.Count(r => r.State == ApiCallState.Running);
+    private int WaitingCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Waiting);
 
-    private int OkCount => _rows.Count(r => r.State == ApiCallState.Done);
+    private int RunningCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Running);
+
+    private int OkCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Done);
 
     /// <summary>Chỉ tính Error, không tính Cancelled (hủy là chủ đích của client).</summary>
-    private int ErrorCount => _rows.Count(r => r.State == ApiCallState.Error);
+    private int ErrorCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Error);
 
-    private int CancelledCount => _rows.Count(r => r.State == ApiCallState.Cancelled);
+    private int CancelledCount => _rows.Count(r => LifecycleMapping.MonitorState(r) == ApiCallState.Cancelled);
 
     /// <summary>Latency trung bình các request đã hoàn tất — "—" khi chưa request nào xong.</summary>
     private string AvgLatency

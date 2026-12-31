@@ -46,7 +46,8 @@ public sealed class StatsService : IStatsService
                 && e.Timestamp >= from
                 && e.Timestamp <= now)
             .Select(e => new TerminalRow(e.Outcome!.Value, e.DurationMs, e.ProviderKey,
-                e.ModelKey, e.ClientKeyId, e.RequestId, e.Timestamp))
+                e.ModelKey, e.ClientKeyId, e.RequestId, e.Timestamp,
+                e.ResolvedModelKey, e.AccountName))
             .ToListAsync(ct);
 
         var usages = await db.LogEntries.AsNoTracking()
@@ -80,7 +81,12 @@ public sealed class StatsService : IStatsService
         var tokensByRequest = IndexTokensByRequestId(usages);
         var buckets = BuildBuckets(terminals, tokensByRequest, from, bucketCount, bucketStep);
         var byProvider = BuildBreakdown(terminals, t => t.ProviderKey ?? "—", tokensByRequest);
-        var byModel = BuildBreakdown(terminals, t => t.ModelKey ?? "—", tokensByRequest);
+        // ByModel nhóm theo model LÁ thật (ResolvedModelKey snapshot từ attempt — spec 005
+        // D6/FR-010), KHÔNG suy diễn từ ModelKey (alias client gửi); journal cũ thiếu snapshot
+        // → nhóm "—" (không rõ)
+        var byModel = BuildBreakdown(terminals, t => t.ResolvedModelKey ?? "—", tokensByRequest);
+        // ByAccount theo TÊN account snapshot (spec 005 D5) — data cũ thiếu snapshot → "—"
+        var byAccount = BuildBreakdown(terminals, t => t.AccountName ?? "—", tokensByRequest);
         var byClientKey = BuildBreakdown(terminals,
             t => t.ClientKeyId is not { } id ? "—" : clientKeyNames.GetValueOrDefault(id, id.ToString()),
             tokensByRequest);
@@ -91,7 +97,7 @@ public sealed class StatsService : IStatsService
             errorRate, avgLatency, p95Latency,
             usages.Sum(u => (long)(u.PromptTokens ?? 0)),
             usages.Sum(u => (long)(u.CompletionTokens ?? 0)),
-            buckets, byProvider, byModel, byClientKey);
+            buckets, byProvider, byModel, byClientKey, byAccount);
     }
 
     /// <summary>
@@ -232,8 +238,10 @@ public sealed class StatsService : IStatsService
     }
 
     /// <summary>Dòng terminal projection — chỉ cột cần cho aggregate (không materialize toàn entity).</summary>
+    // Cột snapshot spec 005 append cuối record — khớp thứ tự projection trong GetRangeAsync
     private sealed record TerminalRow(RequestOutcome Outcome, int? DurationMs, string? ProviderKey,
-        string? ModelKey, long? ClientKeyId, string? RequestId, DateTimeOffset Timestamp);
+        string? ModelKey, long? ClientKeyId, string? RequestId, DateTimeOffset Timestamp,
+        string? ResolvedModelKey, string? AccountName);
 
     /// <summary>Dòng usage projection — cột token + RequestId để join.</summary>
     private sealed record UsageRow(string? RequestId, int? PromptTokens, int? CompletionTokens);

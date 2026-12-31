@@ -1,5 +1,6 @@
 using Grpc.Core;
 using RouterBalancing.Contracts.Keeper.V1;
+using RouterBalancing.Core.Domain;
 using RouterBalancing.Core.Engine;
 using RouterBalancing.Keeper.Requests;
 using CoreRequestPriority = RouterBalancing.Core.Engine.RequestPriority;
@@ -204,8 +205,14 @@ public sealed class KeeperLifecycle
     }
 
     /// <summary>Fence new rồi chờ submissions quiesce trước khi rút queue thật.</summary>
+    /// <param name="command">Lệnh handoff yêu cầu rút pending.</param>
+    /// <param name="pendingRequests">Registry request pending của generation.</param>
+    /// <param name="cancellationToken">Token huỷ khi chờ submissions quiesce.</param>
+    /// <param name="trace">Feed trace để phát event Canceled mang nguồn System tại điểm rút
+    /// (spec 005 D3) — optional: caller không truyền (test) thì không phát event.</param>
     public async Task<WithdrawPendingResponse> WithdrawPending(HandoffCommand command,
-        KeeperPendingRequestRegistry pendingRequests, CancellationToken cancellationToken = default)
+        KeeperPendingRequestRegistry pendingRequests, CancellationToken cancellationToken = default,
+        ITraceFeed? trace = null)
     {
         ArgumentNullException.ThrowIfNull(pendingRequests);
         lock (_sync)
@@ -245,6 +252,13 @@ public sealed class KeeperLifecycle
         {
             var (queued, envelope) = validated[index];
             pendingRequests.MarkWithdrawn(queued.Id);
+            // Nguồn điểm phát (spec 005 D3): rút pending là System (shutdown/update handoff),
+            // KHÔNG phải cancel của client/user. Publish TRƯỚC TrySetResult — TraceFeed FIFO
+            // nên journal/monitor nhận System trước event H4; trường hợp client cũng ngắt đúng
+            // lúc handoff (trường hợp mơ hồ) giữ System vì withdraw mới là điểm huỷ thật sự.
+            trace?.Publish(new TraceEvent(queued.Id, TraceStage.Canceled, queued.Model,
+                null, null, null, null, null, DateTimeOffset.Now,
+                CancelSource: RequestCancelSource.System));
             removed[index].Completion.TrySetResult(new DispatchOutcome.Cancelled());
             response.Requests.Add(envelope);
         }
