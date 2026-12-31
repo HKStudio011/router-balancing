@@ -5,7 +5,7 @@ Tài liệu này là chỉ mục điều phối; nguồn sự thật chi tiết 
 | Release | Feature | Chủ đề | Trạng thái |
 |---|---|---|---|
 | 1.13.7 | `004-startup-package-hygiene` | Root entry point headless, icon, loại `vite-project`, audit 3 DLL OnnxRuntime, package guard/size | **PUBLISHED + verified** (re-release sau khi gỡ; người dùng v1.13.6 cần update thủ công — button-update broken trong v1.13.6) |
-| 1.14.0 | `005-request-observability-stats` | Request info/lịch sử model, waiting vs executing, combo→model, cancel reason, API Monitor states, stats model/account | Implementation T001–T012 hoàn tất trên nhánh `005-request-observability-stats` (spec Approved, verification đủ) — chờ merge + release |
+| 1.14.0 | `005-request-observability-stats` | Request info/lịch sử model, waiting vs executing, combo→model, cancel reason, API Monitor states, stats model/account | **PUBLISHED + verified** (tag v1.14.0, release `b675a98`; gộp fix dataset UI `dde1b93`) |
 | 1.15.0 | `006-ui-core-separation` | Tách UI Razor Class Library theo `D:\Code\template`, App thành host mỏng | Draft backlog |
 | 1.16.0 | `007-cli-headless` | CLI/headless mode cho app sau khi tách UI/Core | Draft backlog |
 | 1.17.0 | `008-visual-identity-product-content` | Phong cách hiển thị/hình nền kính lấy cảm hứng Unsloth, About, User Manual/Guide/Docs, What’s New | Draft backlog |
