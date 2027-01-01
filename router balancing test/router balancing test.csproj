@@ -79,6 +79,7 @@
     <Compile Include="..\RouterBalancing.Updater\MigrationOwnerHealth.cs" Link="Update\MigrationOwnerHealth.cs" />
     <Compile Include="..\RouterBalancing.Updater\ComponentUpdateExecutor.cs" Link="Update\ComponentUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\CombinedUpdateExecutor.cs" Link="Update\CombinedUpdateExecutor.cs" />
+    <Compile Include="..\RouterBalancing.Updater\ComponentUpdateRunner.cs" Link="Update\ComponentUpdateRunner.cs" />
     <Compile Include="..\RouterBalancing.Updater\OwnerUpdateExecutor.cs" Link="Update\OwnerUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\OwnerOutputBuffer.cs" Link="Update\OwnerOutputBuffer.cs" />
     <Compile Include="..\RouterBalancing.Updater\SupervisedUpdateRunner.cs" Link="Update\SupervisedUpdateRunner.cs" />

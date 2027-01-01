@@ -16,6 +16,13 @@ namespace RouterBalancing.Updater;
 [SupportedOSPlatform("windows")]
 internal static class ComponentUpdateRunner
 {
+    /// <summary>
+    /// Exit code cho failure trước mọi mutation (validate/prepare/preflight): không có
+    /// backup/commit nào được tạo ra nên supervisor không được giết hay rollback
+    /// component — xem <see cref="SupervisedUpdateRunner.IsNoMutationFailure"/>.
+    /// </summary>
+    internal const int NoMutationFailureExitCode = 2;
+
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -146,7 +153,10 @@ internal static class ComponentUpdateRunner
             Console.Error.WriteLine($"Component update failed: {SensitiveDataRedactor.Redact(ex.ToString())}");
             WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot,
                 SensitiveDataRedactor.Redact(ex.ToString()));
-            return 1;
+            // Mọi executor chỉ throw trước mutation (stage giữa đã catch và trả outcome;
+            // CombinedUpdateExecutor chỉ throw khi backendCommitted=false và work đã dọn) —
+            // exception tại đây nghĩa là không có gì để rollback, supervisor không được kill.
+            return NoMutationFailureExitCode;
         }
     }
 
