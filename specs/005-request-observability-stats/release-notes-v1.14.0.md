@@ -31,6 +31,7 @@ Release từ spec `005-request-observability-stats` (spec Approved 2026-12-30) +
 - **Update lỗi trước đây làm chết app + request**: khi update fail, app/Owner/Keeper bị giết mà không khởi động lại → proxy chết. Nay update fail **trước khi thay đổi gì** giữ app sống, chỉ báo lỗi; rollback sau khi đã commit một phần giữ nguyên hành vi cũ.
 - **Updater im lặng khi lỗi**: updater chạy ẩn cửa sổ + không redirect nên mất toàn bộ tiến trình/lỗi. Nay console updater hiện ra — user thấy được lý do lỗi.
 - Vá latent bug: bundle manifest lọc persistent data (`operator-backup/config.json`, WebView2 cache) để không validate nhầm ở lần chạy sau.
+- **Combined update bị giết giữa chừng dù đang tiến triển bình thường**: supervisor chờ updater bằng deadline cứng 2 phút, trong khi combined update thật (3 component handoff tuần tự Keeper→Owner→App) cần 3-6 phút → updater bị kill ngay sau khi Keeper handoff đã commit → `RecoveryRequired` + app chết (tái hiện e2e trên 81BG: handoff `State=Committed` nhưng supervisor timeout). Nay supervisor dùng **idle-based grace**: theo dõi `update-progress.jsonl`, mỗi bước mới gia hạn đồng hồ, chỉ timeout khi im lặng ≥3 phút (treo thật vẫn bị bắt, sớm hơn mọi deadline cứng). Kèm progress report cho generation mode + các bước nặng (`CreateOwnerStep`, Keeper readiness) để không hiểu nhầm làtreo. Test process-thật + journal-thật (progression / silence / stale-event).
 
 ## Kiểm chứng
 

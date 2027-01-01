@@ -123,7 +123,7 @@ internal static class ComponentUpdateRunner
             {
                 combined = new CombinedUpdateExecutor(currentPayloadRoot, ownerExecutor, appExecutor,
                     (combinedManifest, request, cancellationToken) => control.PrepareHandoffAsync(request),
-                    () => SupervisedUpdateRunner.WaitForCommitAsync(roleDirectory), FinalizeLaunchAsync, progress);
+                    () => SupervisedUpdateRunner.WaitForCommitAsync(roleDirectory, progress), FinalizeLaunchAsync, progress);
                 outcome = await combined.ExecuteCombinedAsync(manifest, candidateRoot, keeperRequest,
                     owner, app, CancellationToken.None);
             }
