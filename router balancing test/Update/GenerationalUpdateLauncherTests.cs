@@ -11,6 +11,24 @@ namespace router_balancing_test.Update;
 public sealed class GenerationalUpdateLauncherTests
 {
     [Fact]
+    public void CreateSupervisorStartInfo_KeepsUpdaterConsoleVisible()
+    {
+        // Updater chạy như tiến trình độc lập khi app đã tắt — console của chính nó là
+        // nơi duy nhất user thấy được tiến trình/lỗi. CreateNoWindow=true + không in ra
+        // đâu khiến mọi Console.Error của updater mất tiêu (bug 81BG: user không thấy
+        // lý do update fail). Không redirect cũng vì launcher chỉ chờ exit, không đọc
+        // pipe — redirect không ai đọc có thể treo và nuốt lỗi vào void.
+        var start = GenerationalUpdateLauncher.CreateSupervisorStartInfo(
+            Path.Combine(Path.GetTempPath(), "RouterBalancing.Updater.exe"),
+            Path.GetTempPath());
+
+        Assert.False(start.CreateNoWindow);
+        Assert.False(start.RedirectStandardOutput);
+        Assert.False(start.RedirectStandardError);
+        Assert.False(start.UseShellExecute);
+    }
+
+    [Fact]
     public void ResolveConnectionSettings_UsesConfiguredPortAndLanAccess()
     {
         using var db = new TestDb();

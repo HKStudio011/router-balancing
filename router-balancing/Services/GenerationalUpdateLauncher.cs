@@ -213,13 +213,7 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
         var prepared = PackageUpdateSupervisor.Prepare(zipPath, zipPath + ".sig", releaseId, stagingRoot,
             ReleasePublicKey());
         progress.Report("Extraction");
-        var start = new ProcessStartInfo
-        {
-            FileName = prepared.ExecutablePath,
-            WorkingDirectory = prepared.WorkingDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var start = CreateSupervisorStartInfo(prepared.ExecutablePath, prepared.WorkingDirectory);
         start.ArgumentList.Add("--supervise");
         start.ArgumentList.Add("--zip");
         start.ArgumentList.Add(zipPath);
@@ -285,6 +279,19 @@ public sealed class GenerationalUpdateLauncher : IGenerationalUpdateLauncher
             process?.Dispose();
         }
     }
+
+    /// <summary>
+    /// Start info cho supervisor: giữ console của updater hiển thị được tiến trình/lỗi —
+    /// app GUI không có console sẵn nên child console-subsystem được cấp cửa sổ riêng khi
+    /// không đặt CreateNoWindow; không redirect stdout/stderr vì launcher chỉ chờ exit,
+    /// không đọc pipe (redirect không ai đọc có thể treo và nuốt lỗi vào void).
+    /// </summary>
+    internal static ProcessStartInfo CreateSupervisorStartInfo(string executablePath, string workingDirectory) => new()
+    {
+        FileName = executablePath,
+        WorkingDirectory = workingDirectory,
+        UseShellExecute = false,
+    };
 
     private static string ReleasePublicKey()
     {

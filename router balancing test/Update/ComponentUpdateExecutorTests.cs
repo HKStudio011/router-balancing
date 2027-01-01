@@ -46,6 +46,40 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteAppOnly_CandidateRootDiffersFromInstall_KeepsInstallRootAndCommits()
+    {
+        var install = CreateLayout("old-app", "1.13.5");
+        var candidate = CreateLayout("new-app", "1.14.0");
+        // Root bootstrap rebuild mỗi release (SourceRevisionId + ký) nên hash không bao giờ khớp —
+        // App-only update phải giữ root install thay vì từ chối package (narrowing ValidateComponents).
+        File.WriteAllText(Path.Combine(candidate, "router-balancing.exe"), "candidate-root");
+        WriteBundle(candidate, "1.14.0");
+        var runner = new FakeProcessRunner();
+        var backend = new ComponentBackendEvidence(101, 202, "127.0.0.1:5280");
+        var executor = new ComponentUpdateExecutor(install, runner.StartAppAndWaitAsync,
+            (_, _) => Task.CompletedTask, _ => Task.FromResult(backend));
+        var app = new ComponentProcessIdentity(303, 404,
+            Path.Combine(install, "App", "router-balancing.exe"));
+
+        var outcome = await executor.ExecuteAppOnlyAsync(CreateManifest(candidate, "1.14.0"),
+            candidate, app, CancellationToken.None);
+
+        Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
+        // Bytes root install bất biến — root candidate không bao giờ được ghi.
+        Assert.Equal("root-launcher", File.ReadAllText(Path.Combine(install, "router-balancing.exe")));
+        Assert.Equal("new-app", File.ReadAllText(Path.Combine(install, "App", "router-balancing.exe")));
+        // Bundle install recompute mô tả disk install: entry root có hash == root CŨ trên disk (không
+        // phải root candidate); entry App khớp bundle candidate đã ký.
+        var installBundle = GenerationPackageInspector.ValidateCurrentPayload(install);
+        var rootEntry = installBundle.Files.Single(file => file.Path == "router-balancing.exe");
+        Assert.Equal(Hash(Path.Combine(install, "router-balancing.exe")), rootEntry.Sha256);
+        Assert.NotEqual(Hash(Path.Combine(candidate, "router-balancing.exe")), rootEntry.Sha256);
+        Assert.Equal(Hash(Path.Combine(candidate, "App", "router-balancing.exe")),
+            installBundle.Files.Single(file => file.Path == "App/router-balancing.exe").Sha256);
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(install)!, ".rb-app-update-*"));
+    }
+
+    [Fact]
     public async Task ExecuteAppOnly_NoCurrentAppProcess_StartsCandidateWithoutPathBasedStop()
     {
         var install = CreateLayout("old-app", "1.13.5");
@@ -459,6 +493,9 @@ public sealed class ComponentUpdateExecutorTests : IDisposable
         manifest.Components.Add(new ComponentPayload(ComponentKind.App, true, releaseId, files));
         return manifest;
     }
+
+    private static string Hash(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static void WriteBundle(string root, string releaseId)
     {

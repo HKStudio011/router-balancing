@@ -70,7 +70,6 @@ public sealed class CombinedUpdateExecutor
             _installRoot, ReadReleaseId(_installRoot), "win-x64");
         OwnerUpdateExecutor.ValidateDiskManifest(candidateDirectory, manifest);
         ValidateCandidate(manifest, candidate, current);
-        var candidateBundleBytes = File.ReadAllBytes(Path.Combine(candidateDirectory, "bundle.json"));
         var candidateComponentBytes = File.ReadAllBytes(Path.Combine(candidateDirectory, "component-manifest.json"));
         var hasKeeper = actions.Any(action => action.Component == ComponentKind.Keeper);
         var hasOwner = actions.Any(action => action.Component == ComponentKind.Owner);
@@ -120,8 +119,10 @@ public sealed class CombinedUpdateExecutor
             }
             if (outcome == ComponentUpdateOutcome.Committed)
             {
-                File.WriteAllBytes(Path.Combine(_installRoot, "bundle.json"), candidateBundleBytes);
+                // Root bootstrap giữ bên install nên bundle.json bytes của candidate sẽ claim hash
+                // root không tồn tại trên install — recompute từ install disk.
                 File.WriteAllBytes(Path.Combine(_installRoot, "component-manifest.json"), candidateComponentBytes);
+                BundleManifestWriter.Write(_installRoot, candidate);
                 GenerationBundleManifestLoader.LoadAndValidate(_installRoot, manifest.ReleaseId, "win-x64");
                 await _finalizeLaunchAsync(keeperRequest);
                 // Combined luôn có backend stage; không bao giờ commit App như action đầu tiên.
@@ -180,7 +181,7 @@ public sealed class CombinedUpdateExecutor
             projected.Components.Add(new ComponentPayload(kind, changed, version, files));
         }
         WriteJson(Path.Combine(root, "component-manifest.json"), projected);
-        WriteBundle(root, candidate);
+        BundleManifestWriter.Write(root, candidate);
         GenerationBundleManifestLoader.LoadAndValidate(root, manifest.ReleaseId, "win-x64");
         return new IntermediatePackage(root, projected);
     }
@@ -210,7 +211,7 @@ public sealed class CombinedUpdateExecutor
             backupCreated = true;
             MoveDirectory(staged, currentKeeper);
             File.WriteAllBytes(componentPath, candidateComponentBytes);
-            WriteBundle(_installRoot, candidate);
+            BundleManifestWriter.Write(_installRoot, candidate);
             GenerationBundleManifestLoader.LoadAndValidate(_installRoot, candidate.ReleaseId, "win-x64");
         }
         catch (Exception ex)
@@ -248,12 +249,10 @@ public sealed class CombinedUpdateExecutor
     private static void ValidateCandidate(ComponentUpdateManifest manifest, GenerationBundleManifest candidate,
         GenerationBundleManifest current)
     {
-        var candidateStable = candidate.Files.Where(file => !IsComponentPath(file.Path)
-            && !IsComponentManifest(file.Path)).ToArray();
-        var currentStable = current.Files.Where(file => !IsComponentPath(file.Path)
-            && !IsComponentManifest(file.Path)).ToArray();
-        if (!SameFiles(currentStable, candidateStable))
-            throw new InvalidDataException("Combined candidate changes stable root payload.");
+        // Root bootstrap thuộc install: pipeline rebuild nó mỗi release (SourceRevisionId + ký +
+        // Core embedded) nên hash root candidate không bao giờ khớp install — combined update giữ
+        // root install và không được chặn vì root. An toàn giữ bằng lưu đồ không ghi root + chữ ký
+        // ECDSA của package.
         foreach (var component in manifest.Components)
         {
             var prefix = ComponentPrefix(component.Kind);
@@ -269,26 +268,6 @@ public sealed class CombinedUpdateExecutor
                     throw new InvalidDataException($"Unchanged component differs from current payload: {component.Kind}.");
             }
         }
-    }
-
-    private static void WriteBundle(string root, GenerationBundleManifest template)
-    {
-        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-            .Where(path => !path.Equals(Path.Combine(root, "bundle.json"), StringComparison.OrdinalIgnoreCase))
-            .Select(path => new GenerationBundleFile(Path.GetRelativePath(root, path).Replace('\\', '/'),
-                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant()))
-            .ToArray();
-        WriteJson(Path.Combine(root, "bundle.json"), new GenerationBundleManifest
-        {
-            ReleaseId = template.ReleaseId,
-            RuntimeIdentifier = template.RuntimeIdentifier,
-            ProtocolMajor = template.ProtocolMajor,
-            ProtocolMinorMinimum = template.ProtocolMinorMinimum,
-            ProtocolMinorMaximum = template.ProtocolMinorMaximum,
-            AppEntryPoint = template.AppEntryPoint,
-            KeeperEntryPoint = template.KeeperEntryPoint,
-            Files = files,
-        });
     }
 
     private static void WriteJson(string path, object value) =>
@@ -326,27 +305,7 @@ public sealed class CombinedUpdateExecutor
         _ => throw new InvalidDataException("Unknown component kind."),
     };
 
-    private static bool IsComponentPath(string path) =>
-        path.StartsWith("App/", StringComparison.Ordinal) || path.StartsWith("Owner/", StringComparison.Ordinal)
-        || path.StartsWith("Keeper/", StringComparison.Ordinal);
-
-    private static bool IsComponentManifest(string path) =>
-        path.Equals("component-manifest.json", StringComparison.OrdinalIgnoreCase);
-
     private static bool SameFiles(IEnumerable<ComponentFile> expected, IEnumerable<GenerationBundleFile> actual)
-    {
-        var expectedArray = expected.ToArray();
-        var actualArray = actual.ToArray();
-        if (expectedArray.Length != actualArray.Length
-            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
-            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
-            return false;
-        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
-            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool SameFiles(IEnumerable<GenerationBundleFile> expected, IEnumerable<GenerationBundleFile> actual)
     {
         var expectedArray = expected.ToArray();
         var actualArray = actual.ToArray();

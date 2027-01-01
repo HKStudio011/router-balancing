@@ -193,6 +193,167 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
     }
 
+    [Fact]
+    public async Task Supervisor_PreflightFailureBeforeMutation_KeepsComponentsRunningAndReportsFailed()
+    {
+        // Regression cho bug 81BG: update combined fail trước mọi mutation (preflight)
+        // từng bị supervisor hiểu nhầm là crash sau commit → giết App/Owner/Keeper đang
+        // chạy bình thường → proxy chết, user không thấy lỗi ở đâu.
+        using var key = new TestSigningKey();
+        var current = Path.Combine(_root, "install-preflight");
+        var candidate = Path.Combine(_root, "candidate-preflight");
+        foreach (var root in new[] { current, candidate })
+        {
+            Directory.CreateDirectory(Path.Combine(root, "App"));
+            Directory.CreateDirectory(Path.Combine(root, "Owner"));
+            Directory.CreateDirectory(Path.Combine(root, "Keeper"));
+            File.WriteAllText(Path.Combine(root, "router-balancing.exe"), "root");
+            File.WriteAllText(Path.Combine(root, "router-balancing.runtimeconfig.json"), "root-config");
+            File.WriteAllText(Path.Combine(root, "hostfxr.dll"), "host");
+            File.WriteAllText(Path.Combine(root, "App", "router-balancing.exe"), "app");
+            File.WriteAllText(Path.Combine(root, "App", "hostfxr.dll"), "host");
+            File.WriteAllText(Path.Combine(root, "App", "router-balancing.runtimeconfig.json"), "app-config");
+            File.WriteAllText(Path.Combine(root, "Owner", "RouterBalancing.SocketOwner.exe"), "owner");
+            File.WriteAllText(Path.Combine(root, "Keeper", "RouterBalancing.Keeper.exe"), "keeper");
+            File.WriteAllText(Path.Combine(root, "Keeper", "hostfxr.dll"), "host");
+            File.WriteAllText(Path.Combine(root, "Keeper", "RouterBalancing.Keeper.runtimeconfig.json"),
+                "keeper-config");
+        }
+
+        // Updater thật (framework-dependent) làm cả supervisor lẫn included child —
+        // apphost cần cả publish output (exe + dll + deps) cạnh nó trong package.
+        var updaterBin = Path.Combine(_root, "updater-bin");
+        await PublishUpdaterAsync(updaterBin);
+        foreach (var file in Directory.GetFiles(updaterBin, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(candidate, "App", Path.GetRelativePath(updaterBin, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+        WriteComponentManifestAllChanged(candidate, "1.14.0");
+        WriteManifest(candidate, "1.14.0");
+        var candidateZip = ZipAndSign(candidate, key);
+
+        // Current payload phải có bundle.json hợp lệ — supervisor đọc releaseId hiện tại
+        // trước khi launch child; dummy exes được thay bằng PING.EXE trước khi ghi manifest
+        // để bundle hash khớp đúng những gì chạy thật.
+        foreach (var relative in new[]
+        {
+            Path.Combine("App", "router-balancing.exe"),
+            Path.Combine("Owner", "RouterBalancing.SocketOwner.exe"),
+            Path.Combine("Keeper", "RouterBalancing.Keeper.exe"),
+        })
+        {
+            File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "PING.EXE"),
+                Path.Combine(current, relative), overwrite: true);
+        }
+        WriteComponentManifestAllChanged(current, "1.13.7");
+        WriteManifest(current, "1.13.7");
+
+        var runtime = Path.Combine(_root, "state-preflight", "runtime");
+        Directory.CreateDirectory(runtime);
+
+        // Dummy App/Owner/Keeper sống tại đúng các exe path mà recovery sẽ giết nếu
+        // supervisor nhầm tưởng có mutation cần rollback.
+        var dummies = new List<Process>();
+        try
+        {
+            foreach (var relative in new[]
+            {
+                Path.Combine("App", "router-balancing.exe"),
+                Path.Combine("Owner", "RouterBalancing.SocketOwner.exe"),
+                Path.Combine("Keeper", "RouterBalancing.Keeper.exe"),
+            })
+            {
+                var target = Path.Combine(current, relative);
+                dummies.Add(Process.Start(new ProcessStartInfo(target, "-t 127.0.0.1")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                }) ?? throw new InvalidOperationException("Cannot start dummy component process."));
+            }
+
+            var start = new ProcessStartInfo
+            {
+                FileName = Path.Combine(updaterBin, "RouterBalancing.Updater.exe"),
+                WorkingDirectory = updaterBin,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            AddArguments(start, "--supervise", "--zip", candidateZip, "--signature", candidateZip + ".sig",
+                "--public-key", key.PublicKeyBase64, "--release-id", "1.14.0",
+                "--staging-root", Path.Combine(_root, "staging-preflight"),
+                "--generations-root", Path.Combine(_root, "Generations-preflight"),
+                "--owner-role-directory", runtime, "--current-payload-root", current);
+
+            // Child fail ở preflight (Owner epoch chưa được cấp — không có Owner thật chạy),
+            // tức là trước mọi mutation: không handoff, không backup, không commit.
+            var exit = await RunAsync(start);
+
+            Assert.NotEqual(0, exit);
+            var outcome = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(runtime, "supervised-update-result.json")));
+            Assert.Equal("Failed", outcome.RootElement.GetProperty("state").GetString());
+            foreach (var dummy in dummies)
+            {
+                Assert.False(dummy.HasExited,
+                    $"Component process {dummy.ProcessName} ({dummy.Id}) was killed despite a pre-mutation failure.");
+            }
+        }
+        finally
+        {
+            // StopExactProcess kill + chờ exit để file handle nhả trước khi Dispose xóa temp.
+            StopExactProcess(Path.Combine(current, "App", "router-balancing.exe"));
+            StopExactProcess(Path.Combine(current, "Owner", "RouterBalancing.SocketOwner.exe"));
+            StopExactProcess(Path.Combine(current, "Keeper", "RouterBalancing.Keeper.exe"));
+            foreach (var dummy in dummies) dummy.Dispose();
+        }
+    }
+
+    private static void WriteComponentManifestAllChanged(string root, string releaseId)
+    {
+        var manifest = new ComponentUpdateManifest
+        {
+            ReleaseId = releaseId,
+            ProtocolMajor = 1,
+            ProtocolMinorMinimum = 0,
+            ProtocolMinorMaximum = 0,
+        };
+        foreach (var kind in new[] { ComponentKind.App, ComponentKind.Owner, ComponentKind.Keeper })
+        {
+            var directory = Path.Combine(root, kind.ToString());
+            var prefix = kind + "/";
+            var files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .Select(path => new ComponentFile(prefix + Path.GetRelativePath(directory, path).Replace('\\', '/'),
+                    Hash(path))).ToList();
+            manifest.Components.Add(new ComponentPayload(kind, true, releaseId, files));
+        }
+        File.WriteAllText(Path.Combine(root, "component-manifest.json"), JsonSerializer.Serialize(manifest));
+    }
+
+    private static async Task PublishUpdaterAsync(string output)
+    {
+        var repositoryRoot = LegacyReleasedUpdateAcceptanceTests.RepositoryRoot;
+        var start = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = repositoryRoot,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("publish");
+        start.ArgumentList.Add(Path.Combine(repositoryRoot, "RouterBalancing.Updater", "RouterBalancing.Updater.csproj"));
+        // Self-contained: apphost của child cần hostfxr.dll thật cạnh exe trong package
+        // (bundle bắt buộc App/hostfxr.dll; dummy text làm apphost fail 0x800700C1).
+        AddArguments(start, "-c", "Debug", "-r", "win-x64", "--self-contained", "true", "-o", output);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start dotnet publish.");
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(5));
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"Publish failed: {await process.StandardError.ReadToEndAsync()}");
+    }
+
     [Fact(Explicit = true)]
     public async Task GenerationalLauncher_Offline_RetainsOuterAndSupervisorEvidence()
     {

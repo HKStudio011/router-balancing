@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 
@@ -6,6 +7,56 @@ namespace router_balancing_test.Update;
 
 public sealed class ComponentUpdateRunnerTests
 {
+    [Fact]
+    public async Task ComponentUpdateRunner_PreflightFailure_BeforeAnyMutation_ReportsNoMutationExitCode()
+    {
+        // Zip không tồn tại → Prepare fail trước mọi mutation (không backup, không commit).
+        // Exit code phải nói rõ "không có gì để rollback" để supervisor KHÔNG giết
+        // App/Owner/Keeper đang chạy bình thường với payload cũ.
+        var root = Directory.CreateTempSubdirectory("rb-runner-preflight-");
+        try
+        {
+            var roleDirectory = Path.Combine(root.FullName, "role");
+            var payloadRoot = Path.Combine(root.FullName, "payload");
+            Directory.CreateDirectory(roleDirectory);
+            Directory.CreateDirectory(payloadRoot);
+
+            var exit = await ComponentUpdateRunner.RunAsync([
+                "--component",
+                "--owner-role-directory", roleDirectory,
+                "--current-payload-root", payloadRoot,
+                "--zip", Path.Combine(root.FullName, "missing.zip"),
+                "--signature", Path.Combine(root.FullName, "missing.zip.sig"),
+                "--public-key", "test-key",
+                "--release-id", "1.14.0",
+                "--staging-root", Path.Combine(root.FullName, "staging"),
+            ]);
+
+            Assert.Equal(ComponentUpdateRunner.NoMutationFailureExitCode, exit);
+            var result = JsonDocument.Parse(File.ReadAllText(
+                Path.Combine(roleDirectory, "component-update-result.json")));
+            Assert.Equal("RecoveryRequired", result.RootElement.GetProperty("state").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(result.RootElement.GetProperty("error").GetString()));
+            // Không có mutation nào được tạo ra trong lúc preflight fail.
+            Assert.Empty(Directory.GetDirectories(root.FullName, ".rb-*"));
+        }
+        finally
+        {
+            if (Directory.Exists(root.FullName)) root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, true, true)]
+    [InlineData(1, true, false)]
+    [InlineData(0, true, false)]
+    [InlineData(2, false, false)]
+    public void IsNoMutationFailure_OnlyComponentPreflightExitSkipsRecovery(
+        int exitCode, bool componentMode, bool expected)
+    {
+        Assert.Equal(expected, SupervisedUpdateRunner.IsNoMutationFailure(exitCode, componentMode));
+    }
+
     [Fact]
     public void Updater_ComponentEntrypoint_IsWiredThroughSupervisor()
     {

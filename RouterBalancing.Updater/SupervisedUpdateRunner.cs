@@ -121,6 +121,20 @@ internal static class SupervisedUpdateRunner
                 WriteOutcome(roleDirectory, progress, outcome, Path.Combine(generationsRoot, releaseId));
                 return 0;
             }
+            if (IsNoMutationFailure(process.ExitCode, componentMode))
+            {
+                // Included updater fail trước mọi mutation (validate/prepare/preflight): không có
+                // gì để rollback — giữ App/Owner/Keeper sống (app đang chạy bình thường với
+                // payload cũ); outcome "Failed" phân biệt với crash thật sự cần recovery.
+                // Lỗi của child đã in qua output snapshot phía trên.
+                Console.Error.WriteLine(
+                    "Supervisor: component update failed before any mutation; "
+                    + "components were left running and no rollback was attempted.");
+                outcome = ComponentUpdateOutcome.RecoveryRequired; // giữ staging làm evidence (finally)
+                WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired,
+                    currentPayloadRoot, state: "Failed");
+                return 1;
+            }
             var recoveryExit = await RecoverAfterCrashAsync(process, previousReleaseId, currentPayloadRoot, prepared,
                 publicKey, roleDirectory, progress);
             outcome = recoveryExit == 0 ? ComponentUpdateOutcome.RolledBack : ComponentUpdateOutcome.RecoveryRequired;
@@ -143,6 +157,15 @@ internal static class SupervisedUpdateRunner
             process?.Dispose();
         }
     }
+
+    /// <summary>
+    /// Included component updater đã báo failure trước mọi mutation (exit
+    /// <see cref="ComponentUpdateRunner.NoMutationFailureExitCode"/>): không có gì để
+    /// rollback nên supervisor phải giữ App/Owner/Keeper sống thay vì giết process +
+    /// ghi RecoveryRequired như crash thật sự sau commit.
+    /// </summary>
+    internal static bool IsNoMutationFailure(int exitCode, bool componentMode) =>
+        componentMode && exitCode == ComponentUpdateRunner.NoMutationFailureExitCode;
 
     private static async Task<int> RecoverAfterCrashAsync(Process? process, string previousReleaseId,
         string currentPayloadRoot, PreparedPackageUpdater prepared, string publicKey, string roleDirectory,
@@ -352,13 +375,13 @@ internal static class SupervisedUpdateRunner
     }
 
     private static void WriteOutcome(string roleDirectory, UpdateProgressReporter progress,
-        ComponentUpdateOutcome outcome, string finalDirectory)
+        ComponentUpdateOutcome outcome, string finalDirectory, string? state = null)
     {
         progress.Complete(outcome is ComponentUpdateOutcome.Committed or ComponentUpdateOutcome.RolledBack, outcome);
         Directory.CreateDirectory(roleDirectory);
         var path = Path.Combine(roleDirectory, "supervised-update-result.json");
         var temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(new { state = outcome.ToString(), finalDirectory }));
+        File.WriteAllText(temporary, JsonSerializer.Serialize(new { state = state ?? outcome.ToString(), finalDirectory }));
         File.Move(temporary, path, overwrite: true);
     }
 
