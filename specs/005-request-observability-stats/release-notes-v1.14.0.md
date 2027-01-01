@@ -25,9 +25,16 @@ Release từ spec `005-request-observability-stats` (spec Approved 2026-12-30) +
 
 - **Settings hiển thị "Đã ghi 0 dòng · 0 MB" dù file dataset đầy**: số MB trước đây là counter in-memory kể từ khi sink khởi động — reset khi app/Keeper restart. Giờ hiển thị **dung lượng thật trên đĩa** (throttle 2s), counter phiên được ghi rõ nhãn "(phiên này)". File JSONL vẫn ghi đúng như cũ (đã xác minh thực nghiệm trên 81BG); tên file theo ngày UTC — từ 00:00–06:59 giờ VN, request hôm nay nằm trong file ngày trước (spec §7.6).
 
+## Đã sửa (update pipeline)
+
+- **Combined update (App+Owner+Keeper cùng đổi) luôn thất bại mà không cập nhật gì**: trình cập nhật đòi root `router-balancing.exe` (bootstrap self-contained) giống hệt giữa package mới và bản cài, nhưng file này nhúng source-revision commit + được ký/PDB mỗi release nên hash luôn khác → lỗi "Combined candidate changes stable root payload". Nay **root thuộc install**: combined update giữ root hiện có, chỉ thay App/Owner/Keeper; bundle manifest recompute nhất quán từ disk. Guarantee bảo mật giữ nguyên (ECDSA ký toàn zip + hash từng file component end-to-end; root neo về bản đã verify lúc cài).
+- **Update lỗi trước đây làm chết app + request**: khi update fail, app/Owner/Keeper bị giết mà không khởi động lại → proxy chết. Nay update fail **trước khi thay đổi gì** giữ app sống, chỉ báo lỗi; rollback sau khi đã commit một phần giữ nguyên hành vi cũ.
+- **Updater im lặng khi lỗi**: updater chạy ẩn cửa sổ + không redirect nên mất toàn bộ tiến trình/lỗi. Nay console updater hiện ra — user thấy được lý do lỗi.
+- Vá latent bug: bundle manifest lọc persistent data (`operator-backup/config.json`, WebView2 cache) để không validate nhầm ở lần chạy sau.
+
 ## Kiểm chứng
 
-- 27 contract test + 7 integration test (Kestrel thật: combo 1 cấp/lồng, failover, 4 nguồn cancel end-to-end) + 4 UI source-contract — 38/38 GREEN; full serial suite 2336 total / 2289 passed / 2 failed (flake môi trường `LegacyProcessReadiness` — đã biết, không nằm trên path thay đổi của release) / 45 skipped; Windows Release build app + Core 0 Warning / 0 Error.
+- 27 contract test + 7 integration test (Kestrel thật: combo 1 cấp/lồng, failover, 4 nguồn cancel end-to-end) + 4 UI source-contract - 38/38 GREEN; full serial suite 2336 total / 2289 passed / 2 failed (flake môi trường `LegacyProcessReadiness` - đã biết, không nằm trênp path thay đổi của release) / 45 skipped; Windows Release build app + Core 0 Warning / 0 Error.
 - Review: TDD từng task (RED→GREEN) + reviewer độc lập từng task; review toàn nhánh T011 0 Critical/0 Important; OCR delegate review 27/27 file 100% coverage không thêm Critical/High.
 
 ## Giới hạn
