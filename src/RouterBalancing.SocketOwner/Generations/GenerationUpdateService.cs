@@ -69,16 +69,31 @@ public sealed class GenerationUpdateService(
         }
     }
 
-    /// <summary>Ghi launch record stable-root chỉ sau khi final bundle khớp signed candidate.</summary>
+    /// <summary>Ghi launch record stable-root chỉ sau khi final bundle khớp ngữ nghĩa với signed candidate.</summary>
     public Task FinalizeCombinedLaunchAsync(PrepareHandoffRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        GenerationPackageInspector.ValidateCurrentPayload(_currentPayloadRoot);
-        var stableHash = HashFile(Path.Combine(_currentPayloadRoot, "bundle.json"));
-        var candidateHash = HashFile(Path.Combine(request.FinalDirectory, "bundle.json"));
-        if (!stableHash.Equals(candidateHash, StringComparison.OrdinalIgnoreCase))
+        var stable = GenerationPackageInspector.ValidateCurrentPayload(_currentPayloadRoot);
+        // Bundle stable được recompute từ install disk (root bootstrap thuộc install) nên bytes không
+        // bao giờ bằng bundle candidate — thay vào đó so identity release + component payload, giữ
+        // guarantee "code chạy thật khớp từng byte với candidate đã ký".
+        var candidate = GenerationBundleManifestLoader.LoadAndValidate(
+            request.FinalDirectory, stable.ReleaseId, "win-x64");
+        if (!SameComponentPayload(stable, candidate))
             throw new InvalidDataException("Stable combined payload does not match the signed candidate bundle.");
         return PersistLaunchAsync(request, _currentPayloadRoot, currentPayload: true);
+    }
+
+    private static bool SameComponentPayload(GenerationBundleManifest stable, GenerationBundleManifest candidate)
+    {
+        foreach (var kind in new[] { ComponentKind.App, ComponentKind.Owner, ComponentKind.Keeper })
+        {
+            var prefix = ComponentPrefix(kind);
+            var stableFiles = stable.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            var candidateFiles = candidate.Files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            if (!SameFiles(stableFiles, candidateFiles)) return false;
+        }
+        return true;
     }
 
     /// <summary>Validate Keeper-only manifest rồi dùng full Owner-controlled handoff hiện có.</summary>
@@ -238,6 +253,20 @@ public sealed class GenerationUpdateService(
 
     private static string HashFile(string path) =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private static bool SameFiles(IEnumerable<GenerationBundleFile> expected,
+        IEnumerable<GenerationBundleFile> actual)
+    {
+        var expectedArray = expected.ToArray();
+        var actualArray = actual.ToArray();
+        if (expectedArray.Length != actualArray.Length
+            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
+            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
+            return false;
+        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
+            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
+    }
 
     private static bool SameFiles(IEnumerable<ComponentFile> expected,
         IEnumerable<GenerationBundleFile> actual)
