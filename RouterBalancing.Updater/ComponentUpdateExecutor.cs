@@ -199,7 +199,6 @@ public sealed class ComponentUpdateExecutor
         var work = Path.Combine(parent, ".rb-app-update-" + Guid.NewGuid().ToString("N"));
         var stagedApp = Path.Combine(work, "App-new");
         var backupApp = Path.Combine(work, "App-old");
-        byte[] candidateBundle;
         byte[] candidateComponentManifest;
         byte[] currentBundle;
         byte[]? currentComponentManifest;
@@ -208,7 +207,6 @@ public sealed class ComponentUpdateExecutor
         {
             CopyDirectory(Path.Combine(candidateDirectory, "App"), stagedApp);
             ValidateStagedApp(stagedApp, appComponent.Files);
-            candidateBundle = File.ReadAllBytes(Path.Combine(candidateDirectory, "bundle.json"));
             candidateComponentManifest = File.ReadAllBytes(Path.Combine(candidateDirectory, "component-manifest.json"));
             currentBundle = File.ReadAllBytes(Path.Combine(_installRoot, "bundle.json"));
             var currentComponentPath = Path.Combine(_installRoot, "component-manifest.json");
@@ -236,8 +234,10 @@ public sealed class ComponentUpdateExecutor
             MoveDirectory(Path.Combine(_installRoot, "App"), backupApp);
             backupCreated = true;
             MoveDirectory(stagedApp, Path.Combine(_installRoot, "App"));
-            File.WriteAllBytes(Path.Combine(_installRoot, "bundle.json"), candidateBundle);
+            // component-manifest nằm trong bundle nên ghi trước; bundle recompute từ install disk
+            // vì root bootstrap thuộc install (hash root candidate không bao giờ khớp install).
             File.WriteAllBytes(Path.Combine(_installRoot, "component-manifest.json"), candidateComponentManifest);
+            BundleManifestWriter.Write(_installRoot, candidate);
             var start = CreateStartInfo(Path.Combine(_installRoot, "App", "router-balancing.exe"));
             _ = await _startAppAndWaitAsync(start, identity => candidateIdentity = identity, cancellationToken);
             var backendAfter = await _readBackendEvidenceAsync(cancellationToken);
@@ -307,8 +307,13 @@ public sealed class ComponentUpdateExecutor
         if (!SameFiles(appComponent.Files, candidateApp))
             throw new InvalidDataException("App component files do not match the candidate bundle.");
 
-        var candidateStable = candidate.Files.Where(file => !IsApp(file.Path) && !IsComponentManifest(file.Path)).ToArray();
-        var currentStable = current.Files.Where(file => !IsApp(file.Path) && !IsComponentManifest(file.Path)).ToArray();
+        // File mức root thuộc install (bootstrap rebuild mỗi release nên hash không bao giờ khớp) —
+        // chỉ so sánh component payload (Owner/Keeper) để phát hiện package App-only kéo theo
+        // backend khác biệt.
+        var candidateStable = candidate.Files.Where(file => !IsApp(file.Path) && !IsComponentManifest(file.Path)
+            && file.Path.Contains('/')).ToArray();
+        var currentStable = current.Files.Where(file => !IsApp(file.Path) && !IsComponentManifest(file.Path)
+            && file.Path.Contains('/')).ToArray();
         if (!SameFiles(currentStable, candidateStable))
             throw new InvalidDataException("App-only candidate changes a non-App payload file.");
     }

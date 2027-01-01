@@ -117,7 +117,6 @@ public sealed class OwnerUpdateExecutor
         var stagedOwner = Path.Combine(work, "Owner-new");
         var backupOwner = Path.Combine(work, "Owner-old");
         var ownerComponent = manifest.Components.Single(component => component.Kind == ComponentKind.Owner);
-        byte[] candidateBundle;
         byte[] candidateComponentManifest;
         byte[] currentBundle;
         byte[]? currentComponentManifest;
@@ -127,7 +126,6 @@ public sealed class OwnerUpdateExecutor
         {
             CopyDirectory(Path.Combine(candidateDirectory, "Owner"), stagedOwner);
             ValidateStagedOwner(stagedOwner, ownerComponent.Files);
-            candidateBundle = File.ReadAllBytes(Path.Combine(candidateDirectory, "bundle.json"));
             candidateComponentManifest = File.ReadAllBytes(Path.Combine(candidateDirectory, "component-manifest.json"));
             currentBundle = File.ReadAllBytes(Path.Combine(_installRoot, "bundle.json"));
             var currentComponentPath = Path.Combine(_installRoot, "component-manifest.json");
@@ -174,8 +172,10 @@ public sealed class OwnerUpdateExecutor
             MoveDirectory(Path.Combine(_installRoot, "Owner"), backupOwner);
             backupCreated = true;
             MoveDirectory(stagedOwner, Path.Combine(_installRoot, "Owner"));
-            File.WriteAllBytes(Path.Combine(_installRoot, "bundle.json"), candidateBundle);
+            // component-manifest nằm trong bundle nên ghi trước; bundle recompute từ install disk
+            // vì root bootstrap thuộc install (hash root candidate không bao giờ khớp install).
             File.WriteAllBytes(Path.Combine(_installRoot, "component-manifest.json"), candidateComponentManifest);
+            BundleManifestWriter.Write(_installRoot, candidate);
             var start = CreateStartInfo(reconnect);
             _ = await _startOwnerAndWaitAsync(start, reconnect,
                 identity => candidateIdentity = identity, cancellationToken);
