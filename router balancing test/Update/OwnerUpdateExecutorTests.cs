@@ -247,25 +247,44 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task ExecuteOwnerOnly_CandidateChangesStableRoot_IsRejectedBeforeBegin()
+    public async Task ExecuteOwnerOnly_CandidateRootDiffersFromInstall_KeepsInstallRootAndCommits()
     {
         var install = CreateLayout("old-owner");
         var candidate = CreateLayout("new-owner", releaseId: "1.14.0");
+        // Root bootstrap rebuild mỗi release nên hash luôn khác — owner-only phải giữ root install
+        // thay vì từ chối package (bảo đảm equality root đã retire theo P1: root thuộc install).
         File.WriteAllText(Path.Combine(candidate, "router-balancing.exe"), "different-root");
         WriteBundle(candidate, "1.14.0");
         var began = false;
         var backend = new ComponentBackendEvidence(202, 101, "127.0.0.1:5280");
         var executor = new OwnerUpdateExecutor(install, 5280,
-            (_, _, _, _) => Task.FromResult(0), (_, _) => Task.CompletedTask,
+            (start, _, capture, _) =>
+            {
+                using var current = Process.GetCurrentProcess();
+                capture(new ComponentProcessIdentity(current.Id, current.StartTime.ToUniversalTime().Ticks,
+                    start.FileName));
+                return Task.FromResult(current.Id);
+            },
+            (_, _) => Task.CompletedTask,
             _ => { began = true; return Task.FromResult(Reconnect()); },
             () => Task.FromResult(new Acknowledgement()), _ => Task.FromResult(backend));
         var owner = new ComponentProcessIdentity(303, 404,
             Path.Combine(install, "Owner", "RouterBalancing.SocketOwner.exe"));
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => executor.ExecuteOwnerOnlyAsync(
-            CreateManifest(candidate, "1.14.0"), candidate, owner, CancellationToken.None));
+        var outcome = await executor.ExecuteOwnerOnlyAsync(CreateManifest(candidate, "1.14.0"),
+            candidate, owner, CancellationToken.None);
 
-        Assert.False(began);
+        Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
+        Assert.True(began);
+        // Bytes root install bất biến; bundle recompute mô tả disk install (root entry == root cũ,
+        // không phải root candidate) và nhất quán để ValidateCurrentPayload pass.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install, "router-balancing.exe")));
+        Assert.Equal("new-owner", File.ReadAllText(Path.Combine(install, "Owner", "RouterBalancing.SocketOwner.exe")));
+        var manifest = GenerationPackageInspector.ValidateCurrentPayload(install);
+        Assert.Equal("1.14.0", manifest.ReleaseId);
+        var rootEntry = manifest.Files.Single(file => file.Path == "router-balancing.exe");
+        Assert.Equal(Hash(Path.Combine(install, "router-balancing.exe")), rootEntry.Sha256);
+        Assert.NotEqual(Hash(Path.Combine(candidate, "router-balancing.exe")), rootEntry.Sha256);
     }
 
     [Fact]
@@ -329,6 +348,9 @@ public sealed class OwnerUpdateExecutorTests : IDisposable
         Assert.Equal(ComponentUpdateOutcome.Committed, outcome);
         Assert.Equal("test-release-key", Assert.Single(starts).Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"]);
     }
+
+    private static string Hash(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static GenerationBootstrap Reconnect() => new("pipe-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(),
         Convert.ToBase64String(new byte[32]), DateTime.UtcNow.Ticks, ReleaseId: "1.13.5");

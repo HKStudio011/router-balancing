@@ -89,12 +89,8 @@ public sealed class OwnerUpdateExecutor
             candidateDirectory, manifest.ReleaseId, "win-x64");
         var current = GenerationBundleManifestLoader.LoadAndValidate(
             _installRoot, ReadReleaseId(_installRoot), "win-x64");
-        var candidateStable = candidate.Files.Where(file => !IsComponentPath(file.Path)
-            && !IsComponentManifest(file.Path)).ToArray();
-        var currentStable = current.Files.Where(file => !IsComponentPath(file.Path)
-            && !IsComponentManifest(file.Path)).ToArray();
-        if (!SameFiles(currentStable, candidateStable))
-            throw new InvalidDataException("Owner-only candidate changes stable root payload.");
+        // Root bootstrap thuộc install (rebuild mỗi release nên hash không bao giờ khớp) — owner-only
+        // giữ root install và không được chặn vì root; an toàn giữ bằng chữ ký ECDSA của package.
         foreach (var component in manifest.Components)
         {
             var prefix = ComponentPrefix(component.Kind);
@@ -319,28 +315,6 @@ public sealed class OwnerUpdateExecutor
         ComponentKind.Keeper => "Keeper/",
         _ => throw new InvalidDataException("Unknown component kind."),
     };
-
-    private static bool IsComponentPath(string path) =>
-        path.StartsWith("App/", StringComparison.Ordinal)
-        || path.StartsWith("Owner/", StringComparison.Ordinal)
-        || path.StartsWith("Keeper/", StringComparison.Ordinal);
-
-    private static bool IsComponentManifest(string path) =>
-        path.Equals("component-manifest.json", StringComparison.OrdinalIgnoreCase);
-
-    private static bool SameFiles(IEnumerable<GenerationBundleFile> expected,
-        IEnumerable<GenerationBundleFile> actual)
-    {
-        var expectedArray = expected.ToArray();
-        var actualArray = actual.ToArray();
-        if (expectedArray.Length != actualArray.Length
-            || expectedArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != expectedArray.Length
-            || actualArray.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actualArray.Length)
-            return false;
-        var actualByPath = actualArray.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-        return expectedArray.All(file => actualByPath.TryGetValue(file.Path, out var candidate)
-            && candidate.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase));
-    }
 
     private static bool SameFiles(IEnumerable<ComponentFile> expected,
         IEnumerable<GenerationBundleFile> actual)
