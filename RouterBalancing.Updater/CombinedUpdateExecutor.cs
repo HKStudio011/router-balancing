@@ -156,6 +156,9 @@ public sealed class CombinedUpdateExecutor
     private IntermediatePackage CreateOwnerStep(ComponentUpdateManifest manifest, string candidateDirectory,
         GenerationBundleManifest candidate, GenerationBundleManifest current, string work)
     {
+        // Copy + hash toàn bộ Owner-step là gap im lặng dài nhất trong combined update; báo ngay
+        // để supervisor idle-grace biết tiến trình vẫn sống trước khi bắt đầu việc nặng.
+        _progress.Report("OwnerStep", new { component = "Owner" });
         var root = Path.Combine(work, "Owner-step");
         CopyDirectory(_installRoot, root);
         Directory.Delete(Path.Combine(root, "Owner"), recursive: true);

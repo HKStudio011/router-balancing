@@ -22,6 +22,10 @@ internal static class SupervisedUpdateRunner
         PreferredObjectCreationHandling = JsonObjectCreationHandling.Populate,
     };
 
+    // Gap im lặng hợp lệ dài nhất quan sát được ~40s (e2e), worst-case ước tính ~100s tại
+    // CreateOwnerStep; trong-block dài nhất là Owner-side handoff 2 phút. 3 phút là margin >=3x.
+    private static readonly TimeSpan IncludedUpdaterIdleTimeout = TimeSpan.FromMinutes(3);
+
     internal static async Task<int> RunAsync(string[] args)
     {
         var values = ParseArguments(args);
@@ -78,20 +82,14 @@ internal static class SupervisedUpdateRunner
             progress.Report("IncludedUpdaterStarted", new { processId = process.Id });
             try
             {
-                await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(2));
-            }
-            catch (TimeoutException) when (!ShouldGrantRollbackGrace(progress, includedStartedUtc))
-            {
-                // Không có tín hiệu Rollback — coi như treo thật sự; giữ output của updater làm bằng chứng.
-                Console.Error.WriteLine(SensitiveDataRedactor.Redact(
-                    $"Included updater deadline exceeded: {output.Snapshot()}"));
-                throw;
+                await WaitForIncludedExitAsync(process, progress, includedStartedUtc, IncludedUpdaterIdleTimeout);
             }
             catch (TimeoutException)
             {
-                // Updater đang rollback hợp lệ: restore restart old App và chờ readiness tới 60s nữa,
-                // deadline cố định 2 phút sẽ giết nó giữa restore và mất terminal result — cấp thêm cửa sổ.
-                await WaitForIncludedExitAsync(process, TimeSpan.FromMinutes(3));
+                // Idle timeout là treo thật sự; giữ output của updater làm bằng chứng đã redact.
+                Console.Error.WriteLine(SensitiveDataRedactor.Redact(
+                    $"Included updater deadline exceeded: {output?.Snapshot() ?? "Output unavailable"}"));
+                throw;
             }
             if (process.ExitCode != 0) Console.Error.WriteLine(SensitiveDataRedactor.Redact(
                 $"Included updater failed: {output.Snapshot()}"));
@@ -113,7 +111,7 @@ internal static class SupervisedUpdateRunner
             if (process.ExitCode == 0)
             {
                 progress.Report("Drain");
-                await WaitForCommitAsync(roleDirectory);
+                await WaitForCommitAsync(roleDirectory, progress);
                 progress.Report("StartupReadiness");
                 StartApplicationAfterCurrentExit(Path.Combine(generationsRoot, releaseId),
                     oldAppPid, oldAppStartedUtcTicks);
@@ -312,32 +310,57 @@ internal static class SupervisedUpdateRunner
         }
     }
 
-    internal static async Task WaitForIncludedExitAsync(Process process, TimeSpan timeout)
-    {
-        using var deadline = new CancellationTokenSource(timeout);
-        try
-        {
-            while (!process.HasExited) await Task.Delay(50, deadline.Token);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-        {
-            throw new TimeoutException("Included updater did not exit before the supervisor deadline.");
-        }
-    }
-
     /// <summary>
-    /// Journal có phase Rollback sau khi updater hiện tại bắt đầu: đường restore cần thêm thời
-    /// gian hợp lệ ngoài deadline cố định (restart old App + chờ readiness tới 60s), nên supervisor
-    /// cấp thêm cửa sổ thay vì kill giữa restore. Rollback cũ của update trước trong cùng data
-    /// directory không được tính (lọc theo timestamp).
+    /// Chờ included updater thoát; mỗi event progress mới trong journal reset lại cửa sổ im lặng.
     /// </summary>
-    internal static bool ShouldGrantRollbackGrace(UpdateProgressReporter progress, DateTime startedUtc)
+    /// <param name="process">Included updater đang được giám sát.</param>
+    /// <param name="progress">Reporter đọc journal dùng chung giữa các process.</param>
+    /// <param name="startedUtc">Thời điểm updater hiện tại bắt đầu; event cũ hơn bị bỏ qua.</param>
+    /// <param name="idleTimeout">Số im lặng tối đa được phép trước khi coi như treo.</param>
+    /// <exception cref="TimeoutException">Updater không ghi event mới trong <paramref name="idleTimeout"/>.</exception>
+    internal static async Task WaitForIncludedExitAsync(Process process, UpdateProgressReporter progress,
+        DateTime startedUtc, TimeSpan idleTimeout)
     {
+        ArgumentNullException.ThrowIfNull(process);
+        ArgumentNullException.ThrowIfNull(progress);
         var started = new DateTimeOffset(startedUtc, TimeSpan.Zero);
-        return progress.Events.Any(entry => entry.Phase == "Rollback" && entry.At > started);
+        var lastSeen = progress.Events
+            .Where(entry => entry.At > started)
+            .Select(entry => entry.At)
+            .DefaultIfEmpty(started)
+            .Max();
+        var deadline = DateTimeOffset.UtcNow.Add(idleTimeout);
+        var nextEventScan = DateTimeOffset.UtcNow.AddSeconds(1);
+
+        while (!process.HasExited)
+        {
+            await Task.Delay(50);
+            var now = DateTimeOffset.UtcNow;
+            // Journal đọc lại cả file; giữ nhịp 1s để tránh I/O dồn ép khi updater đang làm việc nặng.
+            if (now >= nextEventScan)
+            {
+                nextEventScan = now.AddSeconds(1);
+                var latest = progress.Events
+                    .Where(entry => entry.At > lastSeen)
+                    .Select(entry => entry.At)
+                    .DefaultIfEmpty(lastSeen)
+                    .Max();
+                if (latest > lastSeen)
+                {
+                    lastSeen = latest;
+                    deadline = now.Add(idleTimeout);
+                }
+            }
+
+            if (now >= deadline)
+            {
+                throw new TimeoutException(
+                    $"Included updater had no progress event for {idleTimeout}; last event at {lastSeen:O}.");
+            }
+        }
     }
 
-    internal static async Task WaitForCommitAsync(string roleDirectory)
+    internal static async Task WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress)
     {
         var bootstrap = new OwnerRoleBootstrap(roleDirectory);
         using var owner = new OwnerControlGrpcClient(await bootstrap.ReadCurrentAsync(OwnerRole.Updater));
@@ -347,7 +370,13 @@ internal static class SupervisedUpdateRunner
             // Một call gRPC không deadline có thể treo vĩnh viễn (channel tự reconnect kể cả khi
             // server đã chết) — giới hạn mỗi poll 10s; deadline 2 phút vẫn govern toàn bộ lần chờ.
             var snapshot = await owner.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            if (snapshot.State == "Committed") return;
+            if (snapshot.State == "Committed")
+            {
+                // Commit đã xảy ra trong production combined; ghi readiness để journal có bằng chứng
+                // trước khi supervisor chờ startup và không bị coi là im lặng.
+                progress.Report("Readiness", new { component = "Keeper" });
+                return;
+            }
             if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
                 throw new InvalidOperationException($"Handoff failed: {SensitiveDataRedactor.Redact(JsonSerializer.Serialize(snapshot))}");
             await Task.Delay(100);

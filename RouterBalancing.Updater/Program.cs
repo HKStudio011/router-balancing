@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Core.Logging;
+using RouterBalancing.Core.Update;
 using RouterBalancing.Updater;
 using RouterBalancing.Contracts.Owner.V1;
 using RouterBalancing.Contracts.Generations;
@@ -385,12 +386,21 @@ static async Task<int> RunGeneration(string[] args)
         string Required(string name) => values.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value)
             ? value : throw new ArgumentException($"Missing {name} argument.");
         var zip = Required("--zip");
+        var roleDirectory = values.GetValueOrDefault("--owner-role-directory");
+        // Generation mode không có component journal; reporter riêng để supervisor idle-grace
+        // vẫn thấy tiến trình ở các mốc verify/extract/commit/owner-prepare.
+        var progress = roleDirectory is { Length: > 0 }
+            ? UpdateProgressReporter.ForRoleDirectory(roleDirectory)
+            : new UpdateProgressReporter();
         GenerationPackageValidator.ValidateSignature(zip, Required("--signature"), Required("--public-key"));
+        progress.Report("GenerationSignatureVerified", new { component = "Generation" });
         staging = UpdateStager.ExtractToUniqueStaging(zip, Required("--staging-root"));
+        progress.Report("GenerationExtracted", new { component = "Generation" });
         var releaseId = Required("--release-id");
         var generationsRoot = Required("--generations-root");
         var final = UpdateStager.CommitGeneration(staging, generationsRoot, releaseId, zip);
-        if (values.TryGetValue("--owner-role-directory", out var roleDirectory))
+        progress.Report("GenerationCommitted", new { component = "Generation", releaseId });
+        if (roleDirectory is { Length: > 0 })
         {
             var roleBootstrap = new OwnerRoleBootstrap(roleDirectory);
             var connection = await roleBootstrap.ReadCurrentAsync(OwnerRole.Updater);
@@ -410,6 +420,7 @@ static async Task<int> RunGeneration(string[] args)
                 SignaturePath = durableSignature,
                 PublicKeyBase64 = Required("--public-key"),
             }));
+            progress.Report("OwnerPreparation", new { component = "Owner", releaseId });
         }
         Console.WriteLine(final);
         return 0;

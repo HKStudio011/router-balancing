@@ -72,24 +72,100 @@ public sealed class ComponentUpdateRunnerTests
     }
 
     [Fact]
-    public async Task Supervisor_IncludedUpdaterTimeout_UsesSingleDeadline()
+    public async Task WaitForIncludedExit_ProgressEventsExtendDeadline()
     {
-        var start = new ProcessStartInfo { FileName = "pwsh", UseShellExecute = false };
-        start.ArgumentList.Add("-NoProfile");
-        start.ArgumentList.Add("-Command");
-        start.ArgumentList.Add("Start-Sleep -Seconds 30");
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start timeout fixture.");
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-idle-");
+        var journal = Path.Combine(root.FullName, "update-progress.jsonl");
+        Process? process = null;
         try
         {
-            var started = DateTime.UtcNow;
-            await Assert.ThrowsAsync<TimeoutException>(() =>
-                SupervisedUpdateRunner.WaitForIncludedExitAsync(process, TimeSpan.FromMilliseconds(50)));
-            Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
+            // Process thật ghi JSONL thật; chu kỳ 500ms để test không phụ thuộc fake reporter.
+            var script = "$journal = '" + journal.Replace("'", "''") + "'; " +
+                "for ($i = 0; $i -lt 18; $i++) { " +
+                "$line = @{ at = [DateTime]::UtcNow.ToString('O'); phase = \"Progress$i\" } | ConvertTo-Json -Compress; " +
+                "Add-Content -Path $journal -Value $line -Encoding utf8; " +
+                "Start-Sleep -Milliseconds 500 }";
+            var startedUtc = DateTime.UtcNow;
+            process = StartPowerShell(script);
+            // pwsh cold start có thể chậm khi suite chạy song song; chờ event đầu tiên để
+            // idle timer không tính cả thời gian khởi động process fixture.
+            await WaitForFirstJournalLineAsync(journal);
+            var progress = new UpdateProgressReporter(journal);
+
+            await SupervisedUpdateRunner.WaitForIncludedExitAsync(
+                process, progress, startedUtc, TimeSpan.FromSeconds(2));
+
+            Assert.True(process.HasExited);
+            Assert.True(progress.Events.Count(entry => entry.Phase.StartsWith("Progress", StringComparison.Ordinal)) >= 16);
         }
         finally
         {
-            if (!process.HasExited) process.Kill();
-            await process.WaitForExitAsync();
+            if (process is { HasExited: false }) process.Kill();
+            process?.Dispose();
+            if (Directory.Exists(root.FullName)) root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WaitForIncludedExit_SilenceTimesOut()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-silence-");
+        var journal = Path.Combine(root.FullName, "update-progress.jsonl");
+        Process? process = null;
+        try
+        {
+            var script = "$journal = '" + journal.Replace("'", "''") + "'; " +
+                "$line = @{ at = [DateTime]::UtcNow.ToString('O'); phase = 'Started' } | ConvertTo-Json -Compress; " +
+                "Add-Content -Path $journal -Value $line -Encoding utf8; " +
+                "Start-Sleep -Seconds 30";
+            var startedUtc = DateTime.UtcNow;
+            process = StartPowerShell(script);
+            await WaitForFirstJournalLineAsync(journal);
+            var progress = new UpdateProgressReporter(journal);
+            var started = DateTime.UtcNow;
+
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                SupervisedUpdateRunner.WaitForIncludedExitAsync(
+                    process, progress, startedUtc, TimeSpan.FromSeconds(2)));
+
+            var elapsed = DateTime.UtcNow - started;
+            Assert.True(elapsed >= TimeSpan.FromSeconds(2), $"Timed out too early: {elapsed}.");
+            Assert.True(elapsed < TimeSpan.FromSeconds(6), $"Did not time out near idle window: {elapsed}.");
+        }
+        finally
+        {
+            if (process is { HasExited: false }) process.Kill();
+            process?.Dispose();
+            if (Directory.Exists(root.FullName)) root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WaitForIncludedExit_IgnoresStaleEvents()
+    {
+        var root = Directory.CreateTempSubdirectory("rb-supervisor-stale-");
+        var journal = Path.Combine(root.FullName, "update-progress.jsonl");
+        Process? process = null;
+        try
+        {
+            var staleProgress = new UpdateProgressReporter(journal);
+            staleProgress.Report("Rollback", new { component = "App" });
+            var script = "$journal = '" + journal.Replace("'", "''") + "'; " +
+                "Start-Sleep -Seconds 30";
+            // Event cũ nằm trước startedUtc: journal dùng chung không được cấp grace cho update hiện tại.
+            var startedUtc = DateTime.UtcNow.AddMilliseconds(50);
+            process = StartPowerShell(script);
+            var progress = new UpdateProgressReporter(journal);
+
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                SupervisedUpdateRunner.WaitForIncludedExitAsync(
+                    process, progress, startedUtc, TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            if (process is { HasExited: false }) process.Kill();
+            process?.Dispose();
+            if (Directory.Exists(root.FullName)) root.Delete(recursive: true);
         }
     }
 
@@ -127,36 +203,62 @@ public sealed class ComponentUpdateRunnerTests
     }
 
     [Fact]
-    public void ShouldGrantRollbackGrace_WhenRollbackReportedAfterStart_ReturnsTrue()
+    public void Updater_LongRunningGenerationPaths_ReportProgress()
     {
-        var progress = new UpdateProgressReporter();
-        progress.Report("ComponentUpdate", new { component = "App" });
-        progress.Report("Rollback", new { component = "App" });
-        var startedUtc = DateTime.UtcNow.AddSeconds(-5);
+        var root = FindRepoRoot();
+        var program = File.ReadAllText(Path.Combine(root, "RouterBalancing.Updater", "Program.cs"));
+        var supervisor = File.ReadAllText(Path.Combine(root, "RouterBalancing.Updater", "SupervisedUpdateRunner.cs"));
+        var combined = File.ReadAllText(Path.Combine(root, "RouterBalancing.Updater", "CombinedUpdateExecutor.cs"));
 
-        Assert.True(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
+        // Generation mode không có component journal; các mốc dài phải ghi vào cùng update-progress.jsonl.
+        Assert.Contains("UpdateProgressReporter.ForRoleDirectory(roleDirectory)", program);
+        Assert.Contains("progress.Report(\"GenerationSignatureVerified\"", program);
+        Assert.Contains("progress.Report(\"GenerationExtracted\"", program);
+        Assert.Contains("progress.Report(\"GenerationCommitted\"", program);
+        Assert.Contains("progress.Report(\"OwnerPreparation\"", program);
+        Assert.Contains("_progress.Report(\"OwnerStep\"", combined);
+        Assert.Contains("WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress)", supervisor);
+        Assert.Contains("progress.Report(\"Readiness\", new { component = \"Keeper\" })", supervisor);
     }
 
-    [Fact]
-    public void ShouldGrantRollbackGrace_WhenNoRollbackReported_ReturnsFalse()
+    private static async Task WaitForFirstJournalLineAsync(string journal)
     {
-        var progress = new UpdateProgressReporter();
-        progress.Report("ComponentUpdate", new { component = "Combined" });
-        var startedUtc = DateTime.UtcNow.AddSeconds(-5);
+        var started = DateTime.UtcNow;
+        while (DateTime.UtcNow - started < TimeSpan.FromSeconds(10))
+        {
+            try
+            {
+                if (File.Exists(journal))
+                {
+                    await using var stream = new FileStream(journal, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    if (await reader.ReadLineAsync() is not null) return;
+                }
+            }
+            catch (IOException)
+            {
+                // Fixture có thể đang ghi dở dòng đầu tiên; thử lại thay vì fail test.
+            }
 
-        Assert.False(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
+            await Task.Delay(50);
+        }
+
+        throw new TimeoutException("Progress journal fixture did not write its first event.");
     }
 
-    [Fact]
-    public void ShouldGrantRollbackGrace_WhenStaleRollbackPrecedesStart_ReturnsFalse()
+    private static Process StartPowerShell(string command)
     {
-        // Journal dùng chung giữa các update trong cùng data directory: Rollback của
-        // update trước không được cấp grace cho updater hiện tại.
-        var progress = new UpdateProgressReporter();
-        progress.Report("Rollback", new { component = "App" });
-        var startedUtc = DateTime.UtcNow.AddSeconds(5);
-
-        Assert.False(SupervisedUpdateRunner.ShouldGrantRollbackGrace(progress, startedUtc));
+        var start = new ProcessStartInfo
+        {
+            FileName = "pwsh",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-Command");
+        start.ArgumentList.Add(command);
+        return Process.Start(start) ?? throw new InvalidOperationException("Cannot start pwsh fixture.");
     }
 
     private static string FindRepoRoot()
