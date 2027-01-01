@@ -180,7 +180,7 @@ public sealed class CombinedUpdateExecutor
             projected.Components.Add(new ComponentPayload(kind, changed, version, files));
         }
         WriteJson(Path.Combine(root, "component-manifest.json"), projected);
-        WriteBundle(root, candidate);
+        BundleManifestWriter.Write(root, candidate);
         GenerationBundleManifestLoader.LoadAndValidate(root, manifest.ReleaseId, "win-x64");
         return new IntermediatePackage(root, projected);
     }
@@ -210,7 +210,7 @@ public sealed class CombinedUpdateExecutor
             backupCreated = true;
             MoveDirectory(staged, currentKeeper);
             File.WriteAllBytes(componentPath, candidateComponentBytes);
-            WriteBundle(_installRoot, candidate);
+            BundleManifestWriter.Write(_installRoot, candidate);
             GenerationBundleManifestLoader.LoadAndValidate(_installRoot, candidate.ReleaseId, "win-x64");
         }
         catch (Exception ex)
@@ -269,26 +269,6 @@ public sealed class CombinedUpdateExecutor
                     throw new InvalidDataException($"Unchanged component differs from current payload: {component.Kind}.");
             }
         }
-    }
-
-    private static void WriteBundle(string root, GenerationBundleManifest template)
-    {
-        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-            .Where(path => !path.Equals(Path.Combine(root, "bundle.json"), StringComparison.OrdinalIgnoreCase))
-            .Select(path => new GenerationBundleFile(Path.GetRelativePath(root, path).Replace('\\', '/'),
-                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant()))
-            .ToArray();
-        WriteJson(Path.Combine(root, "bundle.json"), new GenerationBundleManifest
-        {
-            ReleaseId = template.ReleaseId,
-            RuntimeIdentifier = template.RuntimeIdentifier,
-            ProtocolMajor = template.ProtocolMajor,
-            ProtocolMinorMinimum = template.ProtocolMinorMinimum,
-            ProtocolMinorMaximum = template.ProtocolMinorMaximum,
-            AppEntryPoint = template.AppEntryPoint,
-            KeeperEntryPoint = template.KeeperEntryPoint,
-            Files = files,
-        });
     }
 
     private static void WriteJson(string path, object value) =>

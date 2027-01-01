@@ -77,6 +77,7 @@
     <Compile Include="..\RouterBalancing.Updater\LegacyMigrationRollback.cs" Link="Update\LegacyMigrationRollback.cs" />
     <Compile Include="..\RouterBalancing.Updater\LegacyMigrationProcessEnvironment.cs" Link="Update\LegacyMigrationProcessEnvironment.cs" />
     <Compile Include="..\RouterBalancing.Updater\MigrationOwnerHealth.cs" Link="Update\MigrationOwnerHealth.cs" />
+    <Compile Include="..\RouterBalancing.Updater\BundleManifestWriter.cs" Link="Update\BundleManifestWriter.cs" />
     <Compile Include="..\RouterBalancing.Updater\ComponentUpdateExecutor.cs" Link="Update\ComponentUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\CombinedUpdateExecutor.cs" Link="Update\CombinedUpdateExecutor.cs" />
     <Compile Include="..\RouterBalancing.Updater\ComponentUpdateRunner.cs" Link="Update\ComponentUpdateRunner.cs" />
