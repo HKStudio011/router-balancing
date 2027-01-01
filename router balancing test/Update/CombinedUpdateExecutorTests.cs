@@ -99,6 +99,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var install = CreateLayout("old-app", "old-owner", "old-keeper", "1.13.5");
         var candidate = CreateLayout("new-app", "new-owner", "new-keeper", "1.14.0",
             appChanged: true, ownerChanged: true, keeperChanged: true);
+        MakeCandidateRootDiffer(candidate);
         var events = new List<string>();
         var owner = CreateOwnerExecutor(install.Root, events, failFirstStart: true);
         var app = CreateAppExecutor(install.Root, events);
@@ -116,6 +117,8 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         Assert.Equal("old-app", File.ReadAllText(Path.Combine(install.Root, "App", "router-balancing.exe")));
         Assert.Equal("old-owner", File.ReadAllText(Path.Combine(install.Root, "Owner", "RouterBalancing.SocketOwner.exe")));
         Assert.Equal("old-keeper", File.ReadAllText(Path.Combine(install.Root, "Keeper", "RouterBalancing.Keeper.exe")));
+        // Root install bất biến ở mọi failure path — root candidate không bao giờ được ghi.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install.Root, "router-balancing.exe")));
         GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.13.5", "win-x64");
     }
 
@@ -163,6 +166,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var install = CreateLayout("old-app", "old-owner", "old-keeper", "1.13.5");
         var candidate = CreateLayout("new-app", "new-owner", "old-keeper", "1.14.0",
             appChanged: true, ownerChanged: true);
+        MakeCandidateRootDiffer(candidate);
         var events = new List<string>();
         var combined = new CombinedUpdateExecutor(install.Root,
             CreateOwnerExecutor(install.Root, events), CreateAppExecutor(install.Root, events, failFirstStart: true),
@@ -178,6 +182,8 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         Assert.Equal("old-app", File.ReadAllText(Path.Combine(install.Root, "App", "router-balancing.exe")));
         Assert.Equal("new-owner", File.ReadAllText(Path.Combine(install.Root, "Owner", "RouterBalancing.SocketOwner.exe")));
         Assert.Equal("old-keeper", File.ReadAllText(Path.Combine(install.Root, "Keeper", "RouterBalancing.Keeper.exe")));
+        // Root install bất biến kể cả khi mixed state phải giữ lại để recovery.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install.Root, "router-balancing.exe")));
         GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.14.0", "win-x64");
     }
 
@@ -208,6 +214,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var install = CreateLayout("old-app", "old-owner", "old-keeper", "1.13.5");
         var candidate = CreateLayout("new-app", "old-owner", "new-keeper", "1.14.0",
             appChanged: true, keeperChanged: true);
+        MakeCandidateRootDiffer(candidate);
         var events = new List<string>();
         var combined = new CombinedUpdateExecutor(install.Root,
             CreateOwnerExecutor(install.Root, events), CreateAppExecutor(install.Root, events),
@@ -221,6 +228,9 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
 
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
         Assert.DoesNotContain("app-stop", events);
+        // Failure trước mọi stage ghi bundle: install nguyên vẹn kể cả root.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install.Root, "router-balancing.exe")));
+        GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.13.5", "win-x64");
     }
 
     [Fact]
@@ -253,6 +263,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var install = CreateLayout("old-app", "old-owner", "old-keeper", "1.13.5");
         var candidate = CreateLayout("old-app", "new-owner", "new-keeper", "1.14.0",
             ownerChanged: true, keeperChanged: true);
+        MakeCandidateRootDiffer(candidate);
         var events = new List<string>();
         var combined = new CombinedUpdateExecutor(install.Root,
             CreateOwnerExecutor(install.Root, events), CreateAppExecutor(install.Root, events),
@@ -270,6 +281,9 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
 
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
         Assert.Equal("old-keeper", File.ReadAllText(Path.Combine(install.Root, "Keeper", "RouterBalancing.Keeper.exe")));
+        // Owner đã commit nhưng keeper drift → bundle hybrid được restore; root install vẫn bất biến.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install.Root, "router-balancing.exe")));
+        GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.14.0", "win-x64");
     }
 
     [Fact]
@@ -278,6 +292,7 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         var install = CreateLayout("old-app", "old-owner", "old-keeper", "1.13.5");
         var candidate = CreateLayout("old-app", "new-owner", "new-keeper", "1.14.0",
             ownerChanged: true, keeperChanged: true);
+        MakeCandidateRootDiffer(candidate);
         var events = new List<string>();
         var combined = new CombinedUpdateExecutor(install.Root,
             CreateOwnerExecutor(install.Root, events), CreateAppExecutor(install.Root, events),
@@ -291,6 +306,9 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, outcome);
         var work = Assert.Single(Directory.GetDirectories(_root, ".rb-combined-update-*"));
         Assert.Equal("old-keeper", File.ReadAllText(Path.Combine(work, "Keeper-old", "RouterBalancing.Keeper.exe")));
+        // Finalizer fail sau khi component đã commit: root install vẫn bất biến, bundle nhất quán.
+        Assert.Equal("root", File.ReadAllText(Path.Combine(install.Root, "router-balancing.exe")));
+        GenerationBundleManifestLoader.LoadAndValidate(install.Root, "1.14.0", "win-x64");
     }
 
     [Fact]
@@ -447,6 +465,14 @@ public sealed class CombinedUpdateExecutorTests : IDisposable
     }
 
     private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    // Root bootstrap thuộc install (rebuild mỗi release nên hash không bao giờ khớp) — làm candidate
+    // có root khác để mọi failure path chứng minh root install được giữ nguyên, không bị ghi đè.
+    private static void MakeCandidateRootDiffer(Layout candidate)
+    {
+        File.WriteAllText(Path.Combine(candidate.Root, "router-balancing.exe"), "candidate-root");
+        WriteBundle(candidate.Root, "1.14.0");
+    }
 
     private sealed record Layout(string Root, ComponentUpdateManifest Manifest);
 
