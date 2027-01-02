@@ -145,6 +145,107 @@ public sealed class HandoffCountdownWatchdogTests
         }
     }
 
+    [Fact]
+    public async Task RunHandoff_StatusSamplingFails_EmitsHandoffStalledDiagnostic()
+    {
+        var oldUpstream = new GatedUpstream();
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            oldUpstream, new GatedUpstream());
+        await fixture.StartAsync();
+        using var processes = new GenerationProcessRegistry();
+        var progress = new UpdateProgressReporter();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
+            progress: progress, handoffTimeout: Countdown);
+        var clientKey = await fixture.CreateClientKeyAsync();
+        var response = SendChatAsync(fixture.Client, clientKey);
+        await oldUpstream.Entered.WaitAsync(TestTimeouts.Rendezvous);
+        var run = RunHandoffAsync(updates, fixture);
+        try
+        {
+            // Chờ sample thành công đầu tiên (drain, inFlight=1) rồi mới bật lỗi GetStatus để
+            // lastSuccessfulSample trong HandoffStalled mang giá trị thật, không phải null.
+            var draining = await WaitForEventAsync(progress, "HandoffDrain", TestTimeouts.Rendezvous);
+            Assert.Equal("draining", draining.Details!["phase"]?.GetValue<string>());
+            fixture.FailOldKeeperStatus = true;
+
+            // ≥10 sample lỗi liên tiếp → HandoffStalled; đây là diagnostic thuần quan sát.
+            var stalled = await WaitForEventAsync(progress, "HandoffStalled", TimeSpan.FromSeconds(15));
+            var details = stalled.Details!;
+            Assert.True(details["consecutiveFailures"]!.GetValue<int>() >= 10,
+                $"HandoffStalled phải chờ đủ ngưỡng lỗi liên tiếp: {details}.");
+            Assert.Equal("draining", details["phase"]?.GetValue<string>());
+            var lastSample = details["lastSuccessfulSample"];
+            Assert.NotNull(lastSample);
+            Assert.Equal(1, lastSample!["inFlight"]!.GetValue<int>());
+            Assert.True(details["elapsedSinceFirstFailureMs"]!.GetValue<long>() >= 0);
+
+            // NO behavior change: event không cancel/rollback — handoff vẫn commit khi drain hết.
+            fixture.FailOldKeeperStatus = false;
+            oldUpstream.Release();
+            await run.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(HandoffLifecycleState.Committed, fixture.Coordinator.Current!.State);
+            await response.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            fixture.FailOldKeeperStatus = false;
+            oldUpstream.Release();
+            await ObserveAsync(run);
+            await ObserveAsync(response);
+        }
+    }
+
+    [Fact]
+    public async Task RunHandoff_CountdownContinuesWhenSamplingFailsPostDrain()
+    {
+        await using var fixture = new router_balancing_test.Processes.HandoffProcessFixture(
+            new GatedUpstream(), new GatedUpstream(), refuseOldSeal: true);
+        await fixture.StartAsync();
+        using var processes = new GenerationProcessRegistry();
+        var progress = new UpdateProgressReporter();
+        var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
+            progress: progress, handoffTimeout: Countdown);
+        var run = RunHandoffAsync(updates, fixture);
+        try
+        {
+            // Không request: sample đầu đã rỗng → post-drain countdown bắt đầu (seal bị residue giữ).
+            var countdown = await WaitForEventAsync(progress, "HandoffDrain", TestTimeouts.Rendezvous);
+            Assert.Equal("postDrainCountdown", countdown.Details!["phase"]?.GetValue<string>());
+
+            // Bật lỗi GetStatus: đồng hồ ĐANG chạy phải tiếp tục tick — chỉ sample thành công cho
+            // thấy visible work mới reset được đồng hồ, RPC lỗi không được đóng băng thời gian.
+            fixture.FailOldKeeperStatus = true;
+            var started = DateTimeOffset.UtcNow;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+            var elapsed = DateTimeOffset.UtcNow - started;
+
+            // Countdown fire → cancel → rollback; GetStatus old cũng lỗi nên rollback fail →
+            // RecoveryRequired. Nếu lỗi sample đóng băng đồng hồ, seal loop retry vô hạn và test
+            // này sẽ không kết thúc trong margin.
+            Assert.Equal(HandoffLifecycleState.RecoveryRequired, fixture.Coordinator.Current!.State);
+            Assert.True(elapsed < TimeSpan.FromSeconds(10),
+                $"Countdown phải tiếp tục chạy khi sample lỗi, fire trong margin: {elapsed}.");
+        }
+        finally
+        {
+            fixture.FailOldKeeperStatus = false;
+            await ObserveAsync(run);
+        }
+    }
+
+    private static async Task<UpdateProgressEntry> WaitForEventAsync(UpdateProgressReporter progress,
+        string phase, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var match = progress.Events.FirstOrDefault(entry => entry.Phase == phase);
+            if (match is not null) return match;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"Event '{phase}' không được phát trong {timeout}.");
+    }
+
     private static Task RunHandoffAsync(GenerationUpdateService updates,
         router_balancing_test.Processes.HandoffProcessFixture fixture)
     {

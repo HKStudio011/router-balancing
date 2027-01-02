@@ -501,11 +501,19 @@ public sealed class GenerationUpdateService(
     private static readonly TimeSpan HandoffStatusSampleTimeout = TimeSpan.FromSeconds(2);
     // Throttle event: feed supervisor idle-grace 3 phút mà không làm phình update-progress.jsonl.
     private static readonly TimeSpan HandoffDrainEventInterval = TimeSpan.FromSeconds(10);
+    // HandoffStalled: ≥10 sample lỗi liên tiếp. Ở cadence 300ms, lỗi nhanh (connection refused)
+    // ≈3s; sample treo (timeout 2s/lần) ≈20-25s. Cả hai đều xa dưới idle-grace 3 phút của
+    // supervisor; 10 liên tiếp loại bỏ blip đơn lẻ (Keeper restart, GC pause). Mục tiêu là quan
+    // sát được — phân biệt Keeper kẹt vs drain chậm — không phải hủy nhanh: unbounded-wait giữ
+    // theo ruling user + spec 001 §5, event này chỉ làm stall hiện diện thay vì im lặng.
+    private const int HandoffStalledFailureThreshold = 10;
+    private static readonly TimeSpan HandoffStalledEventInterval = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Watchdog post-drain countdown: sample counters old; chỉ bắt đầu đồng hồ khi queue +
     /// executions rỗng và dừng đồng hồ nếu visible work quay lại. RPC lỗi/treo = unknown —
-    /// không start/reset đồng hồ (lỗi thật surface qua main loop).
+    /// không start/reset đồng hồ (lỗi thật surface qua main loop); lỗi liên tiếp ≥ threshold thì
+    /// phát HandoffStalled diagnostic (quan sát được, KHÔNG đổi hành vi cancel/rollback/countdown).
     /// </summary>
     private async Task WatchHandoffProgressAsync(Guid oldId, CancellationTokenSource countdown,
         CancellationToken stop, DateTimeOffset startedUtc)
@@ -513,6 +521,11 @@ public sealed class GenerationUpdateService(
         DateTimeOffset? countdownDeadline = null;
         Task<GenerationStatus>? pendingSample = null;
         var nextDrainEventAt = DateTimeOffset.MinValue;
+        // HandoffStalled state: success reset toàn bộ; chỉ failure liên tiếp ≥ threshold mới fire.
+        var consecutiveSampleFailures = 0;
+        DateTimeOffset? firstFailureAt = null;
+        (int Queue, int InFlight, int Unsettled, int Scheduler)? lastSuccessfulSample = null;
+        var nextStalledEventAt = DateTimeOffset.MinValue;
         while (!stop.IsCancellationRequested && !countdown.IsCancellationRequested)
         {
             try
@@ -540,6 +553,12 @@ public sealed class GenerationUpdateService(
                 {
                     var status = await pendingSample.WaitAsync(HandoffStatusSampleTimeout);
                     pendingSample = null;
+                    // Sample thành công → Keeper phản hồi: reset stalled state (không còn stalled).
+                    consecutiveSampleFailures = 0;
+                    firstFailureAt = null;
+                    nextStalledEventAt = DateTimeOffset.MinValue;
+                    lastSuccessfulSample = (status.PendingCount, status.InFlightCount,
+                        status.UnsettledResponseCount, status.SchedulerActivityCount);
                     if (status.PendingCount == 0 && status.InFlightCount == 0)
                     {
                         // Visible work rỗng: bắt đầu/resume post-drain countdown; work quay lại
@@ -578,6 +597,38 @@ public sealed class GenerationUpdateService(
             catch (Exception)
             {
                 // RPC lỗi/treo = unknown: không start/reset countdown; lỗi thật surface qua main loop.
+                // Đếm lỗi liên tiếp; Keeper mất phản hồi ≥ threshold → HandoffStalled diagnostic.
+                consecutiveSampleFailures++;
+                firstFailureAt ??= DateTimeOffset.UtcNow;
+                if (consecutiveSampleFailures >= HandoffStalledFailureThreshold
+                    && DateTimeOffset.UtcNow >= nextStalledEventAt)
+                {
+                    // Event đầu fire ngay tại ngưỡng crossing (nextStalledEventAt=MinValue), sau đó
+                    // throttle ≥15s khi lỗi còn tiếp. NO behavior change: không cancel/rollback/reset
+                    // countdown — chỉ làm stall hiện diện (feed supervisor idle-grace + App UI).
+                    nextStalledEventAt = DateTimeOffset.UtcNow.Add(HandoffStalledEventInterval);
+                    object? lastSamplePayload = lastSuccessfulSample is { } last
+                        ? new
+                        {
+                            queue = last.Queue,
+                            inFlight = last.InFlight,
+                            unsettled = last.Unsettled,
+                            scheduler = last.Scheduler,
+                        }
+                        : null;
+                    _progress.Report("HandoffStalled", new
+                    {
+                        consecutiveFailures = consecutiveSampleFailures,
+                        lastSuccessfulSample = lastSamplePayload,
+                        // firstFailureAt đã được ??= gán ở trên nên chắc chắn có giá trị tại đây.
+                        elapsedSinceFirstFailureMs =
+                            (long)(DateTimeOffset.UtcNow - firstFailureAt.Value).TotalMilliseconds,
+                        phase = countdownDeadline is not null ? "post-drain"
+                            : lastSuccessfulSample is { } s && (s.Queue > 0 || s.InFlight > 0)
+                                ? "draining"
+                                : "unknown",
+                    });
+                }
             }
         }
     }

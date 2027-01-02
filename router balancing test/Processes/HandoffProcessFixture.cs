@@ -41,12 +41,14 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly bool _hangNewKeeperStatus;
     private readonly bool _refuseOldSeal;
     private readonly StatusHangControl _statusHangControl = new();
+    private readonly StatusFailureControl _statusFailureControl = new();
 
     internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
         int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
         bool failNewActivationAck = false, bool useHttp2 = false, bool unknownWithdrawal = false,
         TimeSpan? barrierTimeout = null, IDatasetSink? datasetSink = null,
-        bool hangNewKeeperStatus = false, bool refuseOldSeal = false)
+        bool hangNewKeeperStatus = false, bool refuseOldSeal = false,
+        bool failOldKeeperStatus = false)
     {
         _failNewActivationAck = failNewActivationAck;
         _unknownWithdrawal = unknownWithdrawal;
@@ -55,6 +57,7 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
         _hangNewKeeperStatus = hangNewKeeperStatus;
         _refuseOldSeal = refuseOldSeal;
         _statusHangControl.Hang = hangNewKeeperStatus;
+        _statusFailureControl.Fail = failOldKeeperStatus;
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
         DbInitializer.Initialize(_db.CreateFactory());
@@ -80,6 +83,13 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     {
         get => _statusHangControl.Hang;
         set => _statusHangControl.Hang = value;
+    }
+
+    /// <summary>Bật/tắt lỗi GetStatus của old Keeper — test HandoffStalled + countdown-continues.</summary>
+    internal bool FailOldKeeperStatus
+    {
+        get => _statusFailureControl.Fail;
+        set => _statusFailureControl.Fail = value;
     }
     internal string HandoffJournalPath { get; }
     internal Guid OldGenerationId { get; } = Guid.NewGuid();
@@ -194,6 +204,12 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
             builder.Services.AddSingleton<SealRefusalInterceptor>();
             builder.Services.AddGrpc(options => options.Interceptors.Add<SealRefusalInterceptor>());
         }
+        if (pipe == OldPipe)
+        {
+            // Passthrough khi Fail=false; test bật để mô phỏng old Keeper mất phản hồi status.
+            builder.Services.AddGrpc(options =>
+                options.Interceptors.Add<StatusFailureInterceptor>(_statusFailureControl));
+        }
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IAppSettingsService>(_settings);
         builder.Services.AddSingleton<ILogService>(_log);
@@ -286,6 +302,30 @@ internal sealed class StatusHangControl
     {
         get => Volatile.Read(ref _hang) != 0;
         set => Volatile.Write(ref _hang, value ? 1 : 0);
+    }
+}
+
+/// <summary>Từ chối GetStatus bằng RpcException khi <see cref="StatusFailureControl.Fail"/> — test HandoffStalled.</summary>
+internal sealed class StatusFailureInterceptor(StatusFailureControl control) : Interceptor
+{
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
+        ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        if (control.Fail && context.Method.EndsWith("/GetStatus", StringComparison.Ordinal))
+            throw new RpcException(new Status(StatusCode.Unavailable, "Simulated keeper status failure."));
+        return await continuation(request, context);
+    }
+}
+
+/// <summary>Trạng thái lỗi GetStatus do fixture nắm; bật/tắt được để test watchdog stalled.</summary>
+internal sealed class StatusFailureControl
+{
+    private int _fail;
+
+    internal bool Fail
+    {
+        get => Volatile.Read(ref _fail) != 0;
+        set => Volatile.Write(ref _fail, value ? 1 : 0);
     }
 }
 
