@@ -494,7 +494,9 @@ public sealed class UpdateCoordinator : IDisposable
             int total;
             try
             {
-                total = _proxy.GetTotalInFlight();
+                // Async variant: SocketOwnerProxyHost.GetTotalInFlight sync-over-async —
+                // gọi sync sẽ block pool thread qua mỗi vòng poll khi gRPC treo.
+                total = await _proxy.GetTotalInFlightAsync(token);
             }
             catch (Exception ex)
             {

@@ -466,6 +466,22 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpdateAsync_PollReadsInFlight_ViaAsyncVariantWithRunToken()
+    {
+        // F4: poll trước đây gọi sync GetTotalInFlight — impl MAUI (SocketOwnerProxyHost)
+        // sync-over-async, block pool thread qua mỗi vòng poll khi gRPC treo. Poll phải đi
+        // qua async variant và propagate token của run để CancelUpdate huỷ được lần đọc đang treo.
+        using var fx = CreateFixtures();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+
+        await fx.Coordinator.StartUpdateAsync(Release());
+
+        Assert.True(fx.Proxy.AsyncInFlightCalls >= 1, "poll phải đọc in-flight qua GetTotalInFlightAsync");
+        Assert.True(fx.Proxy.LastAsyncToken.CanBeCanceled,
+            "poll phải propagate token của run — CancellationToken.None không huỷ được khi CancelUpdate");
+    }
+
+    [Fact]
     public async Task StartUpdateAsync_WhenGetTotalInFlightThrows_FailsAndResumesDrain()
     {
         // Review Finding 2a: seed ném lỗi sau BeginDrain không được để gate đóng + UpdateInProgress kẹt true
@@ -725,6 +741,8 @@ public class UpdateCoordinatorTests : IDisposable
         private int _inFlight;
         private int _inFlightCalls;
         private int _writeCalls;
+        private int _asyncInFlightCalls;
+        private CancellationToken _lastAsyncToken;
         private TaskCompletionSource<bool>? _writeBlock;
 
         public int InFlight
@@ -761,6 +779,19 @@ public class UpdateCoordinatorTests : IDisposable
             }
 
             return InFlight;
+        }
+
+        /// <summary>Số lần đọc in-flight qua async variant + token cuối nhận được (F4).</summary>
+        public int AsyncInFlightCalls => Volatile.Read(ref _asyncInFlightCalls);
+
+        public CancellationToken LastAsyncToken => _lastAsyncToken;
+
+        /// <summary>Async variant delegate về sync để injection/failure counting giữ nguyên semantics.</summary>
+        public async Task<int> GetTotalInFlightAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _asyncInFlightCalls);
+            _lastAsyncToken = cancellationToken;
+            return await Task.FromResult(GetTotalInFlight());
         }
 
         public async Task<bool> TryWriteQueueSnapshotAsync()
