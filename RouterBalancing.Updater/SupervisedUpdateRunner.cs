@@ -196,6 +196,24 @@ internal static class SupervisedUpdateRunner
         if (changedKinds.Length != 1 || string.Equals(
                 ReadReleaseId(currentPayloadRoot), previousReleaseId, StringComparison.OrdinalIgnoreCase))
         {
+            // Combined (hoặc release-id không đổi) không restore được về một release duy nhất,
+            // nhưng StopExactProcessesAsync phía trên đã giết App/Owner/Keeper — production
+            // 2/1/2027 user bị bỏ với app chết sau RecoveryRequired. Tự khởi động lại app hiện
+            // tại (payload giữ nguyên, readiness retry 1 lần) trước khi tuyên bố thất bại;
+            // outcome vẫn RecoveryRequired vì update đã fail và payload integrity chưa được
+            // chứng minh — user phải tự xác nhận payload trước khi tin.
+            var restarted = false;
+            try
+            {
+                restarted = await StartAppWithReadinessRetryAsync(
+                    () => StartPreviousAppAsync(appExecutable, previousReleaseId));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Supervisor: app restart after recovery failed both attempts; "
+                    + "user must start the app manually. " + SensitiveDataRedactor.Redact(ex.Message));
+            }
+            progress.Report("RestartAfterRecovery", new { restarted });
             WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
             return 1;
         }
@@ -212,7 +230,7 @@ internal static class SupervisedUpdateRunner
         var previousPublicKey = GenerationTrustedReleaseKey.PublicKeyBase64;
 #endif
         var recovery = new PreviousReleaseRecovery(previousHttp, previousPublicKey,
-            () => StartPreviousAppAsync(appExecutable, previousReleaseId));
+            () => StartAppWithReadinessRetryAsync(() => StartPreviousAppAsync(appExecutable, previousReleaseId)));
         var outcome = await recovery.RestoreAsync(previousTag, changedComponent, currentPayloadRoot, failedManifest);
         if (outcome == ComponentUpdateOutcome.RolledBack)
         {
@@ -222,6 +240,29 @@ internal static class SupervisedUpdateRunner
         }
         WriteOutcome(roleDirectory, progress, ComponentUpdateOutcome.RecoveryRequired, currentPayloadRoot);
         return 1;
+    }
+
+    /// <summary>
+    /// Khởi động app với đúng một lần thử lại: readiness flake 60s (known trên VM load cao —
+    /// production 2/1/2027: attempt restart duy nhất fail, user phải manual restart và lần
+    /// manual đó cũng trượt readiness) không được kết luận sau attempt đầu. Process của attempt
+    /// fail đã bị kill trong chính attempt đó nên attempt sau sạch hoàn toàn (fresh readiness wait).
+    /// </summary>
+    /// <param name="startAttempt">Hành động khởi động app một lần; ném khi readiness không ACK.</param>
+    /// <returns><see langword="true"/> khi attempt đầu hoặc attempt thử lại ACK readiness.</returns>
+    /// <exception cref="Exception">Lỗi từ attempt thứ hai — caller quyết định outcome recovery.</exception>
+    internal static async Task<bool> StartAppWithReadinessRetryAsync(Func<Task<bool>> startAttempt)
+    {
+        try
+        {
+            return await startAttempt();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Supervisor: app start attempt 1 failed: "
+                + SensitiveDataRedactor.Redact(ex.Message) + "; retrying once.");
+            return await startAttempt();
+        }
     }
 
     private static async Task<bool> StartPreviousAppAsync(string appExecutable, string previousReleaseId)

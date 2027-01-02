@@ -193,6 +193,97 @@ public sealed class SupervisedUpdateAcceptanceTests : IDisposable
         Assert.Equal(ComponentUpdateOutcome.RecoveryRequired, progress.TerminalOutcome);
     }
 
+    [Fact(Explicit = true)]
+    public async Task Supervisor_CombinedUpdateCrash_RestartsCurrentAppAfterRecovery()
+    {
+        // Regression production 2/1/2027: combined update fail → supervisor giết
+        // App/Owner/Keeper (StopExactProcessesAsync) rồi ghi RecoveryRequired mà KHÔNG khởi
+        // động lại gì → user bị bỏ với app chết; lần manual restart sau đó trượt readiness 60s
+        // (flake known trên VM load) nên phải manual lần nữa. Combined recovery phải tự restart
+        // app hiện tại (payload giữ nguyên) với readiness retry trước khi đầu hàng.
+        using var key = new TestSigningKey();
+        var previous = await CreatePayloadAsync("1.13.7", ComponentKind.App);
+        var candidate = await CreatePayloadAsync("1.14.0", ComponentKind.App);
+        // Combined: cả 3 component changed → changedKinds.Length != 1 → nhánh không-restore.
+        // WriteManifest chạy lại sau khi đè manifest để bundle hash khớp nội dung mới.
+        WriteComponentManifestAllChanged(candidate, "1.14.0");
+        WriteManifest(candidate, "1.14.0");
+        var current = Path.Combine(_root, "install-combined");
+        CopyDirectory(previous, current);
+        var candidateZip = ZipAndSign(candidate, key);
+        var state = Path.Combine(_root, "state-combined");
+        var runtime = Path.Combine(state, "runtime");
+        var supervisor = Path.Combine(_root, "supervisor-combined");
+        await LegacyReleasedUpdateAcceptanceTests.PublishAsync(
+            "RouterBalancing.Updater/RouterBalancing.Updater.csproj", supervisor, "Debug");
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(supervisor, "RouterBalancing.Updater.exe"),
+            WorkingDirectory = supervisor,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.Environment["ROUTER_BALANCING_RELEASE_PUBLIC_KEY"] = key.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_PREVIOUS_PUBLIC_KEY"] = key.PublicKeyBase64;
+        start.Environment["ROUTER_BALANCING_DATA_DIRECTORY"] = state;
+        start.Environment["ROUTER_BALANCING_RUNTIME_DIRECTORY"] = runtime;
+        // App được restart chỉ cần ACK readiness qua pipe rồi ngủ vĩnh viễn (READINESS_ONLY).
+        start.Environment["ROUTER_BALANCING_TEST_READINESS_ONLY"] = "true";
+        start.Environment["CRASH_PAYLOAD_ROOT"] = current;
+        start.Environment["CRASH_RELEASE_ID"] = "1.14.0";
+        start.Environment["CRASH_COMPONENT"] = "App";
+        start.Environment["CRASH_MANIFEST_ONLY"] = "true";
+        AddArguments(start, "--supervise", "--zip", candidateZip, "--signature", candidateZip + ".sig",
+            "--public-key", key.PublicKeyBase64, "--release-id", "1.14.0",
+            "--staging-root", Path.Combine(_root, "staging-combined"),
+            "--generations-root", Path.Combine(_root, "Generations-combined"),
+            "--owner-role-directory", runtime, "--current-payload-root", current);
+
+        var appExecutable = Path.Combine(current, "App", "router-balancing.exe");
+        try
+        {
+            var exit = await RunAsync(start);
+            var outcome = JsonDocument.Parse(File.ReadAllText(Path.Combine(runtime, "supervised-update-result.json")));
+
+            Assert.Equal(1, exit);
+            Assert.Equal("RecoveryRequired", outcome.RootElement.GetProperty("state").GetString());
+            var progress = new UpdateProgressReporter(Path.Combine(runtime, "update-progress.jsonl"));
+            var restart = Assert.Single(progress.Events, entry => entry.Phase == "RestartAfterRecovery");
+            Assert.True(restart.Details!["restarted"]!.GetValue<bool>(),
+                "App phải được restart (readiness ACK) sau combined recovery.");
+            Assert.True(File.Exists(Path.Combine(state, "legacy-state-directory.txt")),
+                "App đã chạy lại sau recovery — user không bị bỏ với app chết.");
+            Assert.True(IsProcessAlive(appExecutable),
+                "App phải còn sống sau khi supervisor thoát (READINESS_ONLY app ngủ vĩnh viễn).");
+        }
+        finally
+        {
+            StopExactProcess(appExecutable);
+        }
+    }
+
+    private static bool IsProcessAlive(string executable)
+    {
+        foreach (var process in Process.GetProcesses())
+        {
+            try
+            {
+                if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                    return !process.HasExited;
+            }
+            catch
+            {
+                // Process system/protected không đọc được MainModule — bỏ qua.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+        return false;
+    }
+
     [Fact]
     public async Task Supervisor_PreflightFailureBeforeMutation_KeepsComponentsRunningAndReportsFailed()
     {
