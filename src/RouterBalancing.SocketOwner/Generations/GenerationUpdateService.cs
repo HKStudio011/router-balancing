@@ -623,7 +623,7 @@ public sealed class GenerationUpdateService(
                         // firstFailureAt đã được ??= gán ở trên nên chắc chắn có giá trị tại đây.
                         elapsedSinceFirstFailureMs =
                             (long)(DateTimeOffset.UtcNow - firstFailureAt.Value).TotalMilliseconds,
-                        phase = countdownDeadline is not null ? "post-drain"
+                        phase = countdownDeadline is not null ? "postDrainCountdown"
                             : lastSuccessfulSample is { } s && (s.Queue > 0 || s.InFlight > 0)
                                 ? "draining"
                                 : "unknown",

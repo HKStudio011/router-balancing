@@ -404,8 +404,10 @@ internal static class SupervisedUpdateRunner
 
     /// <summary>
     /// Chờ Owner terminal state cho handoff đã prepare. Không có overall deadline — drain hợp lệ
-    /// có thể kéo dài indefinitely; giới hạn duy nhất là <c>pollFailures</c> (30 lần lỗi liên tiếp,
-    /// ~5 phút): Owner chết/kẹt mạng thì phải có terminal, không chờ vô hạn.
+    /// có thể kéo dài indefinitely; giới hạn duy nhất là <c>pollFailures</c>: 30 lỗi poll LIÊN
+    /// TIẾP — ngân sách theo SỐ LẦN, không phải wall-clock (poll fail nhanh chạm ngưỡng trong
+    /// vài giây; chỉ khi mỗi poll treo đủ 10s mới mất tới ~5 phút). Owner chết/kẹt mạng thì
+    /// phải có terminal, không chờ vô hạn.
     /// </summary>
     /// <param name="roleDirectory">Role directory của Owner, đọc bootstrap connection.</param>
     /// <param name="progress">Reporter ghi Readiness/HandoffWaiting vào journal chung.</param>

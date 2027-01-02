@@ -498,6 +498,13 @@ public sealed class UpdateCoordinator : IDisposable
                 // gọi sync sẽ block pool thread qua mỗi vòng poll khi gRPC treo.
                 total = await _proxy.GetTotalInFlightAsync(token);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // CancelUpdate thắng race với read đang treo: huỷ giữa gRPC read là hành động
+                // của người dùng, không phải lỗi poll — CancelUpdate đã bắn Cancelled + dọn
+                // state, Fail ở đây sẽ báo DrainFailed/RecoveryRequired oan cho chính lần huỷ đó.
+                return;
+            }
             catch (Exception ex)
             {
                 // Poll fault mà bỏ qua thì snapshot proceed khi in-flight chưa chắc == 0 —

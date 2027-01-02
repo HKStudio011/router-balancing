@@ -482,6 +482,33 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpdateAsync_WhenInFlightReadHangsAndUserCancels_FiresCancelledWithoutFailed()
+    {
+        // N-1: in-flight read treo (gRPC kẹt) + người dùng CancelUpdate — read bị huỷ phải là
+        // thoát poll im lặng; nếu lọt vào catch generic thì Fail(DrainFailed) bắn RecoveryRequired
+        // + error toast cho CHÍNH hành động huỷ của người dùng.
+        using var fx = CreateFixtures();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+        fx.Proxy.HangInFlightReads = true;
+        var failed = new List<UpdateError>();
+        var cancelled = 0;
+        fx.Coordinator.Failed += failed.Add;
+        fx.Coordinator.Cancelled += () => cancelled++;
+
+        var startTask = fx.Coordinator.StartUpdateAsync(Release());
+        await WaitUntilAsync(() => fx.Proxy.AsyncInFlightCalls >= 1, "poll phải bắt đầu lần đọc in-flight");
+        fx.Coordinator.CancelUpdate();
+        await startTask;
+
+        Assert.Equal(1, cancelled);
+        Assert.Empty(failed);
+        Assert.Equal(0, fx.Proxy.WriteCalls);
+        Assert.Equal(0, fx.Updates.InstallCalls);
+        Assert.False(fx.Gate.IsDraining);
+        Assert.False(fx.Coordinator.UpdateInProgress);
+    }
+
+    [Fact]
     public async Task StartUpdateAsync_WhenGetTotalInFlightThrows_FailsAndResumesDrain()
     {
         // Review Finding 2a: seed ném lỗi sau BeginDrain không được để gate đóng + UpdateInProgress kẹt true
@@ -786,11 +813,21 @@ public class UpdateCoordinatorTests : IDisposable
 
         public CancellationToken LastAsyncToken => _lastAsyncToken;
 
+        /// <summary>True = lần đọc async treo tới khi token bị huỷ — mô phỏng gRPC kẹt khi CancelUpdate (N-1).</summary>
+        public bool HangInFlightReads { get; set; }
+
         /// <summary>Async variant delegate về sync để injection/failure counting giữ nguyên semantics.</summary>
         public async Task<int> GetTotalInFlightAsync(CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _asyncInFlightCalls);
             _lastAsyncToken = cancellationToken;
+            if (HangInFlightReads)
+            {
+                // Chờ token bị huỷ rồi ném OCE — cùng hợp đồng với
+                // OwnerControlGrpcClient.NormalizeCancellationAsync ở production.
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             return await Task.FromResult(GetTotalInFlight());
         }
 
