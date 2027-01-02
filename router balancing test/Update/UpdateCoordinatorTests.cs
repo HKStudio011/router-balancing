@@ -486,6 +486,49 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task StartUpdateAsync_PollReadsInFlight_ViaAsyncVariantWithRunToken()
+    {
+        // F4: poll trước đây gọi sync GetTotalInFlight — impl MAUI (SocketOwnerProxyHost)
+        // sync-over-async, block pool thread qua mỗi vòng poll khi gRPC treo. Poll phải đi
+        // qua async variant và propagate token của run để CancelUpdate huỷ được lần đọc đang treo.
+        using var fx = CreateFixtures();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+
+        await fx.Coordinator.StartUpdateAsync(Release());
+
+        Assert.True(fx.Proxy.AsyncInFlightCalls >= 1, "poll phải đọc in-flight qua GetTotalInFlightAsync");
+        Assert.True(fx.Proxy.LastAsyncToken.CanBeCanceled,
+            "poll phải propagate token của run — CancellationToken.None không huỷ được khi CancelUpdate");
+    }
+
+    [Fact]
+    public async Task StartUpdateAsync_WhenInFlightReadHangsAndUserCancels_FiresCancelledWithoutFailed()
+    {
+        // N-1: in-flight read treo (gRPC kẹt) + người dùng CancelUpdate — read bị huỷ phải là
+        // thoát poll im lặng; nếu lọt vào catch generic thì Fail(DrainFailed) bắn RecoveryRequired
+        // + error toast cho CHÍNH hành động huỷ của người dùng.
+        using var fx = CreateFixtures();
+        fx.Updates.CompleteDownload(Path.Combine(_directory, "app-9.9.9.zip"));
+        fx.Proxy.HangInFlightReads = true;
+        var failed = new List<UpdateError>();
+        var cancelled = 0;
+        fx.Coordinator.Failed += failed.Add;
+        fx.Coordinator.Cancelled += () => cancelled++;
+
+        var startTask = fx.Coordinator.StartUpdateAsync(Release());
+        await WaitUntilAsync(() => fx.Proxy.AsyncInFlightCalls >= 1, "poll phải bắt đầu lần đọc in-flight");
+        fx.Coordinator.CancelUpdate();
+        await startTask;
+
+        Assert.Equal(1, cancelled);
+        Assert.Empty(failed);
+        Assert.Equal(0, fx.Proxy.WriteCalls);
+        Assert.Equal(0, fx.Updates.InstallCalls);
+        Assert.False(fx.Gate.IsDraining);
+        Assert.False(fx.Coordinator.UpdateInProgress);
+    }
+
+    [Fact]
     public async Task StartUpdateAsync_WhenGetTotalInFlightThrows_FailsAndResumesDrain()
     {
         // Review Finding 2a: seed ném lỗi sau BeginDrain không được để gate đóng + UpdateInProgress kẹt true
@@ -745,6 +788,8 @@ public class UpdateCoordinatorTests : IDisposable
         private int _inFlight;
         private int _inFlightCalls;
         private int _writeCalls;
+        private int _asyncInFlightCalls;
+        private CancellationToken _lastAsyncToken;
         private TaskCompletionSource<bool>? _writeBlock;
 
         public int InFlight
@@ -781,6 +826,29 @@ public class UpdateCoordinatorTests : IDisposable
             }
 
             return InFlight;
+        }
+
+        /// <summary>Số lần đọc in-flight qua async variant + token cuối nhận được (F4).</summary>
+        public int AsyncInFlightCalls => Volatile.Read(ref _asyncInFlightCalls);
+
+        public CancellationToken LastAsyncToken => _lastAsyncToken;
+
+        /// <summary>True = lần đọc async treo tới khi token bị huỷ — mô phỏng gRPC kẹt khi CancelUpdate (N-1).</summary>
+        public bool HangInFlightReads { get; set; }
+
+        /// <summary>Async variant delegate về sync để injection/failure counting giữ nguyên semantics.</summary>
+        public async Task<int> GetTotalInFlightAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _asyncInFlightCalls);
+            _lastAsyncToken = cancellationToken;
+            if (HangInFlightReads)
+            {
+                // Chờ token bị huỷ rồi ném OCE — cùng hợp đồng với
+                // OwnerControlGrpcClient.NormalizeCancellationAsync ở production.
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return await Task.FromResult(GetTotalInFlight());
         }
 
         public int GetTotalPendingWork() => InFlight;

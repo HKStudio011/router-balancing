@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using RouterBalancing.Contracts.Keeper.V1;
 using RouterBalancing.SocketOwner.Generations;
 
@@ -12,6 +13,8 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     private HandoffSession? _session;
     private ulong _epoch;
     private Task? _abortedCleanup;
+    // Status thành công gần nhất mỗi generation — fallback khi GetStatus quá deadline 5s.
+    private readonly ConcurrentDictionary<Guid, GenerationStatus> _statusCache = new();
 
     /// <summary>Session hiện tại, null khi chưa prepare.</summary>
     public HandoffSession? Current => _session;
@@ -43,6 +46,8 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         await registry.RegisterAsync(newGenerationId, newPipeName, capability,
             releaseId, processStartedUtcTicks);
         _session = new HandoffSession(Guid.NewGuid(), ++_epoch, oldGenerationId, newGenerationId);
+        // Session mới: cache status của session cũ không còn giá trị quan sát.
+        _statusCache.Clear();
         _session.MarkReady();
     }
 
@@ -388,8 +393,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
     {
         var session = RequireSession();
         var oldStatus = registry.Contains(session.OldGenerationId)
-            ? await registry.Get(session.OldGenerationId).Control.GetStatusAsync(
-                new StatusRequest { GenerationId = session.OldGenerationId.ToString() })
+            ? await GetStatusWithCacheAsync(session.OldGenerationId)
             : new GenerationStatus
             {
                 GenerationId = session.OldGenerationId.ToString(),
@@ -398,8 +402,7 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
                 DispatchAllowed = false,
             };
         var newStatus = registry.Contains(session.NewGenerationId)
-            ? await registry.Get(session.NewGenerationId).Control.GetStatusAsync(
-                new StatusRequest { GenerationId = session.NewGenerationId.ToString() })
+            ? await GetStatusWithCacheAsync(session.NewGenerationId)
             : new GenerationStatus
             {
                 GenerationId = session.NewGenerationId.ToString(),
@@ -414,6 +417,35 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         }
         return new HandoffObservabilitySnapshot(session.HandoffId, session.HandoffEpoch,
             session.State, registry.Current.Id, oldStatus, newStatus, session.FailureReason);
+    }
+
+    // Deadline 5s/lần Keeper: một Keeper kẹt không được treo poll observability của updater vô
+    // hạn (production 2027-01-02 — GetHandoff treo vì gRPC GetStatus không deadline).
+    private static readonly TimeSpan ObservabilityStatusTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// GetStatus có deadline; timeout → status cache gần nhất thành công (huỷ call treo để không
+    /// dồn RPC). Chưa có cache → để exception propagate, không tổng hợp state giả.
+    /// </summary>
+    private async Task<GenerationStatus> GetStatusWithCacheAsync(Guid generationId)
+    {
+        using var deadline = new CancellationTokenSource();
+        var call = registry.Get(generationId).Control.GetStatusAsync(
+            new StatusRequest { GenerationId = generationId.ToString() }, cancellationToken: deadline.Token)
+            .ResponseAsync;
+        try
+        {
+            var status = await call.WaitAsync(ObservabilityStatusTimeout);
+            _statusCache[generationId] = status;
+            return status;
+        }
+        catch (TimeoutException)
+        {
+            deadline.Cancel();
+            // Clone: caller còn ghi Holding counts lên status — không được đổi cache entry.
+            if (_statusCache.TryGetValue(generationId, out var cached)) return cached.Clone();
+            throw;
+        }
     }
 
     private async Task RunSerializedAsync(Func<Task> action, CancellationToken cancellationToken)

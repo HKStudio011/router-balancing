@@ -267,8 +267,9 @@ public sealed class PackagedOwnerSmokeTests
         process.ErrorDataReceived += (_, args) => { if (args.Data is not null) stderr.AppendLine(args.Data); };
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        // Supervisor tự có deadline 2 phút (+3 phút grace rollback + recovery) — quá 10 phút là
-        // test đang treo, không phải đang chờ; fail sớm để không đóng băng gate.
+        // Supervisor không còn overall deadline (drain hợp lệ chờ vô hạn; giới hạn duy nhất là
+        // 30 poll lỗi liên tiếp của WaitForCommitAsync) — quá 10 phút là test đang treo,
+        // không phải đang chờ; fail sớm để không đóng băng gate.
         // Poll HasExited thay vì WaitForExitAsync: khi đã attach async readers, WaitForExitAsync
         // chờ cả EOF stream — owner/keeper (descendants của updater, kế thừa write handle) giữ
         // EOF không bao giờ đến dù supervisor đã exit (ngữ nghĩa .NET 10, đã chứng minh bằng

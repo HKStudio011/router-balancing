@@ -217,7 +217,7 @@ public sealed class ComponentUpdateRunnerTests
         Assert.Contains("progress.Report(\"GenerationCommitted\"", program);
         Assert.Contains("progress.Report(\"OwnerPreparation\"", program);
         Assert.Contains("_progress.Report(\"OwnerStep\"", combined);
-        Assert.Contains("WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress)", supervisor);
+        Assert.Contains("WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress,", supervisor);
         Assert.Contains("progress.Report(\"Readiness\", new { component = \"Keeper\" })", supervisor);
     }
 
