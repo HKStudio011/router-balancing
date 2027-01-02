@@ -384,6 +384,23 @@ public sealed class UpdateCoordinator : IDisposable
     private async Task RunGenerationalUpdateAsync(ReleaseInfo release, CancellationTokenSource cts, int runId)
     {
         string? zipPath;
+        // Poll pending work during download so the UI shows the real count (Bug: generational
+        // path never called SetInFlightCount, so the modal always showed 0).
+        using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        var pollTask = Task.Run(async () =>
+        {
+            while (!pollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    int pending = _proxy.GetTotalPendingWork();
+                    SetInFlightCount(pending);
+                    await Task.Delay(500, pollCts.Token);
+                }
+                catch (OperationCanceledException) { break; }
+                catch { break; } // poll fault must not fail the update
+            }
+        }, pollCts.Token);
         try
         {
             zipPath = await _updates.DownloadUpdateAsync(release, new PercentProgress(this), cts.Token);
@@ -395,6 +412,8 @@ public sealed class UpdateCoordinator : IDisposable
                     : "Update download failed.", runId);
                 return;
             }
+            // Dừng poll trước finalization — UI giữ số cuối, poll không đè trạng thái khi prepare
+            pollCts.Cancel();
             long? bytes = null;
             try { bytes = new FileInfo(zipPath).Length; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -424,6 +443,12 @@ public sealed class UpdateCoordinator : IDisposable
         catch (Exception ex)
         {
             Fail(UpdateError.InstallFailed, $"Generational update failed: {ex.Message}", runId);
+        }
+        finally
+        {
+            // Mọi nhánh thoát (huỷ/lỗi giữa download) đều phải dừng poll — không để task nền
+            // tiếp tục SetInFlightCount sau khi run đã kết thúc.
+            pollCts.Cancel();
         }
     }
 

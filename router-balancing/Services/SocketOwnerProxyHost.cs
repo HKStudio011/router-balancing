@@ -239,6 +239,22 @@ public sealed class SocketOwnerProxyHost : IProxyHost
     }
 
     /// <inheritdoc/>
+    public int GetTotalPendingWork() => _isRunning
+        ? _control.GetStatusAsync().GetAwaiter().GetResult() is { } status
+            ? status.InFlightCount + status.UnsettledResponseCount
+            : 0
+        : 0;
+
+    /// <inheritdoc/>
+    public async Task<int> GetTotalPendingWorkAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_isRunning) return 0;
+        var status = await _control.GetStatusAsync(cancellationToken);
+        return status.InFlightCount + status.UnsettledResponseCount;
+    }
+
+    /// <inheritdoc/>
     public Task<bool> TryWriteQueueSnapshotAsync() =>
         // Generational handoff giữ request trong Socket Owner; không restore bằng surrogate context.
         Task.FromResult(true);

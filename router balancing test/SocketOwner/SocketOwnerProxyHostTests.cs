@@ -99,6 +99,19 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
         Assert.Null(host.Port);
     }
 
+    [Fact]
+    public async Task GetTotalPendingWork_IncludesUnsettledResponses()
+    {
+        var control = new FakeOwnerControl { StatusResponse = new GenerationStatus { InFlightCount = 2, UnsettledResponseCount = 1 } };
+        await using var host = new SocketOwnerProxyHost(control, _settings);
+        await host.StartAsync();
+
+        // 2 in-flight + 1 unsettled response; GetTotalInFlight vẫn chỉ trả in-flight (semantics cũ giữ nguyên)
+        Assert.Equal(3, host.GetTotalPendingWork());
+        Assert.Equal(3, await host.GetTotalPendingWorkAsync());
+        Assert.Equal(2, await host.GetTotalInFlightAsync());
+    }
+
     private async Task StartAsync(IUpstreamClient upstream)
     {
         using var db = _db.CreateFactory().CreateDbContext();
@@ -194,6 +207,34 @@ public sealed class SocketOwnerProxyHostTests : IDisposable
             await serverStop.WaitAsync(cancellationToken);
             return new Acknowledgement { Accepted = true };
         }
+    }
+
+    /// <summary>IOwnerControlClient tối thiểu — chỉ GetStatusAsync trả status cấu hình được.</summary>
+    private sealed class FakeOwnerControl : IOwnerControlClient
+    {
+        public GenerationStatus StatusResponse { get; set; } = new();
+
+        public Task<GenerationStatus> GetStatusAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(StatusResponse);
+        }
+        public Task<QueuedList> ListQueuedAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<QueuedReply> GetQueuedAsync(string requestId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<CancelResponse> CancelAsync(string requestId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<SetPriorityResponse> SetPriorityAsync(string requestId,
+            RouterBalancing.Contracts.Keeper.V1.RequestPriority priority,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> InvalidateConfigurationAsync(ulong revision,
+            IReadOnlyCollection<string> changedAreas) => throw new NotSupportedException();
+        public Task<Acknowledgement> StopListenerAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<IReadOnlyList<KeeperEvent>> WatchEventsAsync(ulong afterEventId,
+            IReadOnlyCollection<string> areas, string? generationId = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     public void Dispose()
