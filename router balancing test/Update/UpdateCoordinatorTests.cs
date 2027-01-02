@@ -379,6 +379,26 @@ public class UpdateCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task GenerationalUpdate_DuringDownload_ReportsPendingWorkInFlightCount()
+    {
+        // Bug: generational path không gọi SetInFlightCount → modal luôn hiện "0 request"
+        var launcher = new FakeGenerationalUpdateLauncher();
+        using var fx = CreateFixtures(generationalUpdater: launcher);
+        fx.Proxy.InFlight = 3;
+        var package = Path.Combine(_directory, "app-9.9.9.zip");
+        File.WriteAllText(package, "zip");
+
+        var update = fx.Coordinator.StartUpdateAsync(Release());
+        await fx.Updates.DownloadStarted;
+        await WaitUntilAsync(() => fx.Coordinator.InFlightCount == 3, "generational path phải báo pending work trong lúc download");
+        fx.Updates.CompleteDownload(package);
+        await update;
+
+        Assert.Equal(1, launcher.PrepareCalls);
+        Assert.Equal(1, fx.Shutdown.QuitCount);
+    }
+
+    [Fact]
     public async Task CancelUpdate_DuringFinalize_IsNoOp()
     {
         using var fx = CreateFixtures();
@@ -719,7 +739,7 @@ public class UpdateCoordinatorTests : IDisposable
         }
     }
 
-    /// <summary>Fake IProxyHost — chỉ GetTotalInFlight/TryWriteQueueSnapshotAsync hoạt động, còn lại ném NotSupportedException.</summary>
+    /// <summary>Fake IProxyHost — chỉ GetTotalInFlight/GetTotalPendingWork/TryWriteQueueSnapshotAsync hoạt động, còn lại ném NotSupportedException.</summary>
     private sealed class FakeProxyHost(string snapshotPath, Action<string>? record = null) : IProxyHost
     {
         private int _inFlight;
@@ -762,6 +782,8 @@ public class UpdateCoordinatorTests : IDisposable
 
             return InFlight;
         }
+
+        public int GetTotalPendingWork() => InFlight;
 
         public async Task<bool> TryWriteQueueSnapshotAsync()
         {
