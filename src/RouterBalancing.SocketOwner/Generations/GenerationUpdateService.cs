@@ -398,10 +398,16 @@ public sealed class GenerationUpdateService(
     {
         using var deadline = new CancellationTokenSource(_handoffTimeout);
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        // handoffStart khai báo trước try để cả catch block đọc được khi ghi diagnostic.
+        var handoffStart = DateTimeOffset.UtcNow;
         try
         {
             _progress.Report("Drain", new { component = "Keeper" });
+
             await coordinator.CutoverAsync(operation.Token);
+            _progress.Report("HandoffDiagnostic", new { step = "CutoverComplete", elapsedMs = (long)(DateTimeOffset.UtcNow - handoffStart).TotalMilliseconds });
+
+            int sealRetryCount = 0;
             while (true)
             {
                 operation.Token.ThrowIfCancellationRequested();
@@ -412,9 +418,21 @@ public sealed class GenerationUpdateService(
                 }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("quiescence", StringComparison.Ordinal))
                 {
+                    // Throttle: log lần đầu + mỗi ~10s (200 retry × 50ms) để không làm phình update-progress.jsonl.
+                    sealRetryCount++;
+                    if (sealRetryCount == 1 || sealRetryCount % 200 == 0)
+                    {
+                        _progress.Report("HandoffDiagnostic", new
+                        {
+                            retry = sealRetryCount,
+                            detail = ex.Message,
+                        });
+                    }
                     await Task.Delay(50, operation.Token);
                 }
             }
+            _progress.Report("HandoffDiagnostic", new { step = "Activated", elapsedMs = (long)(DateTimeOffset.UtcNow - handoffStart).TotalMilliseconds });
+
             if (handoff.State != HandoffLifecycleState.Committed)
                 throw new InvalidOperationException("Handoff did not reach a committed state.");
             await processes.RetireAsync(oldId, TimeSpan.FromSeconds(30));
@@ -422,6 +440,12 @@ public sealed class GenerationUpdateService(
         catch (Exception ex) when (handoff.ActivationCommittedAt is null)
         {
             Console.Error.WriteLine($"Handoff preparation failed: {ex.Message}");
+            _progress.Report("HandoffDiagnostic", new
+            {
+                step = "Failed",
+                elapsedMs = (long)(DateTimeOffset.UtcNow - handoffStart).TotalMilliseconds,
+                error = ex.Message,
+            });
             List<Exception> rollbackFailures = [];
             _progress.Report("Rollback", new { component = "Keeper" });
             try { await coordinator.RollbackAsync(); }

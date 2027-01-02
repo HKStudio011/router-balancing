@@ -100,7 +100,10 @@ public sealed class GenerationHandoffCoordinator(GenerationClientRegistry regist
         var command = Command(session, session.OldGenerationId.ToString());
         var seal = await oldGeneration.Control.TrySealAsync(command, cancellationToken: cancellationToken);
         if (!seal.Sealed)
-            throw new InvalidOperationException("Old generation has not reached quiescence.");
+            throw new InvalidOperationException(
+                $"Old generation has not reached quiescence. " +
+                $"Pending={seal.CurrentStatus.PendingCount} InFlight={seal.CurrentStatus.InFlightCount} " +
+                $"Unsettled={seal.CurrentStatus.UnsettledResponseCount} Scheduler={seal.CurrentStatus.SchedulerActivityCount}");
 
         cancellationToken.ThrowIfCancellationRequested();
         session.BeginActivation(new DrainCertificate(
