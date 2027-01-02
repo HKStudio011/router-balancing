@@ -217,6 +217,9 @@ public sealed class ProxyHost : IProxyHost, IAsyncDisposable
     public int GetTotalInFlight() => ReadAppState(
         app => app.Services.GetRequiredService<IExecutionList>().TotalInFlight, 0);
 
+    /// <inheritdoc/>
+    public int GetTotalPendingWork() => GetTotalInFlight();
+
     private T ReadAppState<T>(Func<WebApplication, T> read, T fallback)
     {
         _gate.Wait();

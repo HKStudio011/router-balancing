@@ -81,6 +81,18 @@ public interface IProxyHost : IAsyncDisposable
         Task.FromResult(GetTotalInFlight());
 
     /// <summary>
+    /// Tổng công việc đang chờ — in-flight + response chưa finalize. Luồng update dùng giá trị
+    /// này thay vì chỉ in-flight để UI hiển thị đúng số request còn xử lý (bao gồm response
+    /// đang finalize mà execution slot đã release).
+    /// </summary>
+    /// <returns>Tổng pending work; 0 khi host chưa chạy.</returns>
+    int GetTotalPendingWork();
+
+    /// <summary>Đọc tổng pending work qua async boundary.</summary>
+    Task<int> GetTotalPendingWorkAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(GetTotalPendingWork());
+
+    /// <summary>
     /// Ghi snapshot request chưa dispatch xuống <c>queue-snapshot.json</c> — cầu nối để
     /// coordinator (MAUI) persist queue trước khi restart cài update; queue sống trong
     /// container DI của proxy nên MAUI không đọc được trực tiếp (spec §8).

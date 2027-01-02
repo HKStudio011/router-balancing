@@ -270,6 +270,19 @@ public class ProxyHostTests : IDisposable
     }
 
     [Fact]
+    public async Task GetTotalPendingWork_ReturnsSameAsInFlight_WhenNotRunning()
+    {
+        // Legacy host không có khái niệm unsettled response — pending work == in-flight
+        // (cả hai đều 0 khi host chưa chạy, không chạm container DI)
+        var feed = new TraceFeed(_log);
+        await using var host = new ProxyHost(_settings, _log, _db.CreateFactory(), new DpapiSecretProtector(), _clientKeys,
+            new DirectProxyPool(), feed, new ApiMonitorStore(feed, _log, TimeProvider.System),
+            new DatasetSink(_settings, _log, TimeProvider.System), new NullJournalWriter(), new DrainGate(), new ProviderQuotaGate(TimeProvider.System), SnapshotPath);
+
+        Assert.Equal(host.GetTotalInFlight(), host.GetTotalPendingWork());
+    }
+
+    [Fact]
     public async Task TryWriteQueueSnapshotAsync_ReturnsFalse_WhenNotRunning()
     {
         // KHÔNG StartAsync — _app null: không có queue để snapshot, phải false chứ không throw
