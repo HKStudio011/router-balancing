@@ -38,16 +38,23 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     private readonly bool _unknownWithdrawal;
     private readonly bool _useHttp2;
     private readonly IDatasetSink? _datasetSink;
+    private readonly bool _hangNewKeeperStatus;
+    private readonly bool _refuseOldSeal;
+    private readonly StatusHangControl _statusHangControl = new();
 
     internal HandoffProcessFixture(GatedUpstream oldUpstream, GatedUpstream newUpstream,
         int holdingRequestLimit = HoldingCapacityLimiter.MaxRequests,
         bool failNewActivationAck = false, bool useHttp2 = false, bool unknownWithdrawal = false,
-        TimeSpan? barrierTimeout = null, IDatasetSink? datasetSink = null)
+        TimeSpan? barrierTimeout = null, IDatasetSink? datasetSink = null,
+        bool hangNewKeeperStatus = false, bool refuseOldSeal = false)
     {
         _failNewActivationAck = failNewActivationAck;
         _unknownWithdrawal = unknownWithdrawal;
         _useHttp2 = useHttp2;
         _datasetSink = datasetSink;
+        _hangNewKeeperStatus = hangNewKeeperStatus;
+        _refuseOldSeal = refuseOldSeal;
+        _statusHangControl.Hang = hangNewKeeperStatus;
         OldUpstream = oldUpstream;
         NewUpstream = newUpstream;
         DbInitializer.Initialize(_db.CreateFactory());
@@ -67,6 +74,13 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
     internal GatedUpstream NewUpstream { get; }
     internal GenerationClientRegistry Registry { get; }
     internal GenerationHandoffCoordinator Coordinator { get; }
+
+    /// <summary>Bật/treo GetStatus của new Keeper — test deadline + status cache của observability.</summary>
+    internal bool HangNewKeeperStatus
+    {
+        get => _statusHangControl.Hang;
+        set => _statusHangControl.Hang = value;
+    }
     internal string HandoffJournalPath { get; }
     internal Guid OldGenerationId { get; } = Guid.NewGuid();
     internal Guid NewGenerationId { get; } = Guid.NewGuid();
@@ -168,6 +182,18 @@ internal sealed class HandoffProcessFixture : IAsyncDisposable
             builder.Services.AddSingleton<UnknownWithdrawalInterceptor>();
             builder.Services.AddGrpc(options => options.Interceptors.Add<UnknownWithdrawalInterceptor>());
         }
+        if (pipe == NewPipe)
+        {
+            // Server tạo interceptor qua ActivatorUtilities với constructor args — control do
+            // fixture nắm để test bật/tắt trạng thái treo sau khi đã có status cache.
+            builder.Services.AddGrpc(options =>
+                options.Interceptors.Add<StatusHangInterceptor>(_statusHangControl));
+        }
+        if (_refuseOldSeal && pipe == OldPipe)
+        {
+            builder.Services.AddSingleton<SealRefusalInterceptor>();
+            builder.Services.AddGrpc(options => options.Interceptors.Add<SealRefusalInterceptor>());
+        }
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<IAppSettingsService>(_settings);
         builder.Services.AddSingleton<ILogService>(_log);
@@ -235,5 +261,54 @@ internal sealed class UnknownWithdrawalInterceptor : Interceptor
                 RequestId = "unknown-withdrawal",
             });
         return response;
+    }
+}
+
+/// <summary>Treo mọi GetStatus của Keeper khi <see cref="StatusHangControl.Hang"/> — test deadline observability.</summary>
+internal sealed class StatusHangInterceptor(StatusHangControl control) : Interceptor
+{
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
+        ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        if (control.Hang && context.Method.EndsWith("/GetStatus", StringComparison.Ordinal))
+            // Treo tới khi client/context biến mất (fixture dispose) — không hoàn thành trả lời.
+            await Task.Delay(Timeout.Infinite, context.CancellationToken);
+        return await continuation(request, context);
+    }
+}
+
+/// <summary>Trạng thái treo GetStatus do fixture nắm; interceptor do server tạo nhận qua constructor arg.</summary>
+internal sealed class StatusHangControl
+{
+    private int _hang;
+
+    internal bool Hang
+    {
+        get => Volatile.Read(ref _hang) != 0;
+        set => Volatile.Write(ref _hang, value ? 1 : 0);
+    }
+}
+
+/// <summary>
+/// Từ chối TrySeal ngay cả khi đã quiescent — mô phỏng residue (unsettled/submissions) giữ seal
+/// mở sau drain để test post-drain countdown mà không cần tạo residue thật.
+/// </summary>
+internal sealed class SealRefusalInterceptor : Interceptor
+{
+    public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request,
+        ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation)
+    {
+        if (context.Method.EndsWith("/TrySeal", StringComparison.Ordinal)
+            && typeof(TResponse) == typeof(RouterBalancing.Contracts.Keeper.V1.SealResponse))
+            return (TResponse)(object)new RouterBalancing.Contracts.Keeper.V1.SealResponse
+            {
+                Sealed = false,
+                Certificate = new RouterBalancing.Contracts.Keeper.V1.DrainCertificate(),
+                CurrentStatus = new RouterBalancing.Contracts.Keeper.V1.GenerationStatus
+                {
+                    State = RouterBalancing.Contracts.Keeper.V1.GenerationStatus.Types.State.DrainingIngress,
+                },
+            };
+        return await continuation(request, context);
     }
 }

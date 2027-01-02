@@ -11,6 +11,11 @@ using RouterBalancing.SocketOwner.Handoff;
 namespace RouterBalancing.SocketOwner.Generations;
 
 /// <summary>Owner-controlled package launch và full generational handoff.</summary>
+/// <remarks>
+/// <c>handoffTimeout</c> là độ dài post-drain countdown của watchdog handoff: đồng hồ CHỈ chạy
+/// khi queue + executions của old đã rỗng (residue finalization/submissions giữ seal mở);
+/// drain còn visible work chờ vô hạn theo spec 001 — xem <c>RunHandoffAsync</c>.
+/// </remarks>
 public sealed class GenerationUpdateService(
     GenerationClientRegistry registry,
     GenerationHandoffCoordinator coordinator,
@@ -34,7 +39,9 @@ public sealed class GenerationUpdateService(
     private Task _completion = Task.CompletedTask;
     private readonly int _publicPort = publicPort;
     private readonly string _currentPayloadRoot = currentPayloadRoot ?? ResolveCurrentPayloadRoot();
-    private readonly TimeSpan _handoffTimeout = handoffTimeout ?? TimeSpan.FromMinutes(2);
+    // handoffTimeout = post-drain countdown (ruling 2027-01-02): đồng hồ chỉ chạy khi queue +
+    // executions của old đã rỗng; counter đổi/không đổi đều không khởi động đồng hồ — xem RunHandoffAsync.
+    private readonly TimeSpan _postDrainCountdown = handoffTimeout ?? TimeSpan.FromMinutes(2);
     private readonly object _handoffSync = new();
     private CancellationTokenSource? _handoffCancellation;
 
@@ -396,10 +403,18 @@ public sealed class GenerationUpdateService(
         PrepareHandoffRequest launchRequest,
         CancellationToken cancellationToken)
     {
-        using var deadline = new CancellationTokenSource(_handoffTimeout);
-        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        // Post-drain countdown (ruling 2027-01-02): đồng hồ CHỈ chạy khi queue + executions của
+        // old đã rỗng — khi còn visible work, drain chờ vô hạn theo spec 001 (stream dài với
+        // counter ổn định không được rollback). Không overall cap: sau CloseIngress work của old
+        // là finite; residue post-drain bị bound bởi countdown; launcher chết + drain khỏe vẫn
+        // commit an toàn vì supervisor độc lập điều phối các stage sau (FR-021) và HandoffDrain
+        // event giữ đồng hồ idle-grace 3 phút của nó.
+        using var countdown = new CancellationTokenSource();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, countdown.Token);
+        using var watchdogStop = new CancellationTokenSource();
         // handoffStart khai báo trước try để cả catch block đọc được khi ghi diagnostic.
         var handoffStart = DateTimeOffset.UtcNow;
+        var watchdog = WatchHandoffProgressAsync(oldId, countdown, watchdogStop.Token, handoffStart);
         try
         {
             _progress.Report("Drain", new { component = "Keeper" });
@@ -471,6 +486,99 @@ public sealed class GenerationUpdateService(
         {
             Console.Error.WriteLine($"Handoff finalization failed: {ex.Message}");
             coordinator.RequireRecovery("Committed launch metadata could not be finalized.");
+        }
+        finally
+        {
+            watchdogStop.Cancel();
+            try { await watchdog; }
+            catch (Exception ex) { Console.Error.WriteLine($"Handoff progress watchdog failed: {ex.Message}"); }
+        }
+    }
+
+    // Watchdog sampling: đủ dày để bắt progress sớm, đủ thưa để không dồn RPC tới Keeper.
+    private static readonly TimeSpan HandoffProgressSampleInterval = TimeSpan.FromMilliseconds(300);
+    // Sample RPC kẹt (Keeper treo) không được làm đứng watchdog — bounded + reuse call đang treo.
+    private static readonly TimeSpan HandoffStatusSampleTimeout = TimeSpan.FromSeconds(2);
+    // Throttle event: feed supervisor idle-grace 3 phút mà không làm phình update-progress.jsonl.
+    private static readonly TimeSpan HandoffDrainEventInterval = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Watchdog post-drain countdown: sample counters old; chỉ bắt đầu đồng hồ khi queue +
+    /// executions rỗng và dừng đồng hồ nếu visible work quay lại. RPC lỗi/treo = unknown —
+    /// không start/reset đồng hồ (lỗi thật surface qua main loop).
+    /// </summary>
+    private async Task WatchHandoffProgressAsync(Guid oldId, CancellationTokenSource countdown,
+        CancellationToken stop, DateTimeOffset startedUtc)
+    {
+        DateTimeOffset? countdownDeadline = null;
+        Task<GenerationStatus>? pendingSample = null;
+        var nextDrainEventAt = DateTimeOffset.MinValue;
+        while (!stop.IsCancellationRequested && !countdown.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(HandoffProgressSampleInterval, stop);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (countdownDeadline is { } deadline && DateTimeOffset.UtcNow >= deadline)
+            {
+                // Countdown hết hạn: cancel linked CTS để existing catch/rollback path chạy như cũ.
+                countdown.Cancel();
+                return;
+            }
+            try
+            {
+                if (!registry.Contains(oldId)) return; // old đã retire — handoff xong, hết thứ để quan sát
+                // Reuse call đang treo thay vì dồn sample mới mỗi 300ms khi Keeper kẹt.
+                pendingSample ??= registry.Get(oldId).Control.GetStatusAsync(
+                    new StatusRequest { GenerationId = oldId.ToString() }, cancellationToken: stop)
+                    .ResponseAsync;
+                try
+                {
+                    var status = await pendingSample.WaitAsync(HandoffStatusSampleTimeout);
+                    pendingSample = null;
+                    if (status.PendingCount == 0 && status.InFlightCount == 0)
+                    {
+                        // Visible work rỗng: bắt đầu/resume post-drain countdown; work quay lại
+                        // ở sample sau sẽ xoá đồng hồ (sustained emptiness).
+                        countdownDeadline ??= DateTimeOffset.UtcNow.Add(_postDrainCountdown);
+                    }
+                    else
+                    {
+                        // Còn queue/executions: KHÔNG có đồng hồ — drain hợp lệ chờ vô hạn theo spec 001.
+                        countdownDeadline = null;
+                    }
+                    if (DateTimeOffset.UtcNow >= nextDrainEventAt)
+                    {
+                        // HandoffDrain feed đồng hồ idle-grace 3 phút của supervisor
+                        // (WaitForIncludedExitAsync đọc cùng update-progress.jsonl) — drain khỏe
+                        // có thể kéo dài hơn 3 phút nên event phải tiếp tục chảy. Throttle ≥10s.
+                        nextDrainEventAt = DateTimeOffset.UtcNow.Add(HandoffDrainEventInterval);
+                        _progress.Report("HandoffDrain", new
+                        {
+                            oldPending = status.PendingCount,
+                            oldInFlight = status.InFlightCount,
+                            oldUnsettled = status.UnsettledResponseCount,
+                            oldScheduler = status.SchedulerActivityCount,
+                            phase = countdownDeadline is null ? "draining" : "postDrainCountdown",
+                            elapsedMs = (long)(DateTimeOffset.UtcNow - startedUtc).TotalMilliseconds,
+                        });
+                    }
+                }
+                finally
+                {
+                    // Sample đã kết thúc với lỗi mà chưa tiêu thụ: bỏ tham chiếu để lần sau
+                    // sample mới; còn treo thì giữ để không dồn RPC.
+                    if (pendingSample?.IsCompleted == true) pendingSample = null;
+                }
+            }
+            catch (Exception)
+            {
+                // RPC lỗi/treo = unknown: không start/reset countdown; lỗi thật surface qua main loop.
+            }
         }
     }
 }

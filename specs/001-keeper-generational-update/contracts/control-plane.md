@@ -85,6 +85,6 @@ Socket Owner cung cấp control endpoint nội bộ riêng cho UI/updater với 
 - `RequestEnvelope.body` và mọi gRPC message tối đa 32 MiB; mọi application queue và pipe buffer đều finite.
 - Holding vượt 256 requests hoặc 256 MiB public bodies → Owner từ chối trước acceptance bằng retryable `503 + Retry-After`.
 - `EnableMultipleHttp2Connections=true`; test 256 Holding requests và request thứ 257 để phát hiện transport queue ngoài Keeper.
-- Không dùng RPC deadline làm update drain deadline. Old stall → new Holding vô hạn theo spec; timeout/hủy thuộc client và controlled user cancel.
+- Không dùng RPC deadline làm update drain deadline. Old stall → new Holding vô hạn theo spec; timeout/hủy thuộc client và controlled user cancel. System có post-drain countdown (Owner-side, mặc định 2 phút): đồng hồ chỉ chạy khi hàng đợi + danh sách thực thi của old đã rỗng (residue finalization/submissions) — visible work được drain vô hạn theo spec, chỉ residue post-drain mới bị time-bound; user cancel không đổi.
 - Sau public response started, lỗi được map bằng cùng in-band/stream semantics hiện hành; không cố đổi HTTP status đã commit.
 - Log chỉ chứa IDs, state, counts, release/protocol version và reason đã redact; không chứa capability, API key, request/response body.

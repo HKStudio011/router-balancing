@@ -144,10 +144,8 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
         }
     }
 
-    [Theory(Explicit = true)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task KeeperHandoff_CancelOrTimeout_RollsBackAndCompletesOriginalRequest(bool explicitCancel)
+    [Fact(Explicit = true)]
+    public async Task KeeperHandoff_Cancel_RollsBackAndCompletesOriginalRequest()
     {
         using var key = new TestSigningKey();
         await using var fixture = new Processes.HandoffProcessFixture(
@@ -163,11 +161,14 @@ public sealed class KeeperOnlyUpdateIntegrationTests : IDisposable
             var clientKey = await fixture.CreateClientKeyAsync();
             var originalResponse = SendAsync(fixture, clientKey);
             await fixture.OldUpstream.Entered.WaitAsync(TimeSpan.FromSeconds(10));
+            // Post-drain countdown (task 1): visible work (request in-flight) không bao giờ
+            // kích hoạt timeout — nhánh "timeout" của theory cũ đã lỗi thời; đồng hồ chỉ bound
+            // residue sau drain. Controlled cancel vẫn là tín hiệu hủy của client/updater.
             var updates = new GenerationUpdateService(fixture.Registry, fixture.Coordinator, processes,
-                currentPayloadRoot: candidate.Current, handoffTimeout: TimeSpan.FromMilliseconds(200));
+                currentPayloadRoot: candidate.Current);
             await updates.PrepareKeeperOnlyAsync(candidate.Manifest, candidate.Request, CancellationToken.None);
 
-            if (explicitCancel) await updates.CancelHandoffAsync();
+            await updates.CancelHandoffAsync();
             await updates.Completion.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Equal(HandoffLifecycleState.Aborted, fixture.Coordinator.Current!.State);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Grpc.Core;
 using RouterBalancing.Contracts.Generations;
 using RouterBalancing.Contracts.Readiness;
 using RouterBalancing.Contracts.Updates;
@@ -360,28 +361,98 @@ internal static class SupervisedUpdateRunner
         }
     }
 
-    internal static async Task WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress)
+    /// <summary>
+    /// Chờ Owner terminal state cho handoff đã prepare. Không có overall deadline — drain hợp lệ
+    /// có thể kéo dài indefinitely; giới hạn duy nhất là <c>pollFailures</c> (30 lần lỗi liên tiếp,
+    /// ~5 phút): Owner chết/kẹt mạng thì phải có terminal, không chờ vô hạn.
+    /// </summary>
+    /// <param name="roleDirectory">Role directory của Owner, đọc bootstrap connection.</param>
+    /// <param name="progress">Reporter ghi Readiness/HandoffWaiting vào journal chung.</param>
+    /// <param name="clientFactory">Seam test: tạo handoff client thay vì gRPC từ bootstrap.</param>
+    /// <exception cref="TimeoutException">30 poll lỗi liên tiếp (đã báo CancelHandoff trước).</exception>
+    /// <exception cref="InvalidOperationException">Owner báo terminal state lỗi (Aborted/Faulted/RecoveryRequired).</exception>
+    internal static async Task WaitForCommitAsync(string roleDirectory, UpdateProgressReporter progress,
+        Func<string, Task<IOwnerHandoffClient>>? clientFactory = null)
     {
-        var bootstrap = new OwnerRoleBootstrap(roleDirectory);
-        using var owner = new OwnerControlGrpcClient(await bootstrap.ReadCurrentAsync(OwnerRole.Updater));
-        var deadline = DateTime.UtcNow.AddMinutes(2);
-        while (DateTime.UtcNow < deadline)
+        IOwnerHandoffClient owner = clientFactory is not null
+            ? await clientFactory(roleDirectory)
+            : new OwnerControlGrpcClient(
+                await new OwnerRoleBootstrap(roleDirectory).ReadCurrentAsync(OwnerRole.Updater));
+        const int pollFailures = 30;
+        var consecutivePollFailures = 0;
+        var nextWaitingEventAt = DateTimeOffset.MinValue;
+        try
         {
-            // Một call gRPC không deadline có thể treo vĩnh viễn (channel tự reconnect kể cả khi
-            // server đã chết) — giới hạn mỗi poll 10s; deadline 2 phút vẫn govern toàn bộ lần chờ.
-            var snapshot = await owner.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            if (snapshot.State == "Committed")
+            while (true)
             {
-                // Commit đã xảy ra trong production combined; ghi readiness để journal có bằng chứng
-                // trước khi supervisor chờ startup và không bị coi là im lặng.
-                progress.Report("Readiness", new { component = "Keeper" });
-                return;
+                RouterBalancing.Contracts.Owner.V1.HandoffSnapshot snapshot;
+                try
+                {
+                    // Một call gRPC không deadline có thể treo vĩnh viễn (channel tự reconnect kể cả
+                    // khi server đã chết) — giới hạn mỗi poll 10s. Lỗi poll là tín hiệu tạm thời
+                    // (Owner restart/mạng chập chờn): retry, không kết thúc lần chờ chỉ vì một poll.
+                    snapshot = await owner.GetHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception ex) when (ex is TimeoutException or RpcException)
+                {
+                    consecutivePollFailures++;
+                    if (consecutivePollFailures < pollFailures)
+                    {
+                        await Task.Delay(100);
+                        continue;
+                    }
+                    // Hết ngân sách lỗi: báo Owner controlled rollback trước khi bỏ cuộc.
+                    await CancelAfterPollFailuresAsync(owner);
+                    throw new TimeoutException(
+                        $"Handoff poll failed {consecutivePollFailures} consecutive times; "
+                        + "cancellation was requested. Last error: " + ex.Message);
+                }
+                consecutivePollFailures = 0;
+                if (snapshot.State == "Committed")
+                {
+                    // Commit đã xảy ra trong production combined; ghi readiness để journal có bằng chứng
+                    // trước khi supervisor chờ startup và không bị coi là im lặng.
+                    progress.Report("Readiness", new { component = "Keeper" });
+                    return;
+                }
+                if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
+                    throw new InvalidOperationException($"Handoff failed: {SensitiveDataRedactor.Redact(JsonSerializer.Serialize(snapshot))}");
+                // HandoffWaiting feed đồng hồ idle-grace của supervisor trong lần chờ dài + quan sát
+                // tiến bộ drain; throttle 15s để không làm phình journal.
+                if (DateTimeOffset.UtcNow >= nextWaitingEventAt)
+                {
+                    nextWaitingEventAt = DateTimeOffset.UtcNow.AddSeconds(15);
+                    progress.Report("HandoffWaiting", new
+                    {
+                        state = snapshot.State,
+                        oldPending = snapshot.Old.PendingCount,
+                        oldInFlight = snapshot.Old.InFlightCount,
+                        oldUnsettled = snapshot.Old.UnsettledResponseCount,
+                        newPending = snapshot.New.PendingCount,
+                        newInFlight = snapshot.New.InFlightCount,
+                        newUnsettled = snapshot.New.UnsettledResponseCount,
+                    });
+                }
+                await Task.Delay(100);
             }
-            if (snapshot.State is "Aborted" or "Faulted" or "RecoveryRequired")
-                throw new InvalidOperationException($"Handoff failed: {SensitiveDataRedactor.Redact(JsonSerializer.Serialize(snapshot))}");
-            await Task.Delay(100);
         }
-        throw new TimeoutException("Handoff did not commit before the deadline.");
+        finally
+        {
+            if (owner is IDisposable disposable) disposable.Dispose();
+        }
+    }
+
+    /// <summary>BEST-EFFORT cancel sau khi hết ngân sách poll lỗi; lỗi cancel không thay thế TimeoutException.</summary>
+    private static async Task CancelAfterPollFailuresAsync(IOwnerHandoffClient owner)
+    {
+        try
+        {
+            await owner.CancelHandoffAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Handoff cancel after poll failures failed: {ex.Message}");
+        }
     }
 
     private static void StartApplicationAfterCurrentExit(string generationDirectory,
